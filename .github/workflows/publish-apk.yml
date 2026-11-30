@@ -80,8 +80,6 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Preparar firma compatible con Google Sign-In y secretos por defecto
-        env:
-          GOOGLE_SERVICES_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 -d > debug.keystore
@@ -94,10 +92,16 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:" || true
-          if [ -n "$GOOGLE_SERVICES_RAW" ]; then
-            printf '%s\n' "$GOOGLE_SERVICES_RAW" > app/google-services.json
+
+          if [ -n "${{ secrets.GOOGLE_SERVICES_B64 }}" ]; then
+            mkdir -p app
+            echo "${{ secrets.GOOGLE_SERVICES_B64 }}" | base64 -d > app/google-services.json
             python3 -m json.tool app/google-services.json >/dev/null
+          else
+            echo "ERROR: Falta el secret GOOGLE_SERVICES_B64 en GitHub Actions." >&2
+            exit 1
           fi
+
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
@@ -118,11 +122,6 @@ jobs:
           SIZE_MB=$(awk "BEGIN {printf \"%.1f\", $BYTES / (1024 * 1024)}")
           echo "APK_SHA256=$SHA256" >> $GITHUB_ENV
           echo "APK_SIZE_MB=$SIZE_MB" >> $GITHUB_ENV
-
-      - name: Create google-services.json
-        run: |
-         echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
-    
 
       - name: Publicar Release versionado con historial y changelog automático
         uses: softprops/action-gh-release@v2
