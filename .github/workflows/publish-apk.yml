@@ -143,7 +143,7 @@ jobs:
         continue-on-error: true
         uses: wzieba/Firebase-Distribution-Github-Action@v1
         with:
-          appId: "1:846269182252:android:258683973aa94bc4c67c89"
+          appId: "1:846269182252:android:faedf6a1be968862c67c89"
           serviceCredentialsFileContent: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           groups: "kazita-tiendas"
           releaseNotes: "Kazita v${{ env.APP_VERSION_NAME }} (Comp. ${{ env.APP_VERSION_CODE }} • ${{ env.APK_SIZE_MB }} MB • SHA-256 ${{ env.APK_SHA256 }})."
