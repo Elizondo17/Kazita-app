@@ -57,15 +57,7 @@ import com.example.data.model.KazitaPreOrder
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.formatCurrency
 import com.example.ui.components.openWhatsAppChat
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StockGreen
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
@@ -92,7 +84,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground),
+            .background(brand.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -104,34 +96,34 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
             ) {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.BookmarkAdded, contentDescription = null, tint = SteelSlate, modifier = Modifier.size(16.dp))
-                            Text("Señas en Caja", color = TextSecondaryDark, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.BookmarkAdded, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
+                            Text("Señas en Caja", color = brand.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
                             text = formatCurrency(depositsHeld),
-                            color = SteelSlate,
+                            color = brand.secondaryContent,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 19.sp
                         )
-                        Text("Adelantos pendientes", color = TextMutedLight, fontSize = 10.5.sp)
+                        Text("Adelantos pendientes", color = brand.textMuted, fontSize = 10.5.sp)
                     }
                 }
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.accent, modifier = Modifier.size(16.dp))
-                            Text("Ventas Entregadas", color = TextSecondaryDark, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Ventas Entregadas", color = brand.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
                             text = formatCurrency(deliveredSalesTotal),
@@ -139,7 +131,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 19.sp
                         )
-                        Text("Ganancia acreditada", color = TextMutedLight, fontSize = 10.5.sp)
+                        Text("Ganancia acreditada", color = brand.textMuted, fontSize = 10.5.sp)
                     }
                 }
             }
@@ -182,10 +174,10 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
             val isReadyAlert = po.status == PreOrderStatus.STOCK_DISPONIBLE_AVISAR
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
                 border = BorderStroke(
                     width = if (isReadyAlert) 2.dp else 1.dp,
-                    color = if (isReadyAlert) brand.accent else CardBorder
+                    color = if (isReadyAlert) brand.accent else brand.border
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -203,23 +195,23 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = "${po.quantity}x ${po.productName}",
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.5.sp
                             )
                             Text(
                                 text = "Cliente: ${po.customerName} (${po.customerPhone})",
-                                color = TextSecondaryDark,
+                                color = brand.textSecondary,
                                 fontSize = 12.5.sp
                             )
                             Text(
                                 text = "Vendedor: ${po.sellerName}",
-                                color = TextMutedLight,
+                                color = brand.textMuted,
                                 fontSize = 11.5.sp
                             )
                         }
                         Surface(
-                            color = statusColor.copy(alpha = 0.14f),
+                            color = statusColor.copy(alpha = 0.16f),
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
@@ -237,35 +229,35 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            color = Color(0xFFF8FAFC),
+                            color = brand.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, CardBorder),
+                            border = BorderStroke(1.dp, brand.border),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(modifier = Modifier.padding(8.dp)) {
-                                Text("Total", color = TextMutedLight, fontSize = 10.5.sp)
-                                Text(formatCurrency(po.totalOrderAmount), color = TextDark, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                Text("Total", color = brand.textMuted, fontSize = 10.5.sp)
+                                Text(formatCurrency(po.totalOrderAmount), color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             }
                         }
                         Surface(
-                            color = Color(0xFFF8FAFC),
+                            color = brand.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, CardBorder),
+                            border = BorderStroke(1.dp, brand.border),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(modifier = Modifier.padding(8.dp)) {
-                                Text("Seña", color = TextMutedLight, fontSize = 10.5.sp)
-                                Text(formatCurrency(po.depositAmount), color = StockGreen, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                Text("Seña", color = brand.textMuted, fontSize = 10.5.sp)
+                                Text(formatCurrency(po.depositAmount), color = brand.positiveGreen, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             }
                         }
                         Surface(
-                            color = Color(0xFFF8FAFC),
+                            color = brand.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, CardBorder),
+                            border = BorderStroke(1.dp, brand.border),
                             modifier = Modifier.weight(1f)
                         ) {
                             Column(modifier = Modifier.padding(8.dp)) {
-                                Text("Resta", color = TextMutedLight, fontSize = 10.5.sp)
+                                Text("Resta", color = brand.textMuted, fontSize = 10.5.sp)
                                 Text(formatCurrency(po.remainingBalance), color = brand.accent, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             }
                         }
@@ -274,7 +266,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                     if (po.notes.isNotBlank()) {
                         Text(
                             text = "Nota: ${po.notes}",
-                            color = TextMutedLight,
+                            color = brand.textMuted,
                             fontSize = 11.5.sp
                         )
                     }
@@ -307,16 +299,16 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                         ) {
                             OutlinedButton(
                                 onClick = { depositDialogPreOrder = po },
-                                border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.5f)),
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("update_deposit_${po.id}")
                             ) {
-                                Icon(Icons.Default.Payments, contentDescription = null, tint = brand.primary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Payments, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Registrar Seña", color = brand.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Registrar Seña", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Button(
                                 onClick = { viewModel.completePreOrderDelivery(po.id) },
@@ -385,13 +377,13 @@ private fun DepositUpdateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardWhite,
-        title = { Text("Registrar Seña ($)", fontWeight = FontWeight.Bold, color = TextDark) },
+        containerColor = brand.surface,
+        title = { Text("Registrar Seña ($)", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "${preOrder.customerName} • Total pedido ${formatCurrency(preOrder.totalOrderAmount)}",
-                    color = TextSecondaryDark,
+                    color = brand.textSecondary,
                     fontSize = 12.5.sp
                 )
                 OutlinedTextField(
@@ -402,7 +394,7 @@ private fun DepositUpdateDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Estado del encargo:", color = TextDark, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                Text("Estado del encargo:", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
                         PreOrderStatus.PENDIENTE_SENA,
@@ -435,7 +427,7 @@ private fun DepositUpdateDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = TextMutedLight)
+                Text("Cancelar", color = brand.textMuted)
             }
         }
     )

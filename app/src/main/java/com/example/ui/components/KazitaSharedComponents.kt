@@ -77,8 +77,6 @@ import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.StockGreen
 import com.example.ui.theme.StockRed
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
 
 @Composable
 fun StoreLogoAvatar(
@@ -150,7 +148,7 @@ fun KazitaTopHeader(
     store: StoreSummary?,
     role: KazitaRole,
     isProfitUnlocked: Boolean,
-    showEyeToggle: Boolean = true,
+    showEyeToggle: Boolean = false,
     onToggleEye: () -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
     onBackToSuperuserPanel: (() -> Unit)? = null,
@@ -316,23 +314,23 @@ fun PinKeypadDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = brand.surface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = brand.primary)
+                Icon(Icons.Default.Lock, contentDescription = null, tint = brand.primaryContent)
                 Column {
                     Text(
                         text = "Modo Mostrador • PIN",
-                        color = TextDark,
+                        color = brand.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     )
                     Text(
                         text = "Ingresa tu PIN de 4 dígitos para ver ganancias",
-                        color = TextMutedLight,
+                        color = brand.textMuted,
                         fontSize = 12.sp
                     )
                 }
@@ -355,10 +353,10 @@ fun PinKeypadDialog(
                             modifier = Modifier
                                 .size(18.dp)
                                 .clip(CircleShape)
-                                .background(if (filled) brand.accent else Color(0xFFE5E7EB))
+                                .background(if (filled) brand.accent else brand.surfaceVariant)
                                 .border(
                                     1.5.dp,
-                                    if (filled) brand.accent else Color(0xFF94A3B8),
+                                    if (filled) brand.accent else brand.textMuted,
                                     CircleShape
                                 )
                         )
@@ -368,7 +366,7 @@ fun PinKeypadDialog(
                 if (errorText != null) {
                     Text(
                         text = errorText!!,
-                        color = StockRed,
+                        color = brand.errorRed,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center
@@ -376,7 +374,7 @@ fun PinKeypadDialog(
                 } else {
                     Text(
                         text = "PIN inicial de prueba: 1234",
-                        color = TextMutedLight,
+                        color = brand.textMuted,
                         fontSize = 11.5.sp
                     )
                 }
@@ -415,21 +413,21 @@ fun PinKeypadDialog(
                                         }
                                         .testTag("pin_key_$key"),
                                     shape = RoundedCornerShape(14.dp),
-                                    color = if (key == "C" || key == "DEL") Color(0xFFF1F5F9) else Color(0xFFF8FAFC),
-                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                    color = brand.surfaceVariant,
+                                    border = BorderStroke(1.dp, brand.border)
                                 ) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                                         if (key == "DEL") {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.Backspace,
                                                 contentDescription = "Borrar",
-                                                tint = TextDark,
+                                                tint = brand.textPrimary,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         } else {
                                             Text(
                                                 text = key,
-                                                color = if (key == "C") StockRed else TextDark,
+                                                color = if (key == "C") brand.errorRed else brand.textPrimary,
                                                 fontSize = 18.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -447,7 +445,7 @@ fun PinKeypadDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Cancelar", color = TextMutedLight, fontWeight = FontWeight.SemiBold)
+                Text("Cancelar", color = brand.textMuted, fontWeight = FontWeight.SemiBold)
             }
         }
     )

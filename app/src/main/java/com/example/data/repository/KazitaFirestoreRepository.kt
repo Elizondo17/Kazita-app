@@ -123,9 +123,9 @@ class KazitaFirestoreRepository(context: Context) {
     }
 
     private fun resolveWebClientId(): String? {
-        val resId = appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
-        if (resId == 0) return null
-        return runCatching { appContext.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+        return runCatching { appContext.getString(R.string.default_web_client_id) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
     }
 
     suspend fun attemptSilentGoogleSignIn(): FirebaseUser? {

@@ -14,12 +14,12 @@ val resolvedVersionCode = (project.findProperty("appVersionCode") as? String
     ?: System.getenv("APP_VERSION_CODE"))
     ?.trim()
     ?.toIntOrNull()
-    ?: 4
+    ?: 6
 val resolvedVersionName = (project.findProperty("appVersionName") as? String
     ?: System.getenv("APP_VERSION_NAME"))
     ?.trim()
     ?.takeIf { it.isNotBlank() }
-    ?: "1.3.0"
+    ?: "1.5.0"
 
 android {
   namespace = "com.example"
@@ -135,8 +135,8 @@ dependencies {
   implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
-  implementation(libs.firebase.appdistribution.api)
-  debugImplementation(libs.firebase.appdistribution)
+  // implementation(libs.firebase.appdistribution.api)
+  // debugImplementation(libs.firebase.appdistribution)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

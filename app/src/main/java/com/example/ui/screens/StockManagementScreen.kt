@@ -7,13 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,8 +23,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,15 +57,7 @@ import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
 import com.example.ui.components.StockBadgeChip
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StockGreen
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.viewmodel.KazitaViewModel
 
 private enum class StockFilter(val label: String) {
@@ -79,10 +67,7 @@ private enum class StockFilter(val label: String) {
 }
 
 @Composable
-fun StockManagementScreen(
-    viewModel: KazitaViewModel,
-    onRequestPinUnlock: () -> Unit
-) {
+fun StockManagementScreen(viewModel: KazitaViewModel) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
@@ -111,7 +96,7 @@ fun StockManagementScreen(
     }
 
     Scaffold(
-        containerColor = StoneBackground,
+        containerColor = brand.background,
         floatingActionButton = {
             if (isAdmin) {
                 FloatingActionButton(
@@ -140,12 +125,12 @@ fun StockManagementScreen(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("Buscar por producto o categoría...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SteelSlate) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(CardWhite, RoundedCornerShape(14.dp))
+                        .background(brand.surface, RoundedCornerShape(14.dp))
                         .testTag("stock_search_input")
                 )
             }
@@ -176,7 +161,7 @@ fun StockManagementScreen(
             if (!isAdmin) {
                 item {
                     Surface(
-                        color = CardWhite,
+                        color = brand.surface,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
@@ -184,34 +169,16 @@ fun StockManagementScreen(
                         Row(
                             modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null, tint = brand.accent, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (isProfitUnlocked) "Ganancia fija visible por unidad"
-                                    else "Modo Mostrador: ganancia fija oculta ($•••)",
-                                    color = TextSecondaryDark,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (isProfitUnlocked) viewModel.lockProfits() else onRequestPinUnlock()
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isProfitUnlocked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = "Alternar visibilidad de ganancias",
-                                    tint = brand.accent
-                                )
-                            }
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = brand.accent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (isProfitUnlocked) "Ganancia fija visible por unidad (control en Configuración)"
+                                else "Modo Mostrador: ganancia fija oculta ($•••). Actívala en Configuración.",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -220,8 +187,8 @@ fun StockManagementScreen(
             items(filtered, key = { it.id }) { prod ->
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("stock_product_card_${prod.id}")
@@ -238,13 +205,13 @@ fun StockManagementScreen(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = prod.name,
-                                    color = TextDark,
+                                    color = brand.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
                                 )
                                 Text(
                                     text = prod.category,
-                                    color = TextMutedLight,
+                                    color = brand.textMuted,
                                     fontSize = 12.sp
                                 )
                             }
@@ -265,14 +232,14 @@ fun StockManagementScreen(
                                 PriceStatPill(
                                     label = "Costo Unit.",
                                     value = formatCurrency(prod.unitCost),
-                                    valueColor = SteelSlate,
+                                    valueColor = brand.secondaryContent,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
                             PriceStatPill(
                                 label = "Gan. Fija Vend.",
                                 value = if (canViewFixedProfits) formatCurrency(prod.fixedSellerProfit) else "$ •••",
-                                valueColor = if (canViewFixedProfits) StockGreen else TextMutedLight,
+                                valueColor = if (canViewFixedProfits) brand.positiveGreen else brand.textMuted,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -285,25 +252,25 @@ fun StockManagementScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = { viewModel.quickRestockProduct(prod.id, 1) },
-                                    border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.5f)),
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus1_${prod.id}")
                                 ) {
-                                    Text("+1 Stock", color = brand.primary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text("+1 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.quickRestockProduct(prod.id, 5) },
-                                    border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.5f)),
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus5_${prod.id}")
                                 ) {
-                                    Text("+5 Stock", color = brand.primary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text("+5 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                                 IconButton(
                                     onClick = {
@@ -314,7 +281,7 @@ fun StockManagementScreen(
                                         .size(48.dp)
                                         .testTag("edit_product_${prod.id}")
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Editar producto", tint = SteelSlate)
+                                    Icon(Icons.Default.Edit, contentDescription = "Editar producto", tint = brand.secondaryContent)
                                 }
                             }
                         }
@@ -352,14 +319,15 @@ private fun PriceStatPill(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val brand = LocalKazitaBrand.current
     Surface(
-        color = Color(0xFFF8FAFC),
+        color = brand.surfaceVariant,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, CardBorder),
+        border = BorderStroke(1.dp, brand.border),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(text = label, color = TextMutedLight, fontSize = 10.5.sp)
+            Text(text = label, color = brand.textMuted, fontSize = 10.5.sp)
             Text(text = value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
@@ -382,12 +350,12 @@ private fun ProductEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardWhite,
+        containerColor = brand.surface,
         title = {
             Text(
                 text = if (initial == null) "Nuevo Producto" else "Editar Producto",
                 fontWeight = FontWeight.Bold,
-                color = TextDark
+                color = brand.textPrimary
             )
         },
         text = {
@@ -476,7 +444,7 @@ private fun ProductEditorDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = TextMutedLight)
+                Text("Cancelar", color = brand.textMuted)
             }
         }
     )

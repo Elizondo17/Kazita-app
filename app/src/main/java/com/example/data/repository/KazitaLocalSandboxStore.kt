@@ -8,6 +8,7 @@ import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreSummary
 import com.example.ui.theme.FontScaleLevel
+import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +30,15 @@ class KazitaLocalSandboxStore(context: Context) {
 
     fun saveFontScale(level: FontScaleLevel) {
         prefs.edit().putString("font_scale", level.name).apply()
+    }
+
+    fun loadThemeMode(): ThemeMode {
+        val raw = prefs.getString("theme_mode", ThemeMode.LIGHT.name)
+        return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.LIGHT
+    }
+
+    fun saveThemeMode(mode: ThemeMode) {
+        prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
     fun loadSnapshot(): SandboxSnapshot {

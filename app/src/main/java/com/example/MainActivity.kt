@@ -2,6 +2,7 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,6 +26,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,7 +34,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -52,11 +53,9 @@ import com.example.ui.screens.StockManagementScreen
 import com.example.ui.screens.StoreDashboardScreen
 import com.example.ui.screens.StoreSettingsScreen
 import com.example.ui.screens.SuperuserMasterScreen
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextMutedLight
+import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.viewmodel.KazitaViewModel
 
 enum class KazitaNavTab(val label: String, val icon: ImageVector) {
@@ -77,6 +76,20 @@ class MainActivity : ComponentActivity() {
             val activeStore by viewModel.activeStore.collectAsState()
             val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
             val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
+            val themeMode by viewModel.themeMode.collectAsState()
+            val isDarkTheme = resolveIsDarkTheme(themeMode)
+
+            DisposableEffect(isDarkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                    navigationBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
 
             val primaryHex = if (showMasterPanel || activeStore == null) {
                 KazitaPalettes.MODELO_5.primaryHex
@@ -92,6 +105,7 @@ class MainActivity : ComponentActivity() {
             KazitaTheme(
                 primaryColorHex = primaryHex,
                 accentColorHex = accentHex,
+                themeMode = themeMode,
                 fontScaleLevel = fontScaleLevel
             ) {
                 KazitaAppRoot(viewModel = viewModel)
@@ -107,6 +121,7 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
     val feedback by viewModel.actionFeedback.collectAsState()
+    val brand = LocalKazitaBrand.current
 
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by remember { mutableStateOf(KazitaNavTab.DASHBOARD) }
@@ -133,7 +148,8 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
     val currentUser = session
     if (currentUser == null) {
         Scaffold(
-            containerColor = StoneBackground,
+            containerColor = brand.background,
+            contentWindowInsets = WindowInsets(0.dp),
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding)) {
@@ -145,7 +161,8 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
 
     if (currentUser.role == KazitaRole.SUPERUSER && showMasterPanel) {
         Scaffold(
-            containerColor = StoneBackground,
+            containerColor = brand.background,
+            contentWindowInsets = WindowInsets(0.dp),
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding)) {
@@ -154,9 +171,6 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
         }
         return
     }
-
-    val brand = LocalKazitaBrand.current
-    val isAdmin = currentUser.role == KazitaRole.OWNER_ADMIN || currentUser.role == KazitaRole.SUPERUSER
 
     BackHandler(enabled = showSettingsScreen || currentTab != KazitaNavTab.DASHBOARD) {
         if (showSettingsScreen) {
@@ -174,7 +188,7 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        containerColor = StoneBackground,
+        containerColor = brand.background,
         contentWindowInsets = WindowInsets(0.dp),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -182,14 +196,7 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                 store = activeStore,
                 role = currentUser.role,
                 isProfitUnlocked = isProfitUnlocked,
-                showEyeToggle = !isAdmin || showSettingsScreen.not(),
-                onToggleEye = {
-                    if (isProfitUnlocked) {
-                        viewModel.lockProfits()
-                    } else {
-                        showPinDialog = true
-                    }
-                },
+                showEyeToggle = false,
                 onOpenSettings = {
                     showSettingsScreen = !showSettingsScreen
                 },
@@ -201,7 +208,7 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
         },
         bottomBar = {
             NavigationBar(
-                containerColor = CardWhite,
+                containerColor = brand.surface,
                 tonalElevation = 4.dp
             ) {
                 KazitaNavTab.entries.forEach { tab ->
@@ -228,11 +235,11 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = brand.primary,
-                            selectedTextColor = brand.primary,
-                            indicatorColor = brand.primary.copy(alpha = 0.14f),
-                            unselectedIconColor = TextMutedLight,
-                            unselectedTextColor = TextMutedLight
+                            selectedIconColor = brand.primaryContent,
+                            selectedTextColor = brand.primaryContent,
+                            indicatorColor = brand.primary.copy(alpha = if (brand.isDark) 0.28f else 0.14f),
+                            unselectedIconColor = brand.textMuted,
+                            unselectedTextColor = brand.textMuted
                         ),
                         modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
                     )
@@ -246,7 +253,10 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                 .padding(innerPadding)
         ) {
             if (showSettingsScreen) {
-                StoreSettingsScreen(viewModel = viewModel)
+                StoreSettingsScreen(
+                    viewModel = viewModel,
+                    onRequestPinUnlock = { showPinDialog = true }
+                )
             } else {
                 when (currentTab) {
                     KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
@@ -254,13 +264,9 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                         onNavigateNewSale = { currentTab = KazitaNavTab.NEW_SALE },
                         onNavigateLiveCatalog = { currentTab = KazitaNavTab.CATALOG },
                         onNavigateStock = { currentTab = KazitaNavTab.STOCK },
-                        onNavigatePreOrders = { currentTab = KazitaNavTab.PRE_ORDERS },
-                        onRequestPinUnlock = { showPinDialog = true }
+                        onNavigatePreOrders = { currentTab = KazitaNavTab.PRE_ORDERS }
                     )
-                    KazitaNavTab.STOCK -> StockManagementScreen(
-                        viewModel = viewModel,
-                        onRequestPinUnlock = { showPinDialog = true }
-                    )
+                    KazitaNavTab.STOCK -> StockManagementScreen(viewModel = viewModel)
                     KazitaNavTab.NEW_SALE -> NewSaleScreen(
                         viewModel = viewModel,
                         onSaleCompleted = { currentTab = KazitaNavTab.DASHBOARD }

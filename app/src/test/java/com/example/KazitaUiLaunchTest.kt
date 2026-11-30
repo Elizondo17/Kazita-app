@@ -6,6 +6,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelProvider
+import com.example.data.model.KazitaRole
+import com.example.data.model.KazitaSampleData
+import com.example.ui.theme.ThemeMode
+import com.example.ui.viewmodel.KazitaViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,19 +28,49 @@ class KazitaUiLaunchTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun mainActivity_rendersAuthScreenAndEntersAllScreensWithoutCrash() {
+    fun mainActivity_authScreenShowsOnlyGoogleSignInAndThemeToggleWithoutSuperuser() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("google_signin_button").assertExists()
-        composeRule.onNodeWithTag("role_superuser_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_theme_toggle_button").assertExists()
 
-        // Enter Superuser Master Panel
-        composeRule.onNodeWithTag("role_superuser_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Gestión de Plataforma").assertExists()
+        // Ensure Superuser / prototype role controls are completely absent from AuthScreen
+        composeRule.onNodeWithTag("role_superuser_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("role_owner_button").assertDoesNotExist()
+        composeRule.onNodeWithText("Entrar como Super Usuario").assertDoesNotExist()
+        composeRule.onNodeWithText("Selector de Rol (Prototipo)").assertDoesNotExist()
 
-        // Enter Superuser's own store (Kazita Central)
-        composeRule.onNodeWithTag("go_to_own_store_button").performClick()
+        // Toggle Dark/Light mode on AuthScreen
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        assertEquals(ThemeMode.LIGHT, vm.themeMode.value)
+        composeRule.onNodeWithTag("auth_theme_toggle_button").performClick()
         composeRule.waitForIdle()
+        assertEquals(ThemeMode.DARK, vm.themeMode.value)
+        composeRule.onNodeWithTag("auth_theme_toggle_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.LIGHT, vm.themeMode.value)
+    }
+
+    @Test
+    fun loggedInScreens_eyeToggleLivesInsideSettingsAndThemeSwitchesCleanly() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        // Enter Seller role cleanly after sign-in derivation
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(
+                role = KazitaRole.SELLER,
+                storeId = KazitaSampleData.SUPERUSER_STORE_ID,
+                memberId = "mem_sofia"
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Eye toggle must NOT appear in header or dashboard
+        composeRule.onNodeWithTag("counter_eye_toggle_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("dashboard_eye_pin_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("seller_profit_metric").assertExists()
+
+        // Navigate tabs cleanly
         composeRule.onNodeWithTag("nav_tab_stock").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_new_sale").performClick()
@@ -41,14 +79,27 @@ class KazitaUiLaunchTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_pre_orders").performClick()
         composeRule.waitForIdle()
+
+        // Open Settings -> verify Eye + PIN and Light/Dark chips are present
         composeRule.onNodeWithTag("header_settings_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("header_logout_button").performClick()
+        composeRule.onNodeWithTag("settings_eye_pin_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_dark_chip").performScrollTo().performClick()
         composeRule.waitForIdle()
+        assertEquals(ThemeMode.DARK, vm.themeMode.value)
+        composeRule.onNodeWithTag("theme_light_chip").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.LIGHT, vm.themeMode.value)
 
-        // Verify Auth screen reappears and Seller mode enters cleanly
-        composeRule.onNodeWithTag("role_seller_mem_sofia").performScrollTo().performClick()
+        // Tap eye in Settings -> enter PIN 1234 -> profits unlocked
+        assertFalse(vm.isProfitUnlocked.value)
+        composeRule.onNodeWithTag("settings_eye_pin_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("seller_profit_metric").assertExists()
+        composeRule.onNodeWithTag("pin_key_1").performClick()
+        composeRule.onNodeWithTag("pin_key_2").performClick()
+        composeRule.onNodeWithTag("pin_key_3").performClick()
+        composeRule.onNodeWithTag("pin_key_4").performClick()
+        composeRule.waitForIdle()
+        assertTrue(vm.isProfitUnlocked.value)
     }
 }

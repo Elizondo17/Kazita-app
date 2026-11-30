@@ -6,8 +6,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,13 +25,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SettingsBrightness
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -73,26 +80,25 @@ import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.ui.components.StoreLogoAvatar
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
+import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 
 @Composable
-fun StoreSettingsScreen(viewModel: KazitaViewModel) {
+fun StoreSettingsScreen(
+    viewModel: KazitaViewModel,
+    onRequestPinUnlock: () -> Unit
+) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
 
     val currentStore = store ?: return
     val isAdmin = session?.role == KazitaRole.OWNER_ADMIN || session?.role == KazitaRole.SUPERUSER
@@ -131,22 +137,164 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
     }
 
     val previewPrimary = Color(primaryHex)
+    val previewPrimaryReadable = if (brand.isDark) lerp(previewPrimary, Color(0xFF6EE7B7), 0.55f) else previewPrimary
     val previewAccent = Color(accentHex)
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground),
+            .background(brand.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Modo Mostrador (Ojo + PIN) inside Settings (All roles)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(brand.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = brand.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Modo Mostrador • Ganancias ($)",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp
+                            )
+                            Text(
+                                text = if (isProfitUnlocked) {
+                                    "Ganancias visibles • Toca el ojo para ocultar"
+                                } else {
+                                    "Ganancias ocultas ($ ••••) • Toca el ojo e ingresa PIN"
+                                },
+                                color = brand.textMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (isProfitUnlocked) viewModel.lockProfits() else onRequestPinUnlock()
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("settings_eye_pin_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isProfitUnlocked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = if (isProfitUnlocked) "Ocultar ganancias" else "Mostrar ganancias con PIN",
+                            tint = if (isProfitUnlocked) brand.accent else brand.secondaryContent
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Light / Dark Appearance Mode (All roles)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (brand.isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = null,
+                            tint = brand.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Apariencia (Modo Claro / Oscuro)",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = themeMode == mode
+                            val icon = when (mode) {
+                                ThemeMode.LIGHT -> Icons.Default.LightMode
+                                ThemeMode.DARK -> Icons.Default.DarkMode
+                                ThemeMode.SYSTEM -> Icons.Default.SettingsBrightness
+                            }
+                            val tag = when (mode) {
+                                ThemeMode.LIGHT -> "theme_light_chip"
+                                ThemeMode.DARK -> "theme_dark_chip"
+                                ThemeMode.SYSTEM -> "theme_system_chip"
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setThemeMode(mode) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = brand.primary,
+                                    selectedLabelColor = brand.onPrimary,
+                                    selectedLeadingIconColor = brand.onPrimary
+                                ),
+                                modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (isAdmin) {
-            // Store Identity & Logo Picker
+            // 3. Store Identity & Logo Picker
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -155,7 +303,7 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                     ) {
                         Text(
                             text = "Marca y Logo de tu Tienda",
-                            color = TextDark,
+                            color = brand.textPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
@@ -178,23 +326,23 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
-                                    border = BorderStroke(1.dp, previewPrimary.copy(alpha = 0.5f)),
+                                    border = BorderStroke(1.dp, previewPrimaryReadable.copy(alpha = 0.6f)),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .testTag("pick_store_logo_button")
                                 ) {
-                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = previewPrimary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = previewPrimaryReadable, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Subir Logo desde Galería", color = previewPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text("Subir Logo desde Galería", color = previewPrimaryReadable, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                                 if (customLogoUri.isNotBlank()) {
                                     TextButton(
                                         onClick = { customLogoUri = "" },
                                         modifier = Modifier.heightIn(min = 40.dp)
                                     ) {
-                                        Text("Usar ícono de ejemplo", color = TextMutedLight, fontSize = 11.5.sp)
+                                        Text("Usar ícono de ejemplo", color = brand.textMuted, fontSize = 11.5.sp)
                                     }
                                 }
                             }
@@ -210,7 +358,7 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                 .testTag("settings_store_name_input")
                         )
 
-                        Text("Logos de ejemplo:", color = TextSecondaryDark, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Logos de ejemplo:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -241,29 +389,35 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            // Color Palettes & Logo Color Extraction
+            // 4. Color Palettes & Logo Color Extraction
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Paletas de Colores",
-                            color = TextDark,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = null, tint = previewAccent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "Paletas de Colores",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
 
                         Surface(
-                            color = Color(0xFFF8FAFC),
+                            color = brand.surfaceVariant,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, CardBorder),
+                            border = BorderStroke(1.dp, brand.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -280,13 +434,13 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                     Column {
                                         Text(
                                             text = "Aplicar colores similares al logo",
-                                            color = TextDark,
+                                            color = brand.textPrimary,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp
                                         )
                                         Text(
                                             text = "Extrae tonos dominantes del logo elegido",
-                                            color = TextMutedLight,
+                                            color = brand.textMuted,
                                             fontSize = 11.sp
                                         )
                                     }
@@ -321,6 +475,8 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             KazitaPalettes.ALL.forEach { pal ->
                                 val isSelected = !useLogoColors && paletteId == pal.id
+                                val palColor = Color(pal.primaryHex)
+                                val palIconColor = if (brand.isDark) lerp(palColor, Color(0xFF6EE7B7), 0.55f) else palColor
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -333,10 +489,10 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                         }
                                         .testTag("palette_option_${pal.id}"),
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) Color(pal.primaryHex).copy(alpha = 0.08f) else Color(0xFFF8FAFC),
+                                    color = if (isSelected) palColor.copy(alpha = if (brand.isDark) 0.24f else 0.08f) else brand.surfaceVariant,
                                     border = BorderStroke(
                                         width = if (isSelected) 1.5.dp else 1.dp,
-                                        color = if (isSelected) Color(pal.primaryHex) else CardBorder
+                                        color = if (isSelected) palIconColor else brand.border
                                     )
                                 ) {
                                     Row(
@@ -349,7 +505,7 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                                 modifier = Modifier
                                                     .size(24.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color(pal.primaryHex))
+                                                    .background(palColor)
                                             )
                                             Box(
                                                 modifier = Modifier
@@ -359,11 +515,11 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(pal.name, color = TextDark, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            Text(pal.subtitle, color = TextMutedLight, fontSize = 11.sp)
+                                            Text(pal.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(pal.subtitle, color = brand.textMuted, fontSize = 11.sp)
                                         }
                                         if (isSelected) {
-                                            Icon(Icons.Default.Check, contentDescription = "Seleccionada", tint = Color(pal.primaryHex))
+                                            Icon(Icons.Default.Check, contentDescription = "Seleccionada", tint = palIconColor)
                                         }
                                     }
                                 }
@@ -456,12 +612,12 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
             }
         }
 
-        // Accessibility Font Scale Selector (All roles)
+        // 5. Accessibility Font Scale Selector (All roles)
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
-                border = BorderStroke(1.dp, CardBorder),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -470,7 +626,7 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                 ) {
                     Text(
                         text = "Tamaño de Letra en Mostrador",
-                        color = TextDark,
+                        color = brand.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp
                     )
@@ -496,14 +652,14 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
             }
         }
 
-        // Team & Quotas Section
+        // 6. Team & Quotas Section
         item {
             val adminsCount = members.count { it.role == StoreMemberRole.ADMIN }
             val sellersCount = members.count { it.role == StoreMemberRole.SELLER }
             Card(
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
-                border = BorderStroke(1.dp, CardBorder),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -518,13 +674,13 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Equipo y Cupos Autorizados",
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
                             Text(
                                 text = "Admins: $adminsCount/${currentStore.maxAdmins} • Vendedores: $sellersCount/${currentStore.maxSellers}",
-                                color = TextSecondaryDark,
+                                color = brand.textSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -554,8 +710,8 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
         items(members, key = { it.id }) { member ->
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
-                border = BorderStroke(1.dp, CardBorder),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -566,15 +722,15 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(member.name, color = TextDark, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                        Text(member.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                         Text(
                             text = "${member.role.label} • WhatsApp: ${member.whatsappPhone}",
-                            color = TextSecondaryDark,
+                            color = brand.textSecondary,
                             fontSize = 12.sp
                         )
                         Text(
                             text = "Código Catálogo: ${member.catalogCode} • ${member.email}",
-                            color = TextMutedLight,
+                            color = brand.textMuted,
                             fontSize = 11.sp
                         )
                     }
@@ -586,7 +742,7 @@ fun StoreSettingsScreen(viewModel: KazitaViewModel) {
                             },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Editar miembro", tint = SteelSlate)
+                            Icon(Icons.Default.Edit, contentDescription = "Editar miembro", tint = brand.secondaryContent)
                         }
                     }
                 }
@@ -628,12 +784,12 @@ private fun TeamMemberDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardWhite,
+        containerColor = brand.surface,
         title = {
             Text(
                 text = if (initial == null) "Nuevo Integrante" else "Editar Integrante",
                 fontWeight = FontWeight.Bold,
-                color = TextDark
+                color = brand.textPrimary
             )
         },
         text = {
@@ -693,7 +849,7 @@ private fun TeamMemberDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = TextMutedLight)
+                Text("Cancelar", color = brand.textMuted)
             }
         }
     )

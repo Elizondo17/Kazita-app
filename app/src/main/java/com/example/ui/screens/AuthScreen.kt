@@ -1,14 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,40 +21,35 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,135 +59,270 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.model.KazitaRole
-import com.example.data.model.KazitaSampleData
-import com.example.data.model.StoreMemberRole
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StockRed
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
+import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.KazitaViewModel
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(viewModel: KazitaViewModel) {
     val context = LocalContext.current
-    val stores by viewModel.stores.collectAsState()
-    val allMembers by viewModel.sandboxMembersPreview.collectAsState()
+    val brand = LocalKazitaBrand.current
     val cloudLoading by viewModel.cloudAuthLoading.collectAsState()
     val cloudMessage by viewModel.cloudAuthMessage.collectAsState()
 
-    var selectedStoreId by remember(stores) {
-        mutableStateOf(stores.firstOrNull()?.id ?: KazitaSampleData.SUPERUSER_STORE_ID)
-    }
-    val sellerCandidates = remember(allMembers, selectedStoreId) {
-        allMembers.filter { it.storeId == selectedStoreId && it.role == StoreMemberRole.SELLER }
-            .ifEmpty { allMembers.filter { it.role == StoreMemberRole.SELLER } }
+    val backdropBrush = if (brand.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF03281E),
+                Color(0xFF063D2E),
+                Color(0xFF091411)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                EmeraldDeep,
+                Color(0xFF0A664E),
+                Color(0xFFEDF4F1)
+            )
+        )
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-        contentAlignment = Alignment.Center
+            .background(backdropBrush)
     ) {
+        // Decorative logo-oriented Emerald & Coral glow shapes
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = CoralVibrant.copy(alpha = if (brand.isDark) 0.16f else 0.22f),
+                radius = size.minDimension * 0.42f,
+                center = Offset(size.width * 0.92f, size.height * 0.12f)
+            )
+            drawCircle(
+                color = Color(0xFF10B981).copy(alpha = if (brand.isDark) 0.12f else 0.18f),
+                radius = size.minDimension * 0.48f,
+                center = Offset(size.width * 0.08f, size.height * 0.34f)
+            )
+            drawCircle(
+                color = CoralVibrant.copy(alpha = if (brand.isDark) 0.08f else 0.12f),
+                radius = size.minDimension * 0.32f,
+                center = Offset(size.width * 0.85f, size.height * 0.88f)
+            )
+        }
+
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 540.dp)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Logo 1 (Official in-app Kazita logo)
+            // Top bar with Light / Dark mode switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = CoralVibrant.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "kazita • Tiendas en Vivo",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                Surface(
+                    onClick = {
+                        viewModel.setThemeMode(if (brand.isDark) ThemeMode.LIGHT else ThemeMode.DARK)
+                    },
+                    color = Color.White.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.32f)),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("auth_theme_toggle_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (brand.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (brand.isDark) "Cambiar a Modo Claro" else "Cambiar a Modo Oscuro",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (brand.isDark) "Claro" else "Oscuro",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Kazita Hero Brand Card oriented around the Emerald + Coral logo
             Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFEAEEF0)),
-                border = BorderStroke(1.5.dp, EmeraldDeep.copy(alpha = 0.22f)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (brand.isDark) Color(0xFF0E2921) else Color(0xFF08543F)
+                ),
+                border = BorderStroke(1.5.dp, CoralVibrant.copy(alpha = 0.55f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 18.dp, horizontal = 20.dp),
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.logo_kazita_inline),
-                        contentDescription = "Logo oficial de Kazita",
-                        modifier = Modifier
-                            .height(112.dp)
-                            .fillMaxWidth(),
-                        contentScale = ContentScale.Fit
-                    )
+                    // Clean luminous frame so the Emerald + Coral logo shines in Light & Dark modes
+                    Surface(
+                        color = Color(0xFFE9EEF0),
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(2.dp, CoralVibrant.copy(alpha = 0.75f)),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.logo_kazita_inline),
+                            contentDescription = "Logo oficial de Kazita",
+                            modifier = Modifier
+                                .height(132.dp)
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp, horizontal = 14.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+
                     Text(
-                        text = "Gestión multi-tienda, stock en vivo y catálogo por WhatsApp",
-                        color = TextSecondaryDark,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = "Tu comercio en el bolsillo",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center
                     )
+
+                    Text(
+                        text = "Controla stock, precios, ventas por equipo y catálogo directo a WhatsApp en tiempo real.",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FeaturePillChip(
+                            icon = Icons.Default.Inventory2,
+                            label = "Stock en vivo",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FeaturePillChip(
+                            icon = Icons.Default.Share,
+                            label = "Catálogo WA",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FeaturePillChip(
+                            icon = Icons.Default.BookmarkAdded,
+                            label = "Encargos $",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
-            // Google Cloud Sign-In Card
+            // Single Google Sign-In Card (automatically detects Owner/Admin or Seller)
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
-                border = BorderStroke(1.dp, CardBorder),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.2.dp, CoralVibrant.copy(alpha = 0.45f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = EmeraldDeep,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Acceso en la Nube (Google)",
-                            color = TextDark,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.5.sp
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(CoralVibrant.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = CoralVibrant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ingresa a tu tienda",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.5.sp
+                            )
+                            Text(
+                                text = "Detección automática de dueño o vendedor",
+                                color = brand.textMuted,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
+
                     Text(
-                        text = "Ingresa con tu correo Google habilitado (Super Usuario, Dueño o Vendedor) para sincronizar tu tienda en tiempo real con Firebase Firestore.",
-                        color = TextSecondaryDark,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp
+                        text = "Inicia sesión con tu cuenta de Google. Kazita derivará automáticamente tu perfil y los permisos de tu comercio.",
+                        color = brand.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
                     )
 
                     if (!cloudMessage.isNullOrBlank()) {
                         Surface(
-                            color = StockRed.copy(alpha = 0.10f),
-                            shape = RoundedCornerShape(10.dp),
+                            color = brand.errorRed.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = cloudMessage!!,
-                                color = StockRed,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(10.dp)
+                                color = brand.errorRed,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
                     }
@@ -202,21 +330,29 @@ fun AuthScreen(viewModel: KazitaViewModel) {
                     Button(
                         onClick = { viewModel.signInWithGoogle(context) },
                         enabled = !cloudLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
-                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CoralVibrant,
+                            disabledContainerColor = CoralVibrant.copy(alpha = 0.6f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp)
+                            .heightIn(min = 54.dp)
                             .testTag("google_signin_button")
                     ) {
                         if (cloudLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 color = Color.White,
-                                strokeWidth = 2.dp
+                                strokeWidth = 2.2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Verificando Google...", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Conectando con Google...",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.AccountCircle,
@@ -228,223 +364,48 @@ fun AuthScreen(viewModel: KazitaViewModel) {
                             Text(
                                 text = "Continuar con Google",
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Prototype Role Switcher Card
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = CardWhite),
-                border = BorderStroke(1.dp, CardBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Selector de Rol (Prototipo)",
-                                color = TextDark,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.5.sp
                             )
-                            Text(
-                                text = "Prueba permisos, cupos, PIN y aislamiento con datos precargados",
-                                color = TextMutedLight,
-                                fontSize = 12.sp
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.resetPrototypeSampleData() },
-                            modifier = Modifier.testTag("reset_sample_data_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Restaurar datos de ejemplo",
-                                tint = SteelSlate
-                            )
-                        }
-                    }
-
-                    // 1. Super Usuario
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { viewModel.enterPrototypeRole(KazitaRole.SUPERUSER) }
-                            .testTag("role_superuser_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = EmeraldDeep.copy(alpha = 0.08f),
-                        border = BorderStroke(1.2.dp, EmeraldDeep.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(EmeraldDeep),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AdminPanelSettings,
-                                    contentDescription = null,
-                                    tint = Color.White
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Entrar como Super Usuario",
-                                    color = EmeraldDeep,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp
-                                )
-                                Text(
-                                    text = "${KazitaSampleData.SUPERUSER_EMAIL} • Cupos y Tienda Propia",
-                                    color = TextSecondaryDark,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = Color(0xFFE2E8F0))
-
-                    Text(
-                        text = "Tienda para probar como Dueño o Vendedor:",
-                        color = TextDark,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.5.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        stores.forEach { st ->
-                            val selected = st.id == selectedStoreId
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedStoreId = st.id },
-                                label = {
-                                    Text(
-                                        text = st.name,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = EmeraldDeep,
-                                    selectedLabelColor = Color.White
-                                )
-                            )
-                        }
-                    }
-
-                    // 2. Dueño / Admin
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.enterPrototypeRole(
-                                role = KazitaRole.OWNER_ADMIN,
-                                storeId = selectedStoreId
-                            )
-                        },
-                        border = BorderStroke(1.2.dp, CoralVibrant),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("role_owner_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Storefront,
-                            contentDescription = null,
-                            tint = CoralVibrant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Entrar como Dueño / Admin",
-                            color = CoralVibrant,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                    }
-
-                    // 3. Vendedor (with distinct WhatsApp numbers)
-                    Text(
-                        text = "O elige un Vendedor (con su WhatsApp propio):",
-                        color = TextSecondaryDark,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sellerCandidates.forEach { seller ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        viewModel.enterPrototypeRole(
-                                            role = KazitaRole.SELLER,
-                                            storeId = seller.storeId,
-                                            memberId = seller.id
-                                        )
-                                    }
-                                    .testTag("role_seller_${seller.id}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFF8FAFC),
-                                border = BorderStroke(1.dp, CardBorder)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Badge,
-                                        contentDescription = null,
-                                        tint = SteelSlate,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = seller.name,
-                                            color = TextDark,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.5.sp
-                                        )
-                                        Text(
-                                            text = "WhatsApp: ${seller.whatsappPhone} • PIN Mostrador: 1234",
-                                            color = TextMutedLight,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = "Modo mostrador protegido",
-                                        tint = CoralVibrant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FeaturePillChip(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = CoralVibrant,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }

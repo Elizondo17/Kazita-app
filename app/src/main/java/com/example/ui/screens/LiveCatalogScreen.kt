@@ -62,14 +62,7 @@ import com.example.data.model.formatCurrency
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.openWhatsAppChat
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
@@ -100,7 +93,7 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground)
+            .background(brand.background)
     ) {
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -198,7 +191,7 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Simular enlace de vendedor:",
-                            color = TextDark,
+                            color = brand.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp
                         )
@@ -229,8 +222,8 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                 val qty = cartQty[prod.id] ?: 0
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, if (qty > 0) brand.accent else CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, if (qty > 0) brand.accent else brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -243,7 +236,7 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = prod.name,
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
@@ -283,11 +276,11 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                                     enabled = qty > 0,
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Quitar", tint = SteelSlate)
+                                    Icon(Icons.Default.Remove, contentDescription = "Quitar", tint = brand.secondaryContent)
                                 }
                                 Text(
                                     text = qty.toString(),
-                                    color = TextDark,
+                                    color = brand.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
                                 )
@@ -309,9 +302,9 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
 
         if (cartLines.isNotEmpty() && selectedSeller != null) {
             Surface(
-                color = CardWhite,
+                color = brand.surface,
                 shadowElevation = 8.dp,
-                border = BorderStroke(1.dp, CardBorder),
+                border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -398,10 +391,10 @@ private fun PreOrderRequestDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = CardWhite,
+        containerColor = brand.surface,
         title = {
             Column {
-                Text("Pedir por Encargo", fontWeight = FontWeight.Bold, color = TextDark)
+                Text("Pedir por Encargo", fontWeight = FontWeight.Bold, color = brand.textPrimary)
                 Text(
                     text = "${product.name} • ${formatCurrency(product.salePrice)} c/u",
                     color = brand.accent,
@@ -414,7 +407,7 @@ private fun PreOrderRequestDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Se registrará en Encargos y enviará consulta al WhatsApp de ${seller.name}.",
-                    color = TextSecondaryDark,
+                    color = brand.textSecondary,
                     fontSize = 12.sp
                 )
                 OutlinedTextField(
@@ -478,7 +471,7 @@ private fun PreOrderRequestDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = TextMutedLight)
+                Text("Cancelar", color = brand.textMuted)
             }
         }
     )

@@ -33,7 +33,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,17 +53,8 @@ import com.example.data.model.PreOrderStatus
 import com.example.data.model.formatCurrency
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.StoreLogoAvatar
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
 import com.example.ui.theme.StockAmber
-import com.example.ui.theme.StockGreen
-import com.example.ui.theme.StockRed
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.viewmodel.KazitaViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -76,8 +66,7 @@ fun StoreDashboardScreen(
     onNavigateNewSale: () -> Unit,
     onNavigateLiveCatalog: () -> Unit,
     onNavigateStock: () -> Unit,
-    onNavigatePreOrders: () -> Unit,
-    onRequestPinUnlock: () -> Unit
+    onNavigatePreOrders: () -> Unit
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -112,7 +101,7 @@ fun StoreDashboardScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground),
+            .background(brand.background),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -139,13 +128,13 @@ fun StoreDashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Reposición Detectada",
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp
                             )
                             Text(
                                 text = restockBanner!!,
-                                color = TextSecondaryDark,
+                                color = brand.textSecondary,
                                 fontSize = 12.sp
                             )
                         }
@@ -270,13 +259,13 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Seller "Modo Mostrador" Privacy Card (PIN-protected Profit)
+        // Seller "Modo Mostrador" Privacy Card (eye control moved inside Configuración)
         if (!isAdminView) {
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.4f)),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -284,46 +273,26 @@ fun StoreDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = brand.accent
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = brand.accent
+                            )
+                            Column {
+                                Text(
+                                    text = "Modo Mostrador",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.5.sp
                                 )
-                                Column {
-                                    Text(
-                                        text = "Modo Mostrador",
-                                        color = TextDark,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.5.sp
-                                    )
-                                    Text(
-                                        text = if (isProfitUnlocked) "Ganancias visibles (toca el ojo para ocultar)"
-                                        else "Oculta tu ganancia frente a clientes con PIN",
-                                        color = TextMutedLight,
-                                        fontSize = 11.5.sp
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (isProfitUnlocked) viewModel.lockProfits() else onRequestPinUnlock()
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("dashboard_eye_pin_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isProfitUnlocked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = if (isProfitUnlocked) "Ocultar ganancia" else "Ver ganancia con PIN",
-                                    tint = if (isProfitUnlocked) brand.accent else SteelSlate
+                                Text(
+                                    text = if (isProfitUnlocked) "Ganancias visibles (ajusta el ojo en Configuración)"
+                                    else "Ganancias ocultas • Activa el ojo con PIN en Configuración",
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
                                 )
                             }
                         }
@@ -335,7 +304,7 @@ fun StoreDashboardScreen(
                             MetricTileCard(
                                 title = "Total Vendido Hoy",
                                 value = formatCurrency(sellerTodaySales),
-                                accentColor = brand.primary,
+                                accentColor = brand.primaryContent,
                                 icon = Icons.AutoMirrored.Filled.TrendingUp,
                                 modifier = Modifier.weight(1f)
                             )
@@ -371,7 +340,7 @@ fun StoreDashboardScreen(
                     MetricTileCard(
                         title = "Señas en Caja (Apartado)",
                         value = formatCurrency(activeDepositsTotal),
-                        accentColor = SteelSlate,
+                        accentColor = brand.secondaryContent,
                         icon = Icons.Default.BookmarkAdded,
                         modifier = Modifier.weight(1f)
                     )
@@ -384,14 +353,14 @@ fun StoreDashboardScreen(
                         MetricTileCard(
                             title = "Stock Valorado ($)",
                             value = formatCurrency(stockValuedTotal),
-                            accentColor = brand.primary,
+                            accentColor = brand.primaryContent,
                             icon = Icons.Default.Inventory2,
                             modifier = Modifier.weight(1f)
                         )
                         MetricTileCard(
                             title = "Alertas de Stock",
                             value = "${lowOrOutProducts.size} prod.",
-                            accentColor = if (lowOrOutProducts.isNotEmpty()) StockAmber else StockGreen,
+                            accentColor = if (lowOrOutProducts.isNotEmpty()) StockAmber else brand.positiveGreen,
                             icon = Icons.Default.WarningAmber,
                             modifier = Modifier.weight(1f)
                         )
@@ -405,7 +374,7 @@ fun StoreDashboardScreen(
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(1.5.dp, brand.accent),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -420,7 +389,7 @@ fun StoreDashboardScreen(
                             Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = brand.accent)
                             Text(
                                 text = "¡Encargos listos para avisar (${readyToNotifyPreOrders.size})!",
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
@@ -428,7 +397,7 @@ fun StoreDashboardScreen(
                         readyToNotifyPreOrders.take(3).forEach { po ->
                             Text(
                                 text = "• ${po.customerName}: ${po.quantity}x ${po.productName} (Seña ${formatCurrency(po.depositAmount)})",
-                                color = TextSecondaryDark,
+                                color = brand.textSecondary,
                                 fontSize = 12.5.sp
                             )
                         }
@@ -456,17 +425,17 @@ fun StoreDashboardScreen(
             ) {
                 Text(
                     text = "Alertas de Stock (${lowOrOutProducts.size})",
-                    color = TextDark,
+                    color = brand.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 )
                 OutlinedButton(
                     onClick = onNavigateStock,
-                    border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Ver Todo", color = brand.primary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Text("Ver Todo", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                 }
             }
         }
@@ -475,13 +444,13 @@ fun StoreDashboardScreen(
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "Todo tu catálogo tiene stock saludable.",
-                        color = StockGreen,
+                        color = brand.positiveGreen,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.5.sp,
                         modifier = Modifier.padding(16.dp)
@@ -492,8 +461,8 @@ fun StoreDashboardScreen(
             items(lowOrOutProducts.take(4), key = { it.id }) { prod ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -506,13 +475,13 @@ fun StoreDashboardScreen(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = prod.name,
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp
                             )
                             Text(
                                 text = "${prod.category} • Precio ${formatCurrency(prod.salePrice)}",
-                                color = TextMutedLight,
+                                color = brand.textMuted,
                                 fontSize = 12.sp
                             )
                         }
@@ -526,7 +495,7 @@ fun StoreDashboardScreen(
         item {
             Text(
                 text = "Últimas Ventas (${sales.size})",
-                color = TextDark,
+                color = brand.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
             )
@@ -536,13 +505,13 @@ fun StoreDashboardScreen(
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "Aún no hay ventas registradas hoy. Toca 'Nueva Venta' para comenzar.",
-                        color = TextMutedLight,
+                        color = brand.textMuted,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(16.dp)
                     )
@@ -553,8 +522,8 @@ fun StoreDashboardScreen(
                 val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sale.createdAtMs))
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, CardBorder),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -567,7 +536,7 @@ fun StoreDashboardScreen(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = sale.itemsSummary,
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.5.sp,
                                 maxLines = 2,
@@ -575,7 +544,7 @@ fun StoreDashboardScreen(
                             )
                             Text(
                                 text = "Vendedor: ${sale.sellerName} • $timeStr hs",
-                                color = TextMutedLight,
+                                color = brand.textMuted,
                                 fontSize = 11.5.sp
                             )
                         }
@@ -589,14 +558,14 @@ fun StoreDashboardScreen(
                             if (isAdminView || isProfitUnlocked) {
                                 Text(
                                     text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
-                                    color = StockGreen,
+                                    color = brand.positiveGreen,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             } else {
                                 Text(
                                     text = "Gan. $•••",
-                                    color = TextMutedLight,
+                                    color = brand.textMuted,
                                     fontSize = 11.sp
                                 )
                             }
@@ -616,10 +585,11 @@ private fun MetricTileCard(
     icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
+    val brand = LocalKazitaBrand.current
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = CardWhite),
-        border = BorderStroke(1.dp, CardBorder),
+        colors = CardDefaults.cardColors(containerColor = brand.surface),
+        border = BorderStroke(1.dp, brand.border),
         modifier = modifier
     ) {
         Column(
@@ -645,7 +615,7 @@ private fun MetricTileCard(
                 }
                 Text(
                     text = title,
-                    color = TextSecondaryDark,
+                    color = brand.textSecondary,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,

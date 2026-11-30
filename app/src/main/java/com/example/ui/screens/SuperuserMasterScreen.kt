@@ -3,14 +3,12 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -59,27 +57,21 @@ import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreSummary
 import com.example.ui.components.KazitaTopHeader
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.SteelSlate
+import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
-import com.example.ui.theme.StockGreen
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.viewmodel.KazitaViewModel
 
 @Composable
 fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
+    val brand = LocalKazitaBrand.current
     val stores by viewModel.stores.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
     var showCreateStoreDialog by remember { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = StoneBackground,
+        containerColor = brand.background,
         topBar = {
             KazitaTopHeader(
                 store = null,
@@ -162,9 +154,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
 
             item {
                 Surface(
-                    color = Color(0xFFF1F5F9),
+                    color = brand.surfaceVariant,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, CardBorder),
+                    border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -172,10 +164,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldDeep, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
                         Text(
                             text = "Privacidad Total (Privacy-First): sobre tiendas de terceros solo ves nombre, dueño habilitado, estado y cupos. Costos, precios, stock, ventas y señas están estrictamente bloqueados.",
-                            color = TextSecondaryDark,
+                            color = brand.textSecondary,
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp
                         )
@@ -186,7 +178,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             item {
                 Text(
                     text = "Tiendas Registradas (${stores.size})",
-                    color = TextDark,
+                    color = brand.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 )
@@ -225,10 +217,11 @@ private fun StoreQuotaCard(
     onAdjustSellers: (Int) -> Unit,
     onOpenOwnStore: () -> Unit
 ) {
+    val brand = LocalKazitaBrand.current
     Card(
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = CardWhite),
-        border = BorderStroke(1.dp, if (isOwnStore) EmeraldDeep.copy(alpha = 0.45f) else CardBorder),
+        colors = CardDefaults.cardColors(containerColor = brand.surface),
+        border = BorderStroke(1.dp, if (isOwnStore) brand.primaryContent.copy(alpha = 0.55f) else brand.border),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -247,15 +240,15 @@ private fun StoreQuotaCard(
                     ) {
                         Text(
                             text = store.name,
-                            color = TextDark,
+                            color = brand.textPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         if (isOwnStore) {
-                            Surface(color = EmeraldDeep.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp)) {
+                            Surface(color = brand.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
                                 Text(
                                     text = "Propia",
-                                    color = EmeraldDeep,
+                                    color = brand.primaryContent,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -265,17 +258,17 @@ private fun StoreQuotaCard(
                     }
                     Text(
                         text = "Dueño: ${store.ownerName} • ${store.ownerEmail}",
-                        color = TextSecondaryDark,
+                        color = brand.textSecondary,
                         fontSize = 12.sp
                     )
                     Surface(
-                        color = if (store.active) StockGreen.copy(alpha = 0.14f) else StockAmber.copy(alpha = 0.16f),
+                        color = if (store.active) brand.positiveGreen.copy(alpha = 0.14f) else StockAmber.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         Text(
                             text = if (store.active) "Activa" else "Suspendida",
-                            color = if (store.active) StockGreen else StockAmber,
+                            color = if (store.active) brand.positiveGreen else StockAmber,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -331,13 +324,13 @@ private fun StoreQuotaCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                        .background(brand.surfaceVariant, RoundedCornerShape(10.dp))
                         .padding(10.dp)
                 ) {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = SteelSlate, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(15.dp))
                     Text(
                         text = "Catálogo, costos, stock y ventas bloqueados por privacidad.",
-                        color = TextMutedLight,
+                        color = brand.textMuted,
                         fontSize = 11.5.sp
                     )
                 }
@@ -355,10 +348,11 @@ private fun QuotaStepperBox(
     onPlus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val brand = LocalKazitaBrand.current
     Surface(
-        color = Color(0xFFF8FAFC),
+        color = brand.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, CardBorder),
+        border = BorderStroke(1.dp, brand.border),
         modifier = modifier
     ) {
         Column(
@@ -368,7 +362,7 @@ private fun QuotaStepperBox(
         ) {
             Text(
                 text = "$current/$max $title",
-                color = TextDark,
+                color = brand.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
             )
@@ -380,7 +374,7 @@ private fun QuotaStepperBox(
                     onClick = onMinus,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.Remove, contentDescription = "Restar cupo $title", tint = SteelSlate)
+                    Icon(Icons.Default.Remove, contentDescription = "Restar cupo $title", tint = brand.secondaryContent)
                 }
                 IconButton(
                     onClick = onPlus,
@@ -398,6 +392,7 @@ private fun CreateStoreDialog(
     onDismiss: () -> Unit,
     onCreate: (String, String, String, Int, Int) -> Unit
 ) {
+    val brand = LocalKazitaBrand.current
     var storeName by remember { mutableStateOf("") }
     var ownerName by remember { mutableStateOf("") }
     var ownerEmail by remember { mutableStateOf("") }
@@ -406,9 +401,9 @@ private fun CreateStoreDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = brand.surface,
         title = {
-            Text("Habilitar Nuevo Dueño / Tienda", fontWeight = FontWeight.Bold, color = TextDark)
+            Text("Habilitar Nuevo Dueño / Tienda", fontWeight = FontWeight.Bold, color = brand.textPrimary)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -468,7 +463,7 @@ private fun CreateStoreDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = TextMutedLight)
+                Text("Cancelar", color = brand.textMuted)
             }
         }
     )

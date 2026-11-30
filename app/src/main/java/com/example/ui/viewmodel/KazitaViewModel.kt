@@ -21,6 +21,7 @@ import com.example.data.repository.KazitaFirestoreRepository
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.SandboxSnapshot
 import com.example.ui.theme.FontScaleLevel
+import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -59,6 +60,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _fontScaleLevel = MutableStateFlow(localStore.loadFontScale())
     val fontScaleLevel: StateFlow<FontScaleLevel> = _fontScaleLevel.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(localStore.loadThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
     private val _cloudAuthLoading = MutableStateFlow(false)
     val cloudAuthLoading: StateFlow<Boolean> = _cloudAuthLoading.asStateFlow()
 
@@ -72,6 +76,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     val restockAlertBanner: StateFlow<String?> = _restockAlertBanner.asStateFlow()
 
     private var cloudListenersJob: Job? = null
+    private var storeSubcollectionsJob: Job? = null
+    private var observedSubcollectionStoreId: String? = null
+    private var hasSeededOwnStoreInCloud: Boolean = false
 
     /**
      * Active store ONLY resolves to the user's authorized/own store (never third-party stores in Superuser mode).
@@ -159,6 +166,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         localStore.saveFontScale(level)
     }
 
+    fun setThemeMode(mode: ThemeMode) {
+        _themeMode.value = mode
+        localStore.saveThemeMode(mode)
+    }
+
     // --- Authentication & Role Selector ---
 
     fun enterPrototypeRole(role: KazitaRole, storeId: String = KazitaSampleData.SUPERUSER_STORE_ID, memberId: String = "") {
@@ -224,7 +236,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 CloudSignInResult.Cancelled -> {
                     _cloudAuthLoading.value = false
-                    _cloudAuthMessage.value = "Inicio de sesión cancelado. Puedes reintentar o usar el selector de prueba."
+                    _cloudAuthMessage.value = "Inicio de sesión cancelado. Toca Continuar con Google para reintentar."
                 }
                 is CloudSignInResult.Error -> {
                     _cloudAuthLoading.value = false
@@ -234,18 +246,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun attachCloudSession(emailRaw: String, displayName: String) {
-        val email = emailRaw.trim().lowercase()
-        val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL
-        val matchingMember = _members.value.firstOrNull { it.email.equals(email, ignoreCase = true) }
+    private fun deriveRoleAndStore(email: String): Triple<KazitaRole, String, String> {
+        val cleanEmail = email.trim().lowercase()
+        val isSuperuser = cleanEmail == KazitaSampleData.SUPERUSER_EMAIL
+        val matchingMember = _members.value.firstOrNull { it.email.equals(cleanEmail, ignoreCase = true) }
         val matchingStore = _stores.value.firstOrNull {
-            it.ownerEmail.equals(email, ignoreCase = true) ||
-                it.memberEmails.any { m -> m.equals(email, ignoreCase = true) }
-        }
+            it.ownerEmail.equals(cleanEmail, ignoreCase = true) ||
+                it.memberEmails.any { m -> m.equals(cleanEmail, ignoreCase = true) }
+        } ?: if (matchingMember != null) {
+            _stores.value.firstOrNull { it.id == matchingMember.storeId }
+        } else null
 
         val role = when {
             isSuperuser -> KazitaRole.SUPERUSER
-            matchingStore != null && matchingStore.ownerEmail.equals(email, ignoreCase = true) -> KazitaRole.OWNER_ADMIN
+            matchingStore != null && matchingStore.ownerEmail.equals(cleanEmail, ignoreCase = true) -> KazitaRole.OWNER_ADMIN
             matchingMember?.role == StoreMemberRole.ADMIN -> KazitaRole.OWNER_ADMIN
             else -> KazitaRole.SELLER
         }
@@ -253,8 +267,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val storeId = when {
             isSuperuser -> KazitaSampleData.SUPERUSER_STORE_ID
             matchingStore != null -> matchingStore.id
-            else -> KazitaSampleData.SUPERUSER_STORE_ID
+            else -> _stores.value.firstOrNull()?.id ?: KazitaSampleData.SUPERUSER_STORE_ID
         }
+
+        return Triple(role, storeId, matchingMember?.id ?: "")
+    }
+
+    private fun attachCloudSession(emailRaw: String, displayName: String) {
+        val email = emailRaw.trim().lowercase()
+        val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL
+        val (role, storeId, memberId) = deriveRoleAndStore(email)
 
         _isProfitUnlocked.value = false
         _showSuperuserMasterPanel.value = isSuperuser
@@ -263,15 +285,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             displayName = displayName,
             role = role,
             activeStoreId = storeId,
-            activeMemberId = matchingMember?.id ?: "",
+            activeMemberId = memberId,
             isCloudAuthenticated = true
         )
 
         startCloudListeners(isSuperuser, email, storeId)
     }
 
-    private fun startCloudListeners(isSuperuser: Boolean, email: String, activeStoreId: String) {
+    private fun startCloudListeners(isSuperuser: Boolean, email: String, initialStoreId: String) {
         cloudListenersJob?.cancel()
+        storeSubcollectionsJob?.cancel()
+        observedSubcollectionStoreId = null
         if (!cloudRepo.isFirebaseAvailable() || cloudRepo.currentFirebaseUser() == null) return
 
         cloudListenersJob = viewModelScope.launch {
@@ -279,59 +303,125 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 cloudRepo.observeStoresForSession(isSuperuser, email)
                     .catch { /* Keep local cache resilient if offline or rules deny */ }
                     .collect { cloudStores ->
+                        if (isSuperuser && !hasSeededOwnStoreInCloud &&
+                            cloudStores.none { it.id == KazitaSampleData.SUPERUSER_STORE_ID }
+                        ) {
+                            hasSeededOwnStoreInCloud = true
+                            seedSuperuserOwnStoreToCloud()
+                        }
                         if (cloudStores.isNotEmpty()) {
                             _stores.value = cloudStores
                             persistLocal()
+                            val currentUser = _sessionUser.value
+                            if (currentUser != null && currentUser.isCloudAuthenticated) {
+                                val (derivedRole, derivedStoreId, derivedMemberId) = deriveRoleAndStore(email)
+                                if (derivedRole != currentUser.role ||
+                                    derivedStoreId != currentUser.activeStoreId ||
+                                    derivedMemberId != currentUser.activeMemberId
+                                ) {
+                                    _sessionUser.value = currentUser.copy(
+                                        role = derivedRole,
+                                        activeStoreId = derivedStoreId,
+                                        activeMemberId = derivedMemberId
+                                    )
+                                }
+                                if (!isSuperuser || !_showSuperuserMasterPanel.value) {
+                                    ensureStoreSubcollectionListeners(derivedStoreId, email)
+                                }
+                            }
                         }
                     }
             }
             if (!isSuperuser || !_showSuperuserMasterPanel.value) {
-                launch {
-                    cloudRepo.observeProducts(activeStoreId)
-                        .catch { }
-                        .collect { items ->
-                            if (items.isNotEmpty()) {
-                                _products.value = _products.value.filterNot { it.storeId == activeStoreId } + items
-                                persistLocal()
+                ensureStoreSubcollectionListeners(initialStoreId, email)
+            }
+        }
+    }
+
+    private suspend fun seedSuperuserOwnStoreToCloud() {
+        val ownStore = _stores.value.firstOrNull { it.id == KazitaSampleData.SUPERUSER_STORE_ID }
+            ?: KazitaSampleData.initialStores().firstOrNull { it.id == KazitaSampleData.SUPERUSER_STORE_ID }
+            ?: return
+        val res = cloudRepo.upsertStoreMetadata(ownStore, isNew = true)
+        if (res.isSuccess) {
+            _members.value.filter { it.storeId == ownStore.id }.forEach { member ->
+                cloudRepo.saveMember(ownStore.id, member, isNew = true)
+            }
+            _products.value.filter { it.storeId == ownStore.id }.forEach { product ->
+                cloudRepo.saveProduct(ownStore.id, product, isNew = true)
+            }
+            _preOrders.value.filter { it.storeId == ownStore.id }.forEach { preOrder ->
+                cloudRepo.savePreOrder(ownStore.id, preOrder, isNew = true)
+            }
+        }
+    }
+
+    private fun ensureStoreSubcollectionListeners(storeId: String, email: String) {
+        if (observedSubcollectionStoreId == storeId && storeSubcollectionsJob?.isActive == true) return
+        observedSubcollectionStoreId = storeId
+        storeSubcollectionsJob?.cancel()
+        storeSubcollectionsJob = viewModelScope.launch {
+            launch {
+                cloudRepo.observeProducts(storeId)
+                    .catch { }
+                    .collect { items ->
+                        if (items.isNotEmpty()) {
+                            _products.value = _products.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
+                        }
+                    }
+            }
+            launch {
+                cloudRepo.observeMembers(storeId)
+                    .catch { }
+                    .collect { items ->
+                        if (items.isNotEmpty()) {
+                            _members.value = _members.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
+                            val currentUser = _sessionUser.value
+                            if (currentUser != null && currentUser.isCloudAuthenticated && currentUser.role != KazitaRole.SUPERUSER) {
+                                val (derivedRole, derivedStoreId, derivedMemberId) = deriveRoleAndStore(email)
+                                if (derivedRole != currentUser.role ||
+                                    derivedStoreId != currentUser.activeStoreId ||
+                                    derivedMemberId != currentUser.activeMemberId
+                                ) {
+                                    _sessionUser.value = currentUser.copy(
+                                        role = derivedRole,
+                                        activeStoreId = derivedStoreId,
+                                        activeMemberId = derivedMemberId
+                                    )
+                                }
                             }
                         }
-                }
-                launch {
-                    cloudRepo.observeMembers(activeStoreId)
-                        .catch { }
-                        .collect { items ->
-                            if (items.isNotEmpty()) {
-                                _members.value = _members.value.filterNot { it.storeId == activeStoreId } + items
-                                persistLocal()
-                            }
+                    }
+            }
+            launch {
+                cloudRepo.observeSales(storeId)
+                    .catch { }
+                    .collect { items ->
+                        if (items.isNotEmpty()) {
+                            _sales.value = _sales.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
                         }
-                }
-                launch {
-                    cloudRepo.observeSales(activeStoreId)
-                        .catch { }
-                        .collect { items ->
-                            if (items.isNotEmpty()) {
-                                _sales.value = _sales.value.filterNot { it.storeId == activeStoreId } + items
-                                persistLocal()
-                            }
+                    }
+            }
+            launch {
+                cloudRepo.observePreOrders(storeId)
+                    .catch { }
+                    .collect { items ->
+                        if (items.isNotEmpty()) {
+                            _preOrders.value = _preOrders.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
                         }
-                }
-                launch {
-                    cloudRepo.observePreOrders(activeStoreId)
-                        .catch { }
-                        .collect { items ->
-                            if (items.isNotEmpty()) {
-                                _preOrders.value = _preOrders.value.filterNot { it.storeId == activeStoreId } + items
-                                persistLocal()
-                            }
-                        }
-                }
+                    }
             }
         }
     }
 
     fun logout() {
         cloudListenersJob?.cancel()
+        storeSubcollectionsJob?.cancel()
+        observedSubcollectionStoreId = null
         val wasCloud = _sessionUser.value?.isCloudAuthenticated == true
         _sessionUser.value = null
         _isProfitUnlocked.value = false

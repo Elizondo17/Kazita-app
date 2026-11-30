@@ -22,11 +22,11 @@ exports.dispatchFcmFromQueue = onDocumentCreated(
         ? "psa_catalog_updates"
         : data.category === "ASSIGNED_CONTACT"
           ? "psa_assigned_contacts"
-          : "como_on_team_announcements";
+          : "kazita_team_announcements";
 
     const payload = {
       notification: {
-        title: String(data.title || "Aviso Como On"),
+        title: String(data.title || "Aviso Kazita"),
         body: String(data.body || ""),
       },
       data: {

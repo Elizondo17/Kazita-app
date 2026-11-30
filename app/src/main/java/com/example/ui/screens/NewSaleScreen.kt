@@ -51,15 +51,7 @@ import com.example.data.model.CartLineItem
 import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
 import com.example.ui.components.StockBadgeChip
-import com.example.ui.theme.CardBorder
-import com.example.ui.theme.CardWhite
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.SteelSlate
-import com.example.ui.theme.StockGreen
-import com.example.ui.theme.StoneBackground
-import com.example.ui.theme.TextDark
-import com.example.ui.theme.TextMutedLight
-import com.example.ui.theme.TextSecondaryDark
 import com.example.ui.viewmodel.KazitaViewModel
 
 @Composable
@@ -101,7 +93,7 @@ fun NewSaleScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(StoneBackground)
+            .background(brand.background)
     ) {
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -112,7 +104,7 @@ fun NewSaleScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Vendedor que registra la venta:",
-                        color = TextDark,
+                        color = brand.textPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp
                     )
@@ -149,12 +141,12 @@ fun NewSaleScreen(
                     value = search,
                     onValueChange = { search = it },
                     placeholder = { Text("Buscar producto en stock...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SteelSlate) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(CardWhite, RoundedCornerShape(14.dp))
+                        .background(brand.surface, RoundedCornerShape(14.dp))
                 )
             }
 
@@ -162,10 +154,10 @@ fun NewSaleScreen(
                 val qty = cartQtyMap[prod.id] ?: 0
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardWhite),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(
                         width = if (qty > 0) 1.5.dp else 1.dp,
-                        color = if (qty > 0) brand.accent else CardBorder
+                        color = if (qty > 0) brand.accent else brand.border
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -179,7 +171,7 @@ fun NewSaleScreen(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = prod.name,
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
@@ -198,7 +190,7 @@ fun NewSaleScreen(
                             if (showProfit) {
                                 Text(
                                     text = "Ganancia fija: ${formatCurrency(prod.fixedSellerProfit)} c/u",
-                                    color = StockGreen,
+                                    color = brand.positiveGreen,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -220,11 +212,11 @@ fun NewSaleScreen(
                                     .size(48.dp)
                                     .testTag("sale_minus_${prod.id}")
                             ) {
-                                Icon(Icons.Default.Remove, contentDescription = "Restar unidad", tint = SteelSlate)
+                                Icon(Icons.Default.Remove, contentDescription = "Restar unidad", tint = brand.secondaryContent)
                             }
                             Text(
                                 text = qty.toString(),
-                                color = TextDark,
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 16.sp
                             )
@@ -249,9 +241,9 @@ fun NewSaleScreen(
 
         // Bottom Checkout Summary Bar
         Surface(
-            color = CardWhite,
+            color = brand.surface,
             shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, CardBorder),
+            border = BorderStroke(1.dp, brand.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -266,7 +258,7 @@ fun NewSaleScreen(
                     Column {
                         Text(
                             text = "Total de la venta (${cartLines.sumOf { it.quantity }} u.)",
-                            color = TextSecondaryDark,
+                            color = brand.textSecondary,
                             fontSize = 12.sp
                         )
                         Text(
@@ -279,12 +271,12 @@ fun NewSaleScreen(
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = "Ganancia vendedor",
-                            color = TextMutedLight,
+                            color = brand.textMuted,
                             fontSize = 11.sp
                         )
                         Text(
                             text = if (showProfit) formatCurrency(totalSellerProfit) else "$ ••••",
-                            color = if (showProfit) StockGreen else TextMutedLight,
+                            color = if (showProfit) brand.positiveGreen else brand.textMuted,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
                         )

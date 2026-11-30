@@ -183,4 +183,18 @@ class KazitaAppTest {
         assertEquals(Color(0xFF0F172A), LogoColorExtractor.contrastingContentColor(Color(0xFFF8FAFC)))
         assertTrue(formatCurrency(24500.0).startsWith("$"))
     }
+
+    @Test
+    fun themeMode_persistsAcrossViewModelInstances() {
+        assertEquals(com.example.ui.theme.ThemeMode.LIGHT, viewModel.themeMode.value)
+        viewModel.setThemeMode(com.example.ui.theme.ThemeMode.DARK)
+        ShadowLooper.idleMainLooper()
+        assertEquals(com.example.ui.theme.ThemeMode.DARK, viewModel.themeMode.value)
+
+        val secondVm = KazitaViewModel(app)
+        assertEquals(com.example.ui.theme.ThemeMode.DARK, secondVm.themeMode.value)
+        secondVm.setThemeMode(com.example.ui.theme.ThemeMode.LIGHT)
+        ShadowLooper.idleMainLooper()
+        assertEquals(com.example.ui.theme.ThemeMode.LIGHT, KazitaViewModel(app).themeMode.value)
+    }
 }
