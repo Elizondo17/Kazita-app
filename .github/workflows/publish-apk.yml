@@ -96,11 +96,13 @@ jobs:
           if [ -n "${{ secrets.GOOGLE_SERVICES_B64 }}" ]; then
             mkdir -p app
             echo "${{ secrets.GOOGLE_SERVICES_B64 }}" | base64 -d > app/google-services.json
-            python3 -m json.tool app/google-services.json >/dev/null
-          else
-            echo "ERROR: Falta el secret GOOGLE_SERVICES_B64 en GitHub Actions." >&2
+          fi
+
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: Falta app/google-services.json en el repositorio." >&2
             exit 1
           fi
+          python3 -m json.tool app/google-services.json >/dev/null
 
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
