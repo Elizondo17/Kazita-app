@@ -119,6 +119,11 @@ jobs:
           echo "APK_SHA256=$SHA256" >> $GITHUB_ENV
           echo "APK_SIZE_MB=$SIZE_MB" >> $GITHUB_ENV
 
+      - name: Create google-services.json
+        run: |
+        echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
+    
+
       - name: Publicar Release versionado con historial y changelog automático
         uses: softprops/action-gh-release@v2
         with:
