@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "StoreSummary": {
+      "title": "StoreSummary",
+      "description": "Multi-tenant store metadata, Superuser quotas, Privacy-First membership list, and store brand customization.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Editable store display name" },
+        "ownerEmail": { "type": "string", "description": "Normalized lowercase Google email of store owner" },
+        "ownerName": { "type": "string", "description": "Store owner display name" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the store owner" },
+        "active": { "type": "boolean", "description": "Whether the store is enabled by Superuser" },
+        "maxAdmins": { "type": "integer", "description": "Maximum allowed Admin seats set by Superuser" },
+        "maxSellers": { "type": "integer", "description": "Maximum allowed Seller seats set by Superuser" },
+        "currentAdminsCount": { "type": "integer", "description": "Active Admin members count" },
+        "currentSellersCount": { "type": "integer", "description": "Active Seller members count" },
+        "memberEmails": { "type": "array", "description": "Normalized Google emails authorized in this store" },
+        "logoPresetId": { "type": "string", "description": "Built-in logo preset identifier" },
+        "customLogoUri": { "type": "string", "description": "Custom store logo URI or URL" },
+        "paletteId": { "type": "string", "description": "Selected palette identifier" },
+        "primaryColorHex": { "type": "integer", "description": "ARGB color integer for store primary color" },
+        "accentColorHex": { "type": "integer", "description": "ARGB color integer for store accent color" },
+        "useLogoColors": { "type": "boolean", "description": "Whether colors are derived from the store logo" },
+        "pinCode": { "type": "string", "description": "4-digit counter privacy PIN (Modo Mostrador)" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "ownerEmail",
+        "ownerName",
+        "ownerUid",
+        "active",
+        "maxAdmins",
+        "maxSellers",
+        "currentAdminsCount",
+        "currentSellersCount",
+        "memberEmails",
+        "logoPresetId",
+        "customLogoUri",
+        "paletteId",
+        "primaryColorHex",
+        "accentColorHex",
+        "useLogoColors",
+        "pinCode",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreMember": {
+      "title": "StoreMember",
+      "description": "Store Admin or Seller profile with dedicated WhatsApp phone and catalog code.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "roleRaw": { "type": "string", "enum": ["ADMIN", "SELLER"] },
+        "whatsappPhone": { "type": "string" },
+        "catalogCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "todaySalesTotal": { "type": "number" },
+        "todayFixedProfitTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "name",
+        "email",
+        "roleRaw",
+        "whatsappPhone",
+        "catalogCode",
+        "active",
+        "todaySalesTotal",
+        "todayFixedProfitTotal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KazitaProduct": {
+      "title": "KazitaProduct",
+      "description": "Store product with stock, minStock alert threshold, sale price, unit cost, and fixed seller profit.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "stock": { "type": "integer" },
+        "minStock": { "type": "integer" },
+        "salePrice": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "fixedSellerProfit": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "name",
+        "category",
+        "stock",
+        "minStock",
+        "salePrice",
+        "unitCost",
+        "fixedSellerProfit",
+        "active",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KazitaSale": {
+      "title": "KazitaSale",
+      "description": "Completed sale record attributed to a store seller.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "itemsSummary": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "sellerProfitEarned": { "type": "number" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "sellerId",
+        "sellerName",
+        "itemsSummary",
+        "totalAmount",
+        "sellerProfitEarned",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KazitaPreOrder": {
+      "title": "KazitaPreOrder",
+      "description": "Pre-order & deposit record (Encargos y Señas) with restock WhatsApp notification workflow.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "fixedSellerProfitPerUnit": { "type": "number" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "depositAmount": { "type": "number" },
+        "totalOrderAmount": { "type": "number" },
+        "sellerId": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "sellerWhatsapp": { "type": "string" },
+        "statusRaw": {
+          "type": "string",
+          "enum": ["PENDIENTE_SENA", "SENADO_EN_CONSULTA", "STOCK_DISPONIBLE_AVISAR", "ENTREGADO"]
+        },
+        "notes": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "productId",
+        "productName",
+        "quantity",
+        "unitPrice",
+        "fixedSellerProfitPerUnit",
+        "customerName",
+        "customerPhone",
+        "depositAmount",
+        "totalOrderAmount",
+        "sellerId",
+        "sellerName",
+        "sellerWhatsapp",
+        "statusRaw",
+        "notes",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/StoreSummary" },
+      "description": "Store metadata, Superuser seat quotas, and brand palette settings"
+    },
+    "/stores/{storeId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/StoreMember" },
+      "description": "Private store team members isolated to authorized store members only"
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/KazitaProduct" },
+      "description": "Private store inventory, costs, prices, and fixed seller profits isolated to store members"
+    },
+    "/stores/{storeId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/KazitaSale" },
+      "description": "Private store completed sales isolated to store members"
+    },
+    "/stores/{storeId}/pre_orders/{preOrderId}": {
+      "schema": { "$ref": "#/entities/KazitaPreOrder" },
+      "description": "Private store pre-orders and deposits isolated to store members"
+    }
+  }
+}

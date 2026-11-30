@@ -1,0 +1,282 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null &&
+             request.auth.token.email != null &&
+             request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isBootstrapSuperuser() {
+      return isSignedIn() && authEmail() == 'leonelizondo16@gmail.com';
+    }
+
+    function isValidId(docId) {
+      return docId is string &&
+             docId.size() >= 3 &&
+             docId.size() <= 80 &&
+             docId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStoreSummary(data) {
+      return data.keys().hasAll([
+               'name', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
+               'maxAdmins', 'maxSellers', 'currentAdminsCount', 'currentSellersCount',
+               'memberEmails', 'logoPresetId', 'customLogoUri', 'paletteId',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
+               'maxAdmins', 'maxSellers', 'currentAdminsCount', 'currentSellersCount',
+               'memberEmails', 'logoPresetId', 'customLogoUri', 'paletteId',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 120 &&
+             data.ownerName is string && data.ownerName.size() <= 60 &&
+             data.ownerUid is string && data.ownerUid.size() <= 128 &&
+             data.active is bool &&
+             data.maxAdmins is int && data.maxAdmins >= 1 && data.maxAdmins <= 50 &&
+             data.maxSellers is int && data.maxSellers >= 1 && data.maxSellers <= 100 &&
+             data.currentAdminsCount is int && data.currentAdminsCount >= 0 && data.currentAdminsCount <= data.maxAdmins &&
+             data.currentSellersCount is int && data.currentSellersCount >= 0 && data.currentSellersCount <= data.maxSellers &&
+             data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 50 &&
+             data.logoPresetId is string && data.logoPresetId.size() <= 40 &&
+             data.customLogoUri is string && data.customLogoUri.size() <= 500 &&
+             data.paletteId is string && data.paletteId.size() <= 40 &&
+             data.primaryColorHex is int &&
+             data.accentColorHex is int &&
+             data.useLogoColors is bool &&
+             data.pinCode is string && data.pinCode.size() == 4 && data.pinCode.matches('^[0-9]{4}$') &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function storeDoc(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)).data;
+    }
+
+    function isActiveStoreMember(storeId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             storeDoc(storeId).active == true &&
+             (storeDoc(storeId).ownerEmail == authEmail() ||
+              authEmail() in storeDoc(storeId).memberEmails);
+    }
+
+    function isActiveStoreOwner(storeId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             storeDoc(storeId).active == true &&
+             storeDoc(storeId).ownerEmail == authEmail();
+    }
+
+    function isValidStoreMemberDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'name', 'email', 'roleRaw', 'whatsappPhone',
+               'catalogCode', 'active', 'todaySalesTotal', 'todayFixedProfitTotal',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'name', 'email', 'roleRaw', 'whatsappPhone',
+               'catalogCode', 'active', 'todaySalesTotal', 'todayFixedProfitTotal',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.email is string && data.email.size() <= 120 &&
+             data.roleRaw in ['ADMIN', 'SELLER'] &&
+             data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+             data.catalogCode is string && data.catalogCode.size() <= 30 &&
+             data.active is bool &&
+             data.todaySalesTotal is number && data.todaySalesTotal >= 0 &&
+             data.todayFixedProfitTotal is number && data.todayFixedProfitTotal >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProductDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'name', 'category', 'stock', 'minStock',
+               'salePrice', 'unitCost', 'fixedSellerProfit', 'active',
+               'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'name', 'category', 'stock', 'minStock',
+               'salePrice', 'unitCost', 'fixedSellerProfit', 'active',
+               'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.category is string && data.category.size() <= 40 &&
+             data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
+             data.minStock is int && data.minStock >= 0 && data.minStock <= 100000 &&
+             data.salePrice is number && data.salePrice >= 0 &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
+             data.active is bool &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSaleDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'sellerId', 'sellerName', 'itemsSummary',
+               'totalAmount', 'sellerProfitEarned', 'createdAtMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'sellerId', 'sellerName', 'itemsSummary',
+               'totalAmount', 'sellerProfitEarned', 'createdAtMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 80 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
+             data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 240 &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPreOrderDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'productId', 'productName', 'quantity', 'unitPrice',
+               'fixedSellerProfitPerUnit', 'customerName', 'customerPhone',
+               'depositAmount', 'totalOrderAmount', 'sellerId', 'sellerName',
+               'sellerWhatsapp', 'statusRaw', 'notes', 'createdAtMs',
+               'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'productId', 'productName', 'quantity', 'unitPrice',
+               'fixedSellerProfitPerUnit', 'customerName', 'customerPhone',
+               'depositAmount', 'totalOrderAmount', 'sellerId', 'sellerName',
+               'sellerWhatsapp', 'statusRaw', 'notes', 'createdAtMs',
+               'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 80 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 80 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 10000 &&
+             data.unitPrice is number && data.unitPrice >= 0 &&
+             data.fixedSellerProfitPerUnit is number && data.fixedSellerProfitPerUnit >= 0 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             data.customerPhone is string && data.customerPhone.size() <= 30 &&
+             data.depositAmount is number && data.depositAmount >= 0 &&
+             data.totalOrderAmount is number && data.totalOrderAmount >= 0 &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 80 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
+             data.sellerWhatsapp is string && data.sellerWhatsapp.size() <= 30 &&
+             data.statusRaw in ['PENDIENTE_SENA', 'SENADO_EN_CONSULTA', 'STOCK_DISPONIBLE_AVISAR', 'ENTREGADO'] &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /stores/{storeId} {
+      // Superuser sees store directory metadata ONLY; members see only their authorized stores
+      allow get, list: if isBootstrapSuperuser() ||
+                          (isSignedIn() &&
+                           (resource.data.ownerEmail == authEmail() ||
+                            authEmail() in resource.data.memberEmails));
+
+      allow create: if isValidId(storeId) &&
+                       isBootstrapSuperuser() &&
+                       isValidStoreSummary(request.resource.data);
+
+      allow update: if isValidId(storeId) &&
+                       (
+                         (isBootstrapSuperuser() &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['active', 'maxAdmins', 'maxSellers', 'updatedAtMs', 'updatedAt']) &&
+                          request.resource.data.active is bool &&
+                          request.resource.data.maxAdmins is int &&
+                          request.resource.data.maxAdmins >= resource.data.currentAdminsCount &&
+                          request.resource.data.maxAdmins <= 50 &&
+                          request.resource.data.maxSellers is int &&
+                          request.resource.data.maxSellers >= resource.data.currentSellersCount &&
+                          request.resource.data.maxSellers <= 100 &&
+                          request.resource.data.updatedAtMs is int &&
+                          request.resource.data.updatedAt is timestamp &&
+                          request.resource.data.updatedAt <= request.time) ||
+                         (isSignedIn() &&
+                          resource.data.ownerEmail == authEmail() &&
+                          resource.data.active == true &&
+                          request.resource.data.ownerEmail == resource.data.ownerEmail &&
+                          request.resource.data.active == resource.data.active &&
+                          request.resource.data.maxAdmins == resource.data.maxAdmins &&
+                          request.resource.data.maxSellers == resource.data.maxSellers &&
+                          request.resource.data.createdAt == resource.data.createdAt &&
+                          isValidStoreSummary(request.resource.data))
+                       );
+
+      allow delete: if isValidId(storeId) &&
+                       isBootstrapSuperuser() &&
+                       resource.data.ownerEmail != 'leonelizondo16@gmail.com';
+
+      // STRICT PRIVACY-FIRST ISOLATION:
+      // Superuser CANNOT read or write products, sales, pre_orders, or members of third-party stores!
+      // Access is strictly limited to active members of that specific store.
+      match /members/{memberId} {
+        allow get, list: if isActiveStoreMember(storeId);
+        allow create: if isValidId(memberId) &&
+                         isActiveStoreOwner(storeId) &&
+                         isValidStoreMemberDoc(request.resource.data, storeId);
+        allow update: if isValidId(memberId) &&
+                         isActiveStoreMember(storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         isValidStoreMemberDoc(request.resource.data, storeId);
+        allow delete: if isValidId(memberId) && isActiveStoreOwner(storeId);
+      }
+
+      match /products/{productId} {
+        allow get, list: if isActiveStoreMember(storeId);
+        allow create: if isValidId(productId) &&
+                         isActiveStoreOwner(storeId) &&
+                         isValidProductDoc(request.resource.data, storeId);
+        allow update: if isValidId(productId) &&
+                         isActiveStoreMember(storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         isValidProductDoc(request.resource.data, storeId);
+        allow delete: if isValidId(productId) && isActiveStoreOwner(storeId);
+      }
+
+      match /sales/{saleId} {
+        allow get, list: if isActiveStoreMember(storeId);
+        allow create: if isValidId(saleId) &&
+                         isActiveStoreMember(storeId) &&
+                         isValidSaleDoc(request.resource.data, storeId);
+        allow update, delete: if false;
+      }
+
+      match /pre_orders/{preOrderId} {
+        allow get, list: if isActiveStoreMember(storeId);
+        allow create: if isValidId(preOrderId) &&
+                         isActiveStoreMember(storeId) &&
+                         isValidPreOrderDoc(request.resource.data, storeId);
+        allow update: if isValidId(preOrderId) &&
+                         isActiveStoreMember(storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         isValidPreOrderDoc(request.resource.data, storeId);
+        allow delete: if isValidId(preOrderId) && isActiveStoreOwner(storeId);
+      }
+    }
+  }
+}

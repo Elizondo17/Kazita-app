@@ -1,0 +1,8 @@
+{
+  "name": "Kazita",
+  "description": "Herramienta de negocio y control de stock",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,281 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.model.KazitaPalettes
+import com.example.data.model.KazitaRole
+import com.example.ui.components.KazitaTopHeader
+import com.example.ui.components.PinKeypadDialog
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.LiveCatalogScreen
+import com.example.ui.screens.NewSaleScreen
+import com.example.ui.screens.PreOrdersScreen
+import com.example.ui.screens.StockManagementScreen
+import com.example.ui.screens.StoreDashboardScreen
+import com.example.ui.screens.StoreSettingsScreen
+import com.example.ui.screens.SuperuserMasterScreen
+import com.example.ui.theme.CardWhite
+import com.example.ui.theme.KazitaTheme
+import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.StoneBackground
+import com.example.ui.theme.TextMutedLight
+import com.example.ui.viewmodel.KazitaViewModel
+
+enum class KazitaNavTab(val label: String, val icon: ImageVector) {
+    DASHBOARD("Resumen", Icons.Default.Dashboard),
+    STOCK("Stock", Icons.Default.Inventory2),
+    NEW_SALE("Vender", Icons.Default.AddShoppingCart),
+    CATALOG("Catálogo", Icons.Default.Share),
+    PRE_ORDERS("Encargos", Icons.Default.BookmarkAdded)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        runCatching { com.google.firebase.FirebaseApp.initializeApp(this) }
+        enableEdgeToEdge()
+        setContent {
+            val viewModel: KazitaViewModel = viewModel()
+            val activeStore by viewModel.activeStore.collectAsState()
+            val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
+            val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
+
+            val primaryHex = if (showMasterPanel || activeStore == null) {
+                KazitaPalettes.MODELO_5.primaryHex
+            } else {
+                activeStore!!.primaryColorHex
+            }
+            val accentHex = if (showMasterPanel || activeStore == null) {
+                KazitaPalettes.MODELO_5.accentHex
+            } else {
+                activeStore!!.accentColorHex
+            }
+
+            KazitaTheme(
+                primaryColorHex = primaryHex,
+                accentColorHex = accentHex,
+                fontScaleLevel = fontScaleLevel
+            ) {
+                KazitaAppRoot(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+fun KazitaAppRoot(viewModel: KazitaViewModel) {
+    val session by viewModel.sessionUser.collectAsState()
+    val activeStore by viewModel.activeStore.collectAsState()
+    val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
+    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val feedback by viewModel.actionFeedback.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var currentTab by remember { mutableStateOf(KazitaNavTab.DASHBOARD) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.trySilentCloudSignIn()
+    }
+
+    LaunchedEffect(feedback) {
+        val msg = feedback
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearFeedback()
+        }
+    }
+
+    LaunchedEffect(session?.role, session?.activeStoreId, showMasterPanel) {
+        showSettingsScreen = false
+        currentTab = KazitaNavTab.DASHBOARD
+    }
+
+    val currentUser = session
+    if (currentUser == null) {
+        Scaffold(
+            containerColor = StoneBackground,
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                AuthScreen(viewModel = viewModel)
+            }
+        }
+        return
+    }
+
+    if (currentUser.role == KazitaRole.SUPERUSER && showMasterPanel) {
+        Scaffold(
+            containerColor = StoneBackground,
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                SuperuserMasterScreen(viewModel = viewModel)
+            }
+        }
+        return
+    }
+
+    val brand = LocalKazitaBrand.current
+    val isAdmin = currentUser.role == KazitaRole.OWNER_ADMIN || currentUser.role == KazitaRole.SUPERUSER
+
+    BackHandler(enabled = showSettingsScreen || currentTab != KazitaNavTab.DASHBOARD) {
+        if (showSettingsScreen) {
+            showSettingsScreen = false
+        } else {
+            currentTab = KazitaNavTab.DASHBOARD
+        }
+    }
+
+    BackHandler(enabled = currentUser.role == KazitaRole.SUPERUSER && !showMasterPanel && !showSettingsScreen && currentTab == KazitaNavTab.DASHBOARD) {
+        viewModel.backToSuperuserMasterPanel()
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        containerColor = StoneBackground,
+        contentWindowInsets = WindowInsets(0.dp),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            KazitaTopHeader(
+                store = activeStore,
+                role = currentUser.role,
+                isProfitUnlocked = isProfitUnlocked,
+                showEyeToggle = !isAdmin || showSettingsScreen.not(),
+                onToggleEye = {
+                    if (isProfitUnlocked) {
+                        viewModel.lockProfits()
+                    } else {
+                        showPinDialog = true
+                    }
+                },
+                onOpenSettings = {
+                    showSettingsScreen = !showSettingsScreen
+                },
+                onBackToSuperuserPanel = if (currentUser.role == KazitaRole.SUPERUSER) {
+                    { viewModel.backToSuperuserMasterPanel() }
+                } else null,
+                onLogout = { viewModel.logout() }
+            )
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = CardWhite,
+                tonalElevation = 4.dp
+            ) {
+                KazitaNavTab.entries.forEach { tab ->
+                    val selected = !showSettingsScreen && currentTab == tab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            showSettingsScreen = false
+                            currentTab = tab
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = brand.primary,
+                            selectedTextColor = brand.primary,
+                            indicatorColor = brand.primary.copy(alpha = 0.14f),
+                            unselectedIconColor = TextMutedLight,
+                            unselectedTextColor = TextMutedLight
+                        ),
+                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (showSettingsScreen) {
+                StoreSettingsScreen(viewModel = viewModel)
+            } else {
+                when (currentTab) {
+                    KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
+                        viewModel = viewModel,
+                        onNavigateNewSale = { currentTab = KazitaNavTab.NEW_SALE },
+                        onNavigateLiveCatalog = { currentTab = KazitaNavTab.CATALOG },
+                        onNavigateStock = { currentTab = KazitaNavTab.STOCK },
+                        onNavigatePreOrders = { currentTab = KazitaNavTab.PRE_ORDERS },
+                        onRequestPinUnlock = { showPinDialog = true }
+                    )
+                    KazitaNavTab.STOCK -> StockManagementScreen(
+                        viewModel = viewModel,
+                        onRequestPinUnlock = { showPinDialog = true }
+                    )
+                    KazitaNavTab.NEW_SALE -> NewSaleScreen(
+                        viewModel = viewModel,
+                        onSaleCompleted = { currentTab = KazitaNavTab.DASHBOARD }
+                    )
+                    KazitaNavTab.CATALOG -> LiveCatalogScreen(viewModel = viewModel)
+                    KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(viewModel = viewModel)
+                }
+            }
+        }
+    }
+
+    if (showPinDialog) {
+        PinKeypadDialog(
+            onDismiss = { showPinDialog = false },
+            onVerifyPin = { enteredPin -> viewModel.unlockProfitsWithPin(enteredPin) }
+        )
+    }
+}

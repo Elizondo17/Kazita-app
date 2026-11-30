@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kazita — Descarga Oficial APK para Android</title>
+  <meta name="description" content="Descarga oficial de Kazita para Android: gestión multi-tienda de stock, precios, ventas en equipo, catálogo en vivo por WhatsApp y encargos con seña.">
+  <meta name="theme-color" content="#064E3B">
+  <link rel="icon" type="image/png" href="./kazita-logo.png">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    :root {
+      --emerald-deep: #064E3B;
+      --coral-vibrant: #F97316;
+      --coral-hover: #EA580C;
+      --stone-bg: #E5E7EB;
+      --card-white: #FFFFFF;
+      --card-inner: #F8FAFC;
+      --steel-slate: #475569;
+      --text-dark: #0F172A;
+      --text-muted: #64748B;
+      --border: #D1D5DB;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      background-color: var(--stone-bg);
+      color: var(--text-dark);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 40px;
+      line-height: 1.5;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 540px;
+    }
+
+    .card {
+      background: var(--card-white);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      overflow: hidden;
+      box-shadow: 0 18px 40px -14px rgba(6, 78, 59, 0.20);
+    }
+
+    .hero {
+      background: var(--emerald-deep);
+      color: #FFFFFF;
+      text-align: center;
+      padding: 30px 24px 26px;
+    }
+
+    .logo-img {
+      width: 86px;
+      height: 86px;
+      margin: 0 auto 14px;
+      border-radius: 22px;
+      display: block;
+      object-fit: cover;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      box-shadow: 0 12px 24px -8px rgba(0, 0, 0, 0.40);
+    }
+
+    h1 {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: -0.6px;
+      text-transform: lowercase;
+      margin-bottom: 6px;
+    }
+
+    .subtitle {
+      font-size: 14px;
+      color: rgba(255, 255, 255, 0.88);
+      margin-bottom: 14px;
+    }
+
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--coral-vibrant);
+      box-shadow: 0 0 8px var(--coral-vibrant);
+    }
+
+    .body-pad {
+      padding: 24px 22px 28px;
+    }
+
+    .download-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 54px;
+      padding: 15px 20px;
+      border-radius: 16px;
+      background: var(--coral-vibrant);
+      color: #FFFFFF;
+      text-decoration: none;
+      font-size: 16px;
+      font-weight: 800;
+      box-shadow: 0 10px 22px -6px rgba(249, 115, 22, 0.45);
+      transition: background 0.15s ease, transform 0.15s ease;
+      margin-bottom: 12px;
+    }
+
+    .download-btn:hover {
+      background: var(--coral-hover);
+      transform: translateY(-1px);
+    }
+
+    .action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .secondary-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 48px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--card-inner);
+      border: 1.2px solid var(--border);
+      color: var(--emerald-deep);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+
+    .secondary-btn.wa {
+      border-color: #16A34A;
+      color: #15803D;
+      background: #F0FDF4;
+    }
+
+    .section-box {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .section-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--emerald-deep);
+      margin-bottom: 12px;
+    }
+
+    .qr-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+
+    #qrcode {
+      background: #FFFFFF;
+      padding: 12px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 174px;
+      min-height: 174px;
+    }
+
+    .url-chip {
+      font-size: 11.5px;
+      color: var(--steel-slate);
+      word-break: break-all;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 10px;
+      width: 100%;
+    }
+
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .step {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--steel-slate);
+    }
+
+    .step-num {
+      flex-shrink: 0;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--emerald-deep);
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 460px) {
+      .features-grid, .action-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .feature-item {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    .feature-item strong {
+      display: block;
+      font-size: 12.5px;
+      color: var(--emerald-deep);
+      margin-bottom: 3px;
+    }
+
+    .feature-item span {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+      display: block;
+    }
+
+    .hash-box {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    .hash-code {
+      display: block;
+      margin-top: 6px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      color: var(--steel-slate);
+      word-break: break-all;
+      cursor: pointer;
+    }
+
+    .footer-note {
+      text-align: center;
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+      <header class="hero">
+        <img class="logo-img" src="./kazita-logo.png" alt="Logo oficial de Kazita">
+        <h1>kazita</h1>
+        <p class="subtitle">Plataforma Android multi-tienda de stock, precios, ventas en equipo, catálogo por WhatsApp y encargos con seña.</p>
+        <div class="meta-pill">
+          <span class="dot"></span>
+          <span>Kazita v__APP_VERSION_NAME__ (Comp. __APP_VERSION_CODE__) • __APK_SIZE_MB__ • Android 7.0+</span>
+        </div>
+      </header>
+
+      <div class="body-pad">
+        <a class="download-btn" id="btnDownloadApk" href="./Kazita.apk" download="Kazita.apk">
+          <span>⬇️ Descargar Kazita.apk Oficial</span>
+        </a>
+
+        <div class="action-row">
+          <button class="secondary-btn" id="btnCopyUrl" type="button">🔗 Copiar enlace</button>
+          <a class="secondary-btn wa" id="btnShareWa" href="#" target="_blank" rel="noopener">📲 Enviar por WhatsApp</a>
+        </div>
+
+        <section class="section-box">
+          <div class="section-title">📱 Escanear desde otro teléfono Android</div>
+          <div class="qr-wrapper">
+            <div id="qrcode" aria-label="Código QR de descarga de Kazita"></div>
+            <div class="url-chip" id="publicUrlLabel">https://elizondo17.github.io/</div>
+          </div>
+        </section>
+
+        <section class="section-box">
+          <div class="section-title">🛠️ Cómo instalar Kazita en 4 pasos</div>
+          <div class="steps">
+            <div class="step">
+              <span class="step-num">1</span>
+              <span>Pulsa <strong>Descargar Kazita.apk Oficial</strong> y espera a que termine la descarga.</span>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <span>Abre el archivo <strong>Kazita.apk</strong> desde notificaciones o la carpeta Descargas.</span>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <span>Si Android solicita <strong>Permitir desde esta fuente</strong> o muestra el aviso de <strong>Play Protect</strong>, selecciona <strong>Analizar / Instalar de todas formas</strong>.</span>
+            </div>
+            <div class="step">
+              <span class="step-num">4</span>
+              <span>Abre <strong>Kazita</strong>, inicia con <strong>Continuar con Google</strong> o explora los roles en el selector de prueba.</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-box">
+          <div class="section-title">✨ Todo lo que incluye Kazita (Modelo 5)</div>
+          <div class="features-grid">
+            <div class="feature-item">
+              <strong>🏪 Multi-Tienda Privada</strong>
+              <span>Aislamiento Privacy-First por comercio con cupos de Admins y Vendedores.</span>
+            </div>
+            <div class="feature-item">
+              <strong>👁️ Modo Mostrador + PIN</strong>
+              <span>Oculta ganancias fijas en $ frente a clientes con PIN de 4 dígitos.</span>
+            </div>
+            <div class="feature-item">
+              <strong>📲 Catálogo WhatsApp</strong>
+              <span>Stock en vivo y pedidos directos al WhatsApp propio de cada vendedor.</span>
+            </div>
+            <div class="feature-item">
+              <strong>🔔 Encargos y Señas</strong>
+              <span>Registra señas por agotados y avisa por WhatsApp cuando entra stock.</span>
+            </div>
+          </div>
+        </section>
+
+        <div class="hash-box">
+          <span>SHA-256 verificado del instalador:</span>
+          <code class="hash-code" id="shaBox" title="Toca para copiar SHA-256">__APK_SHA256__</code>
+        </div>
+
+        <p class="footer-note">Identidad Modelo 5 • Esmeralda Profundo &amp; Coral Vibrante • Moneda $</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var placeholderReleaseUrl = "__RELEASE_APK_URL__";
+      var host = window.location.hostname || "";
+      var pathParts = (window.location.pathname || "/").split("/").filter(Boolean);
+      var inferredUrl = window.location.protocol.indexOf("http") === 0
+        ? (window.location.origin + window.location.pathname).replace(/\/index\.html$/, "").replace(/\/$/, "")
+        : "";
+
+      var releaseUrl = (placeholderReleaseUrl && placeholderReleaseUrl.indexOf("http") === 0)
+        ? placeholderReleaseUrl
+        : (host.endsWith("github.io") && pathParts.length > 0
+            ? "https://github.com/" + host.split(".")[0] + "/" + pathParts[0] + "/releases/latest/download/Kazita.apk"
+            : "./Kazita.apk");
+
+      var downloadBtn = document.getElementById("btnDownloadApk");
+      if (downloadBtn) {
+        downloadBtn.href = releaseUrl;
+      }
+
+      var activeUrl = inferredUrl || releaseUrl;
+      var urlLabel = document.getElementById("publicUrlLabel");
+      if (urlLabel) urlLabel.textContent = activeUrl;
+
+      var waLink = document.getElementById("btnShareWa");
+      if (waLink) {
+        var shareTarget = (releaseUrl.indexOf("http") === 0) ? releaseUrl : activeUrl;
+        var msg = "📲 Descarga Kazita (APK Oficial Android)\n\n🔗 Enlace directo:\n" + shareTarget + "\n\n👉 Instala y gestiona tu tienda, stock y catálogo por WhatsApp.";
+        waLink.href = "https://api.whatsapp.com/send?text=" + encodeURIComponent(msg);
+      }
+
+      var qrContainer = document.getElementById("qrcode");
+      if (qrContainer && typeof QRCode !== "undefined") {
+        new QRCode(qrContainer, {
+          text: activeUrl,
+          width: 150,
+          height: 150,
+          colorDark: "#064E3B",
+          colorLight: "#FFFFFF",
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      }
+
+      var copyBtn = document.getElementById("btnCopyUrl");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(activeUrl).then(function () {
+              copyBtn.textContent = "✅ Enlace copiado";
+              setTimeout(function () { copyBtn.textContent = "🔗 Copiar enlace"; }, 2200);
+            });
+          }
+        });
+      }
+
+      var shaBox = document.getElementById("shaBox");
+      if (shaBox) {
+        shaBox.addEventListener("click", function () {
+          var hash = shaBox.textContent.trim();
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(hash).then(function () {
+              shaBox.textContent = "✅ Copiado: " + hash;
+              setTimeout(function () { shaBox.textContent = hash; }, 2200);
+            });
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
