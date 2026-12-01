@@ -77,6 +77,8 @@ sealed class CloudSignInResult {
     data class Error(val message: String) : CloudSignInResult()
 }
 
+class KazitaFirestoreWriteException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 class KazitaFirestoreRepository(context: Context) {
 
     private val appContext = context.applicationContext
@@ -134,6 +136,8 @@ class KazitaFirestoreRepository(context: Context) {
             put("error", rootError.message ?: rootError.toString())
             put("operationType", operationType.value)
             put("path", path)
+            put("collection", path?.substringBefore("/")?.substringBefore(";"))
+            put("document", path)
             put("authInfo", authInfoJson)
         }
 
@@ -853,8 +857,8 @@ class KazitaFirestoreRepository(context: Context) {
             "accentColorHex" to store.accentColorHex,
             "useLogoColors" to store.useLogoColors,
             "pinCode" to store.pinCode.filter { it.isDigit() }.take(4).padEnd(4, '0'),
-            "createdAtMs" to store.createdAtMs,
-            "updatedAtMs" to System.currentTimeMillis(),
+            "createdAtMs" to store.createdAtMs.coerceAtLeast(0L),
+            "updatedAtMs" to store.updatedAtMs.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (isNew) {
@@ -864,19 +868,23 @@ class KazitaFirestoreRepository(context: Context) {
     }
 
     suspend fun createStoreWithClaim(store: StoreSummary): Result<Unit> {
-        val docPath = "stores/${store.id}"
+        val storeRef = db.collection("stores").document(store.id)
         val ownerEmail = store.ownerEmail.trim().lowercase()
         val claimRef = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail))
         val storeCode = store.effectiveStoreCode()
         val codeRef = db.collection("store_codes").document(storeCode)
+        val batchWritePaths = listOf(storeRef.path, codeRef.path, claimRef.path)
         return try {
             requireUserId()
             if (claimRef.get().await().exists()) {
-                return Result.failure(IllegalStateException("El correo $ownerEmail ya pertenece a otra tienda como dueño."))
+                return Result.failure(IllegalStateException("El correo $ownerEmail ya pertenece a otra tienda como dueño. Colección=owner_claims documento=${claimRef.path}."))
             }
             val normalizedStore = store.copy(storeCode = storeCode)
             val batch = db.batch()
-            batch.set(db.document(docPath), buildStorePayload(normalizedStore, isNew = true))
+            // En un batch, las reglas Firestore NO ven escrituras del mismo batch con get(); usar getAfter donde haga falta.
+            // Aquí las reglas de stores/store_codes/owner_claims no dependen de leer documentos creados en este batch.
+            // No se escribe stores/{id}/members, stores/{id}/audit_logs ni users/{uid} del dueño desde sesión de superusuario.
+            batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
             batch.set(
                 codeRef,
                 mapOf(
@@ -902,8 +910,8 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
+            val json = handleFirestoreError(e, OperationType.CREATE, batchWritePaths.joinToString(";"))
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 
@@ -1624,8 +1632,8 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+            val json = handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 

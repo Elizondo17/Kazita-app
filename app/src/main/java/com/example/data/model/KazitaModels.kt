@@ -584,5 +584,14 @@ fun hasValidWhatsappNumber(rawPhone: String): Boolean {
     return digits.length in 8..15
 }
 
-fun emailToClaimDocId(email: String): String =
-    "oc_" + email.trim().lowercase().toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+fun emailToClaimDocId(email: String): String {
+    // ID de owner_claims: ^[a-zA-Z0-9_-]{5,260}$.
+    // Normaliza correo y reemplaza @ y . por _; también sanitiza cualquier otro
+    // carácter no permitido para que el ID sea siempre válido y consistente.
+    val normalized = email.trim().lowercase()
+    val sanitized = normalized
+        .replace('@', '_')
+        .replace('.', '_')
+        .replace(Regex("[^a-z0-9_-]"), "_")
+    return "oc_$sanitized"
+}

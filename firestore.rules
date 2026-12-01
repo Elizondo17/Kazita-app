@@ -132,6 +132,14 @@ service cloud.firestore {
              isStoreOwnerInData(storeDoc(storeId), authEmail());
     }
 
+    // Para escrituras en batch: get() no ve documentos del mismo batch; getAfter sí ve el estado post-batch.
+    function isActiveStoreOwnerAfter(storeId) {
+      return isSignedIn() &&
+             existsAfter(/databases/$(database)/documents/stores/$(storeId)) &&
+             isStoreNotExpiredData(getAfter(/databases/$(database)/documents/stores/$(storeId)).data) &&
+             isStoreOwnerInData(getAfter(/databases/$(database)/documents/stores/$(storeId)).data, authEmail());
+    }
+
     function isActiveStoreAdminOnly(storeId) {
       return isSignedIn() &&
              isActiveStore(storeId) &&
@@ -754,7 +762,7 @@ service cloud.firestore {
                        isValidOwnerClaim(request.resource.data) &&
                        (
                          isBootstrapSuperuser() ||
-                         (isActiveStoreOwner(request.resource.data.storeId) &&
+                         (isActiveStoreOwnerAfter(request.resource.data.storeId) &&
                           request.resource.data.email in storeAfterDoc(request.resource.data.storeId).ownerEmails)
                        );
       allow update: if false;

@@ -30,7 +30,13 @@ function futureMs(days = 30) {
 }
 
 function emailToClaimId(email) {
-  return "oc_" + Buffer.from(email.toLowerCase(), "utf8").toString("hex");
+  // Mismo esquema que emailToClaimDocId en Android: @ y . -> _, ID ^[a-zA-Z0-9_-]{5,260}$.
+  const normalized = String(email || "").trim().toLowerCase();
+  const sanitized = normalized
+    .replace(/@/g, "_")
+    .replace(/\./g, "_")
+    .replace(/[^a-z0-9_-]/g, "_");
+  return "oc_" + sanitized;
 }
 
 function buildStoreDoc(overrides = {}) {

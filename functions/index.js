@@ -32,6 +32,10 @@ async function getTokensByEmails(db, emails) {
   return [...new Set(tokens)];
 }
 
+function sanitizeDocId(value) {
+  return String(value || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100) || "empty";
+}
+
 async function sendFcmMulticast(tokens, title, body, channelId, extraData = {}) {
   const cleanTokens = [...new Set((tokens || []).filter(Boolean))];
   if (cleanTokens.length === 0) return 0;
@@ -227,44 +231,97 @@ exports.onSolicitudWritten = onDocumentWritten(
       return;
     }
 
-    // Sin código de tienda válido -> avisar al superusuario
+    // Aviso al superusuario y dueños sin matching por código se maneja en notifySolicitudCreated (onDocumentCreated).
+  }
+);
+
+/**
+ * AVISOS: Cloud Function v2 al CREAR solicitudes/{solicitudId}.
+ * - Siempre escribe un aviso exacto para isValidSuperuserInbox en superuser_inbox.
+ * - Siempre envía push FCM al token del superusuario en user_fcm_tokens.
+ * - Si la solicitud trae targetStoreId, también envía push FCM a los dueños de esa tienda.
+ * No escribe stores/{id}/members, stores/{id}/audit_logs ni users/{uid}; los usuarios/dueños sincronizan sus propios docs.
+ */
+exports.notifySolicitudCreated = onDocumentCreated(
+  {
+    document: "solicitudes/{solicitudId}",
+    database: DATABASE_ID,
+    region: REGION,
+  },
+  async (event) => {
+    const solicitud = event.data?.data() || {};
+    const db = getDb();
+    const solicitudId = String(event.params.solicitudId || event.id || "").trim();
+    const correo = String(solicitud.correo || "").trim().toLowerCase();
+    const nombre = String(solicitud.nombre || correo || "Solicitante").trim();
+    const codigoTienda = String(solicitud.codigoTienda || "").trim();
+    const targetStoreId = String(solicitud.targetStoreId || "").trim();
+
     const title = "Nueva solicitud de acceso en Kazita";
-    const body = nextCode
-      ? `${nombre} (${correo}) pidió acceso con código "${nextCode}".`
-      : `${nombre} (${correo}) pidió acceso para abrir tienda.`;
+    const body = targetStoreId
+      ? `${nombre} (${correo}) pidió acceso${codigoTienda ? ` con código "${codigoTienda}"` : ""} para la tienda ${targetStoreId}.`
+      : codigoTienda
+        ? `${nombre} (${correo}) pidió acceso con código "${codigoTienda}".`
+        : `${nombre} (${correo}) pidió acceso para abrir tienda.`;
+
+    // isValidSuperuserInbox exacto: type,title,body,relatedId,relatedEmail,read,createdAtMs,createdAt.
+    const noticeId = `req_${sanitizeDocId(solicitudId).slice(0, 48)}_${crypto.createHash("sha256").update(solicitudId).digest("hex").slice(0, 24)}`;
+    const inboxDoc = {
+      type: "NEW_REQUEST",
+      title: title.slice(0, 120),
+      body: body.slice(0, 400),
+      relatedId: solicitudId.slice(0, 120),
+      relatedEmail: correo.slice(0, 120),
+      read: false,
+      createdAtMs: admin.firestore.Timestamp.now().toMillis(),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
 
     try {
-      await db.collection("superuser_inbox").doc(`req_${event.params.solicitudId}`).set({
-        type: "NEW_REQUEST",
-        title,
-        body,
-        relatedId: event.params.solicitudId,
-        relatedEmail: correo,
-        read: false,
-        createdAtMs: Date.now(),
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    } catch (inboxErr) {
-      console.error("Error guardando en bandeja del superusuario:", inboxErr);
+      await db.collection("superuser_inbox").doc(noticeId).set(inboxDoc);
+    } catch (err) {
+      console.error("Error guardando superuser_inbox para solicitud:", solicitudId, err);
+      throw err;
     }
 
+    const fcmData = {
+      type: "NEW_REQUEST",
+      solicitudId,
+      storeId: targetStoreId,
+    };
+
+    // Push al superusuario usando su token en user_fcm_tokens/{uid} (email == SUPERUSER_EMAIL).
     try {
       const superTokens = await getTokensByEmails(db, [SUPERUSER_EMAIL]);
-      if (superTokens.length > 0) {
-        await sendFcmMulticast(superTokens, title, body, "kazita_requests", {
-          type: "NEW_REQUEST",
-          solicitudId: event.params.solicitudId,
-        });
-      } else {
-        await admin.messaging().send({
-          topic: "kazita_superuser",
-          notification: { title, body },
-          data: { type: "NEW_REQUEST", solicitudId: event.params.solicitudId },
-          android: { priority: "high", notification: { channelId: "kazita_requests" } },
-        });
+      await sendFcmMulticast(superTokens, title, body, "kazita_requests", fcmData);
+    } catch (err) {
+      console.error("Error enviando push FCM al superusuario:", err);
+    }
+
+    // Si trae targetStoreId, avisar también a los dueños de esa tienda.
+    if (targetStoreId) {
+      try {
+        const storeSnap = await db.collection("stores").doc(targetStoreId).get();
+        if (storeSnap.exists) {
+          const store = storeSnap.data() || {};
+          const owners = [
+            ...(Array.isArray(store.ownerEmails) ? store.ownerEmails : []),
+            store.ownerEmail,
+          ]
+            .map((e) => String(e || "").trim().toLowerCase())
+            .filter(Boolean);
+          const ownerTokens = await getTokensByEmails(db, [...new Set(owners)]);
+          await sendFcmMulticast(
+            ownerTokens,
+            `Nueva solicitud para ${String(store.name || "tu tienda").slice(0, 80)}`,
+            body,
+            "kazita_requests",
+            fcmData
+          );
+        }
+      } catch (err) {
+        console.error("Error avisando dueños de tienda targetStoreId:", targetStoreId, err);
       }
-    } catch (fcmErr) {
-      console.error("Error enviando push FCM de nueva solicitud:", fcmErr);
     }
   }
 );

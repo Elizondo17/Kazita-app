@@ -375,7 +375,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _platformAuditLogs.value = (listOf(entry) + _platformAuditLogs.value).take(200)
         if (user.isCloudAuthenticated && user.role == KazitaRole.SUPERUSER) {
             viewModelScope.launch {
-                cloudRepo.recordPlatformAuditLog(entry)
+                cloudRepo.recordPlatformAuditLog(entry).onFailure { err ->
+                    _actionFeedback.value = err.message ?: "Error escribiendo platform_audit_logs/${entry.id}."
+                }
             }
         }
     }
@@ -1115,7 +1117,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 val res = cloudRepo.approveSolicitudAtomic(solicitud, newStore)
                 if (res.isSuccess) {
-                    cloudRepo.saveMember(storeId, initialOwner, isNew = true)
+                    // No escribir stores/{id}/members desde sesión superusuario; el dueño crea su membership.
                     _stores.value = listOf(newStore) + _stores.value
                     _members.value = _members.value + initialOwner
                     _solicitudes.value = _solicitudes.value.map {
@@ -1171,7 +1173,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val cleanName = storeName.trim()
         val cleanOwnerName = ownerName.trim()
         val cleanEmail = ownerEmail.trim().lowercase()
-        if (cleanName.length < 2 || !cleanEmail.contains("@")) {
+        if (cleanName.length < 2 || cleanEmail.length !in 5..120 || !cleanEmail.contains("@")) {
             _actionFeedback.value = "Ingresa un nombre de tienda y correo Google válido."
             return false
         }
@@ -1180,14 +1182,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         val id = "store_${UUID.randomUUID().toString().take(8)}"
-        val now = System.currentTimeMillis()
-        val expiresAt = if (usageDays > 0) now + usageDays.toLong() * 86_400_000L else 0L
+        // createdAt/updatedAt se escriben con serverTimestamp en repositorio; no usar hora del celular para esos campos.
+        // createdAtMs/updatedAtMs son enteros auxiliares; se inician en 0. expiresAtMs no es createdAt.
+        val nowForExpiry = System.currentTimeMillis()
+        val expiresAt = if (usageDays > 0) nowForExpiry + usageDays.toLong() * 86_400_000L else 0L
         val newStore = StoreSummary(
             id = id,
-            name = cleanName,
+            name = cleanName.take(60),
             storeCode = generateRandomCode(6),
             ownerEmail = cleanEmail,
-            ownerName = cleanOwnerName.ifBlank { cleanEmail.substringBefore("@") },
+            ownerName = cleanOwnerName.ifBlank { cleanEmail.substringBefore("@") }.take(60),
+            ownerUid = "", // nuevo dueño; él crea/actualiza users/{uid} al iniciar sesión. No se escribe users/{uid} del dueño como superusuario.
             active = true,
             publicCatalogEnabled = false,
             maxOwners = maxOwners.coerceIn(1, 20),
@@ -1201,38 +1206,27 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             sellerEmails = emptyList(),
             memberEmails = listOf(cleanEmail),
             expiresAtMs = expiresAt,
-            createdAtMs = now,
-            updatedAtMs = now
-        )
-        val sellerCode = generateRandomCode(7)
-        val initialOwner = StoreMember(
-            id = "mem_${UUID.randomUUID().toString().take(8)}",
-            storeId = id,
-            name = newStore.ownerName,
-            email = cleanEmail,
-            roleRaw = StoreMemberRole.OWNER.name,
-            whatsappPhone = "",
-            sellerCode = sellerCode,
-            catalogCode = sellerCode
+            createdAtMs = 0L,
+            updatedAtMs = 0L,
+            pinCode = "1234"
         )
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch {
                 val res = cloudRepo.createStoreWithClaim(newStore)
                 if (res.isSuccess) {
-                    cloudRepo.saveMember(id, initialOwner, isNew = true)
+                    // No escribir stores/{id}/members desde sesión superusuario.
+                    // El dueño crea su propio users/{uid} al iniciar sesión; member será creado por dueño si hace falta.
                     _stores.value = listOf(newStore) + _stores.value
-                    _members.value = _members.value + initialOwner
                     emitPlatformAudit("STORE_CREATED", id, "Tienda '$cleanName' (${newStore.storeCode}) creada para $cleanEmail.")
                     persistLocal()
                     _actionFeedback.value = "Tienda '$cleanName' (${newStore.storeCode}) habilitada para $cleanEmail."
                 } else {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al crear tienda."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al crear tienda. Colección/documento no informado."
                 }
             }
         } else {
             _stores.value = listOf(newStore) + _stores.value
-            _members.value = _members.value + initialOwner
             emitPlatformAudit("STORE_CREATED", id, "Tienda '$cleanName' (${newStore.storeCode}) creada para $cleanEmail.")
             persistLocal()
             _actionFeedback.value = "Tienda '$cleanName' (${newStore.storeCode}) habilitada para $cleanEmail."
