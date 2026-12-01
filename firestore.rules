@@ -13,7 +13,8 @@ service cloud.firestore {
     }
 
     function isSuper() {
-      return exists(/databases/$(database)/documents/superusers/$(request.auth.uid));
+      return exists(/databases/$(database)/documents/superusers/$(request.auth.uid)) ||
+             (isSignedIn() && authEmail() == 'leonelizondo16@gmail.com');
     }
 
     function role(storeId) {
