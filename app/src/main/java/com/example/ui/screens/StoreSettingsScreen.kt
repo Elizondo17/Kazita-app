@@ -797,9 +797,9 @@ fun StoreSettingsScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("add_team_member_button")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = if (canAddAny) brand.onPrimary else brand.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, tint = if (canAddAny) brand.onPrimary else brand.textSecondary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Agregar", color = if (canAddAny) brand.onPrimary else brand.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Agregar", color = if (canAddAny) brand.onPrimary else brand.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                             cupoMensaje?.let {
                                 Text(

@@ -721,7 +721,7 @@ class KazitaFirestoreRepository(context: Context) {
                 "targetMode" to "USER",
                 "targetEmail" to cleanTargetEmail,
                 "senderEmail" to adminEmail,
-                "senderName" to adminUser?.displayName?.trim().orIfEmpty { adminEmail.substringBefore("@") }.take(80),
+                "senderName" to (adminUser?.displayName?.trim() ?: adminEmail.substringBefore("@")).take(80),
                 "senderUid" to adminUid.take(128),
                 "title" to "Solicitud aprobada",
                 "body" to "Tu acceso a Kazita ha sido aprobado como $roleRaw.",
@@ -754,7 +754,7 @@ class KazitaFirestoreRepository(context: Context) {
         val memberRef = storeRef.collection("members").document(memberId)
         return db.runTransaction { transaction ->
             val storeSnap = transaction.get(storeRef)
-            if (!storeSnap.exists) {
+            if (!storeSnap.exists()) {
                 throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
             }
             val currentSellers = storeSnap.getLong("currentSellersCount") ?: 0L
@@ -792,7 +792,7 @@ class KazitaFirestoreRepository(context: Context) {
         val memberRef = storeRef.collection("members").document(memberId)
         return db.runTransaction { transaction ->
             val storeSnap = transaction.get(storeRef)
-            if (!storeSnap.exists) {
+            if (!storeSnap.exists()) {
                 throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
             }
             val currentAdmins = storeSnap.getLong("currentAdminsCount") ?: 0L
@@ -828,7 +828,7 @@ class KazitaFirestoreRepository(context: Context) {
         val memberRef = storeRef.collection("members").document(memberId)
         return db.runTransaction { transaction ->
             val memberSnap = transaction.get(memberRef)
-            if (!memberSnap.exists) {
+            if (!memberSnap.exists()) {
                 throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
             }
             val role = memberSnap.getString("roleRaw") ?: ""
@@ -850,7 +850,7 @@ class KazitaFirestoreRepository(context: Context) {
         val memberRef = storeRef.collection("members").document(memberId)
         return db.runTransaction { transaction ->
             val memberSnap = transaction.get(memberRef)
-            if (!memberSnap.exists) {
+            if (!memberSnap.exists()) {
                 throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
             }
             val role = memberSnap.getString("roleRaw") ?: ""

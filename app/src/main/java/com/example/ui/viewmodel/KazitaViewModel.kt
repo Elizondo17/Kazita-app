@@ -1380,27 +1380,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun approveHierarchyRequest(requestId: String) {
-        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede habilitar."; return }
-        viewModelScope.launch {
-            val req = _hierarchyRequests.value.firstOrNull { it.id == requestId }
-            val res = cloudRepo.approveHierarchyRequest(requestId)
-            if (res.isSuccess && req != null) {
-                // Kazita no usa authorized_users; habilitar = crear store/membership en flujo Kazita existente.
-                cloudRepo.publishTeamNotification(
-                    type = "SUPERUSER_DIRECT",
-                    priority = "IMPORTANT",
-                    targetMode = "USER",
-                    targetEmailRaw = req.targetEmail,
-                    title = "Solicitud aprobada",
-                    body = "Tu acceso fue habilitado por el Superusuario.",
-                    senderNameOverride = "Kazita"
-                )
-            }
-            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud aprobada."
-        }
-    }
-
     fun rejectHierarchyRequest(requestId: String) {
         if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede rechazar."; return }
         viewModelScope.launch {
