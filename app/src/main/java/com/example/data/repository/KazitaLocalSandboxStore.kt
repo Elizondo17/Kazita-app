@@ -1,12 +1,17 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.model.AccessSolicitud
+import com.example.data.model.AppAnnouncementConfig
+import com.example.data.model.AuditLogEntry
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreSummary
+import com.example.data.model.SuperuserInboxNotice
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
@@ -17,11 +22,16 @@ data class SandboxSnapshot(
     val members: List<StoreMember>,
     val products: List<KazitaProduct>,
     val sales: List<KazitaSale>,
-    val preOrders: List<KazitaPreOrder>
+    val preOrders: List<KazitaPreOrder>,
+    val clients: List<StoreClient> = emptyList(),
+    val auditLogs: List<AuditLogEntry> = emptyList(),
+    val solicitudes: List<AccessSolicitud> = emptyList(),
+    val inboxNotices: List<SuperuserInboxNotice> = emptyList(),
+    val announcements: List<AppAnnouncementConfig> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("kazita_sandbox_v1", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("kazita_sandbox_v2", Context.MODE_PRIVATE)
 
     fun loadFontScale(): FontScaleLevel {
         val raw = prefs.getString("font_scale", FontScaleLevel.NORMAL.name)
@@ -41,27 +51,41 @@ class KazitaLocalSandboxStore(context: Context) {
         prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
+    fun loadSensitiveValuesHidden(): Boolean =
+        prefs.getBoolean("sensitive_values_hidden", false)
+
+    fun saveSensitiveValuesHidden(hidden: Boolean) {
+        prefs.edit().putBoolean("sensitive_values_hidden", hidden).apply()
+    }
+
+    fun loadDismissedAnnouncementKeys(): Set<String> =
+        prefs.getStringSet("dismissed_announcements", emptySet())?.toSet() ?: emptySet()
+
+    fun addDismissedAnnouncementKey(key: String) {
+        val next = loadDismissedAnnouncementKeys() + key
+        prefs.edit().putStringSet("dismissed_announcements", next).apply()
+    }
+
     fun loadSnapshot(): SandboxSnapshot {
         val json = prefs.getString("snapshot_json", null)
         if (json.isNullOrBlank()) {
-            return SandboxSnapshot(
-                stores = KazitaSampleData.initialStores(),
-                members = KazitaSampleData.initialMembers(),
-                products = KazitaSampleData.initialProducts(),
-                sales = KazitaSampleData.initialSales(),
-                preOrders = KazitaSampleData.initialPreOrders()
-            )
+            return defaultSnapshot()
         }
-        return runCatching { decodeSnapshot(json) }.getOrElse {
-            SandboxSnapshot(
-                stores = KazitaSampleData.initialStores(),
-                members = KazitaSampleData.initialMembers(),
-                products = KazitaSampleData.initialProducts(),
-                sales = KazitaSampleData.initialSales(),
-                preOrders = KazitaSampleData.initialPreOrders()
-            )
-        }
+        return runCatching { decodeSnapshot(json) }.getOrElse { defaultSnapshot() }
     }
+
+    private fun defaultSnapshot() = SandboxSnapshot(
+        stores = KazitaSampleData.initialStores(),
+        members = KazitaSampleData.initialMembers(),
+        products = KazitaSampleData.initialProducts(),
+        sales = KazitaSampleData.initialSales(),
+        preOrders = KazitaSampleData.initialPreOrders(),
+        clients = KazitaSampleData.initialClients(),
+        auditLogs = KazitaSampleData.initialAuditLogs(),
+        solicitudes = emptyList(),
+        inboxNotices = emptyList(),
+        announcements = emptyList()
+    )
 
     fun saveSnapshot(snapshot: SandboxSnapshot) {
         runCatching {
@@ -71,14 +95,8 @@ class KazitaLocalSandboxStore(context: Context) {
     }
 
     fun resetToSampleData(): SandboxSnapshot {
-        val fresh = SandboxSnapshot(
-            stores = KazitaSampleData.initialStores(),
-            members = KazitaSampleData.initialMembers(),
-            products = KazitaSampleData.initialProducts(),
-            sales = KazitaSampleData.initialSales(),
-            preOrders = KazitaSampleData.initialPreOrders()
-        )
-        saveSnapshot(fresh)
+        val fresh = defaultSnapshot()
+        prefs.edit().clear().commit()
         return fresh
     }
 
@@ -89,15 +107,25 @@ class KazitaLocalSandboxStore(context: Context) {
                 put(JSONObject().apply {
                     put("id", st.id)
                     put("name", st.name)
+                    put("storeCode", st.storeCode)
                     put("ownerEmail", st.ownerEmail)
                     put("ownerName", st.ownerName)
                     put("ownerUid", st.ownerUid)
                     put("active", st.active)
+                    put("publicCatalogEnabled", st.publicCatalogEnabled)
+                    put("maxOwners", st.maxOwners)
                     put("maxAdmins", st.maxAdmins)
                     put("maxSellers", st.maxSellers)
+                    put("currentOwnersCount", st.currentOwnersCount)
                     put("currentAdminsCount", st.currentAdminsCount)
                     put("currentSellersCount", st.currentSellersCount)
+                    put("ownerEmails", JSONArray(st.ownerEmails))
+                    put("adminEmails", JSONArray(st.adminEmails))
+                    put("sellerEmails", JSONArray(st.sellerEmails))
                     put("memberEmails", JSONArray(st.memberEmails))
+                    put("expiresAtMs", st.expiresAtMs)
+                    put("expiryNotice5dSentForMs", st.expiryNotice5dSentForMs)
+                    put("expiryNotice3dSentForMs", st.expiryNotice3dSentForMs)
                     put("logoPresetId", st.logoPresetId)
                     put("customLogoUri", st.customLogoUri)
                     put("paletteId", st.paletteId)
@@ -115,10 +143,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 put(JSONObject().apply {
                     put("id", m.id)
                     put("storeId", m.storeId)
+                    put("uid", m.uid)
                     put("name", m.name)
                     put("email", m.email)
                     put("roleRaw", m.roleRaw)
                     put("whatsappPhone", m.whatsappPhone)
+                    put("sellerCode", m.sellerCode)
                     put("catalogCode", m.catalogCode)
                     put("active", m.active)
                     put("todaySalesTotal", m.todaySalesTotal)
@@ -133,11 +163,16 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("storeId", p.storeId)
                     put("name", p.name)
                     put("category", p.category)
+                    put("photoUrl", p.photoUrl)
+                    put("detectedColors", JSONArray(p.detectedColors))
                     put("stock", p.stock)
                     put("minStock", p.minStock)
                     put("salePrice", p.salePrice)
                     put("unitCost", p.unitCost)
                     put("fixedSellerProfit", p.fixedSellerProfit)
+                    put("visible", p.visible)
+                    put("allowPreOrderWithoutStock", p.allowPreOrderWithoutStock)
+                    put("lowStockAlertSent", p.lowStockAlertSent)
                     put("active", p.active)
                     put("updatedAtMs", p.updatedAtMs)
                 })
@@ -149,6 +184,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("id", sa.id)
                     put("storeId", sa.storeId)
                     put("sellerId", sa.sellerId)
+                    put("sellerEmail", sa.sellerEmail)
                     put("sellerName", sa.sellerName)
                     put("itemsSummary", sa.itemsSummary)
                     put("totalAmount", sa.totalAmount)
@@ -171,40 +207,143 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("customerPhone", po.customerPhone)
                     put("depositAmount", po.depositAmount)
                     put("totalOrderAmount", po.totalOrderAmount)
+                    put("vendedorId", po.vendedorId)
                     put("sellerId", po.sellerId)
+                    put("sellerCode", po.sellerCode)
+                    put("sellerEmail", po.sellerEmail)
                     put("sellerName", po.sellerName)
                     put("sellerWhatsapp", po.sellerWhatsapp)
                     put("statusRaw", po.statusRaw)
+                    put("sourceRaw", po.sourceRaw)
+                    put("reassignedBy", po.reassignedBy)
+                    put("reassignedAtMs", po.reassignedAtMs)
                     put("notes", po.notes)
                     put("createdAtMs", po.createdAtMs)
                     put("updatedAtMs", po.updatedAtMs)
                 })
             }
         })
+        root.put("clients", JSONArray().apply {
+            s.clients.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id)
+                    put("storeId", c.storeId)
+                    put("vendedorId", c.vendedorId)
+                    put("sellerId", c.sellerId)
+                    put("sellerEmail", c.sellerEmail)
+                    put("sellerName", c.sellerName)
+                    put("name", c.name)
+                    put("contact", c.contact)
+                    put("notes", c.notes)
+                    put("preOrderCount", c.preOrderCount)
+                    put("lastOrderAtMs", c.lastOrderAtMs)
+                    put("reassignedBy", c.reassignedBy)
+                    put("reassignedAtMs", c.reassignedAtMs)
+                    put("createdAtMs", c.createdAtMs)
+                    put("updatedAtMs", c.updatedAtMs)
+                })
+            }
+        })
+        root.put("auditLogs", JSONArray().apply {
+            s.auditLogs.forEach { a ->
+                put(JSONObject().apply {
+                    put("id", a.id)
+                    put("storeId", a.storeId)
+                    put("actorUid", a.actorUid)
+                    put("actorEmail", a.actorEmail)
+                    put("actorRole", a.actorRole)
+                    put("actionType", a.actionType)
+                    put("targetId", a.targetId)
+                    put("summary", a.summary)
+                    put("createdAtMs", a.createdAtMs)
+                })
+            }
+        })
+        root.put("solicitudes", JSONArray().apply {
+            s.solicitudes.forEach { sol ->
+                put(JSONObject().apply {
+                    put("id", sol.id)
+                    put("correo", sol.correo)
+                    put("nombre", sol.nombre)
+                    put("uid", sol.uid)
+                    put("codigoTienda", sol.codigoTienda)
+                    put("targetStoreId", sol.targetStoreId)
+                    put("targetOwnerEmails", JSONArray(sol.targetOwnerEmails))
+                    put("estado", sol.estado)
+                    put("assignedStoreId", sol.assignedStoreId)
+                    put("motivoRechazo", sol.motivoRechazo)
+                    put("fechaMs", sol.fechaMs)
+                })
+            }
+        })
+        root.put("inboxNotices", JSONArray().apply {
+            s.inboxNotices.forEach { n ->
+                put(JSONObject().apply {
+                    put("id", n.id)
+                    put("type", n.type)
+                    put("title", n.title)
+                    put("body", n.body)
+                    put("relatedId", n.relatedId)
+                    put("relatedEmail", n.relatedEmail)
+                    put("read", n.read)
+                    put("createdAtMs", n.createdAtMs)
+                })
+            }
+        })
+        root.put("announcements", JSONArray().apply {
+            s.announcements.forEach { a ->
+                put(JSONObject().apply {
+                    put("id", a.id)
+                    put("active", a.active)
+                    put("levelRaw", a.levelRaw)
+                    put("targetScope", a.targetScope)
+                    put("targetStoreId", a.targetStoreId)
+                    put("recommendedVersionName", a.recommendedVersionName)
+                    put("recommendedVersionCode", a.recommendedVersionCode)
+                    put("minimumVersionName", a.minimumVersionName)
+                    put("minimumVersionCode", a.minimumVersionCode)
+                    put("title", a.title)
+                    put("message", a.message)
+                    put("downloadUrl", a.downloadUrl)
+                    put("publishedAtMs", a.publishedAtMs)
+                })
+            }
+        })
         return root.toString()
     }
+
+    private fun readStringList(arr: JSONArray?): List<String> =
+        if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
 
     private fun decodeSnapshot(raw: String): SandboxSnapshot {
         val root = JSONObject(raw)
         val storesArr = root.getJSONArray("stores")
         val stores = (0 until storesArr.length()).map { i ->
             val o = storesArr.getJSONObject(i)
-            val emailsArr = o.optJSONArray("memberEmails")
-            val emails = if (emailsArr != null) {
-                (0 until emailsArr.length()).map { idx -> emailsArr.getString(idx) }
-            } else emptyList()
+            val ownerEmail = o.getString("ownerEmail")
+            val ownerEmails = readStringList(o.optJSONArray("ownerEmails")).ifEmpty { listOf(ownerEmail) }
             StoreSummary(
                 id = o.getString("id"),
                 name = o.getString("name"),
-                ownerEmail = o.getString("ownerEmail"),
+                storeCode = o.optString("storeCode", ""),
+                ownerEmail = ownerEmail,
                 ownerName = o.optString("ownerName", ""),
                 ownerUid = o.optString("ownerUid", ""),
                 active = o.optBoolean("active", true),
+                publicCatalogEnabled = o.optBoolean("publicCatalogEnabled", false),
+                maxOwners = o.optInt("maxOwners", 2),
                 maxAdmins = o.optInt("maxAdmins", 2),
                 maxSellers = o.optInt("maxSellers", 5),
-                currentAdminsCount = o.optInt("currentAdminsCount", 1),
-                currentSellersCount = o.optInt("currentSellersCount", 1),
-                memberEmails = emails,
+                currentOwnersCount = o.optInt("currentOwnersCount", ownerEmails.size),
+                currentAdminsCount = o.optInt("currentAdminsCount", 0),
+                currentSellersCount = o.optInt("currentSellersCount", 0),
+                ownerEmails = ownerEmails,
+                adminEmails = readStringList(o.optJSONArray("adminEmails")),
+                sellerEmails = readStringList(o.optJSONArray("sellerEmails")),
+                memberEmails = readStringList(o.optJSONArray("memberEmails")),
+                expiresAtMs = o.optLong("expiresAtMs", 0L),
+                expiryNotice5dSentForMs = o.optLong("expiryNotice5dSentForMs", 0L),
+                expiryNotice3dSentForMs = o.optLong("expiryNotice3dSentForMs", 0L),
                 logoPresetId = o.optString("logoPresetId", "kazita_default"),
                 customLogoUri = o.optString("customLogoUri", ""),
                 paletteId = o.optString("paletteId", "modelo_5"),
@@ -223,10 +362,12 @@ class KazitaLocalSandboxStore(context: Context) {
             StoreMember(
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
+                uid = o.optString("uid", ""),
                 name = o.getString("name"),
                 email = o.optString("email", ""),
                 roleRaw = o.optString("roleRaw", "SELLER"),
                 whatsappPhone = o.optString("whatsappPhone", ""),
+                sellerCode = o.optString("sellerCode", ""),
                 catalogCode = o.optString("catalogCode", ""),
                 active = o.optBoolean("active", true),
                 todaySalesTotal = o.optDouble("todaySalesTotal", 0.0),
@@ -242,11 +383,16 @@ class KazitaLocalSandboxStore(context: Context) {
                 storeId = o.getString("storeId"),
                 name = o.getString("name"),
                 category = o.optString("category", "General"),
+                photoUrl = o.optString("photoUrl", ""),
+                detectedColors = readStringList(o.optJSONArray("detectedColors")),
                 stock = o.optInt("stock", 0),
                 minStock = o.optInt("minStock", 3),
                 salePrice = o.optDouble("salePrice", 0.0),
                 unitCost = o.optDouble("unitCost", 0.0),
                 fixedSellerProfit = o.optDouble("fixedSellerProfit", 0.0),
+                visible = o.optBoolean("visible", true),
+                allowPreOrderWithoutStock = o.optBoolean("allowPreOrderWithoutStock", false),
+                lowStockAlertSent = o.optBoolean("lowStockAlertSent", false),
                 active = o.optBoolean("active", true),
                 updatedAtMs = o.optLong("updatedAtMs", 0L)
             )
@@ -259,6 +405,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
                 sellerId = o.optString("sellerId", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
                 sellerName = o.optString("sellerName", ""),
                 itemsSummary = o.optString("itemsSummary", ""),
                 totalAmount = o.optDouble("totalAmount", 0.0),
@@ -282,13 +429,110 @@ class KazitaLocalSandboxStore(context: Context) {
                 customerPhone = o.optString("customerPhone", ""),
                 depositAmount = o.optDouble("depositAmount", 0.0),
                 totalOrderAmount = o.optDouble("totalOrderAmount", 0.0),
+                vendedorId = o.optString("vendedorId", ""),
                 sellerId = o.optString("sellerId", ""),
+                sellerCode = o.optString("sellerCode", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
                 sellerName = o.optString("sellerName", ""),
                 sellerWhatsapp = o.optString("sellerWhatsapp", ""),
                 statusRaw = o.optString("statusRaw", "PENDIENTE_SENA"),
+                sourceRaw = o.optString("sourceRaw", "APP"),
+                reassignedBy = o.optString("reassignedBy", ""),
+                reassignedAtMs = o.optLong("reassignedAtMs", 0L),
                 notes = o.optString("notes", ""),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
+        val clientsArr = root.optJSONArray("clients") ?: JSONArray()
+        val clients = (0 until clientsArr.length()).map { i ->
+            val o = clientsArr.getJSONObject(i)
+            StoreClient(
+                id = o.getString("id"),
+                storeId = o.optString("storeId", ""),
+                vendedorId = o.optString("vendedorId", ""),
+                sellerId = o.optString("sellerId", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
+                sellerName = o.optString("sellerName", ""),
+                name = o.optString("name", ""),
+                contact = o.optString("contact", ""),
+                notes = o.optString("notes", ""),
+                preOrderCount = o.optInt("preOrderCount", 0),
+                lastOrderAtMs = o.optLong("lastOrderAtMs", 0L),
+                reassignedBy = o.optString("reassignedBy", ""),
+                reassignedAtMs = o.optLong("reassignedAtMs", 0L),
+                createdAtMs = o.optLong("createdAtMs", 0L),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
+        val auditArr = root.optJSONArray("auditLogs") ?: JSONArray()
+        val auditLogs = (0 until auditArr.length()).map { i ->
+            val o = auditArr.getJSONObject(i)
+            AuditLogEntry(
+                id = o.getString("id"),
+                storeId = o.optString("storeId", ""),
+                actorUid = o.optString("actorUid", ""),
+                actorEmail = o.optString("actorEmail", ""),
+                actorRole = o.optString("actorRole", ""),
+                actionType = o.optString("actionType", ""),
+                targetId = o.optString("targetId", ""),
+                summary = o.optString("summary", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
+        val solArr = root.optJSONArray("solicitudes") ?: JSONArray()
+        val solicitudes = (0 until solArr.length()).map { i ->
+            val o = solArr.getJSONObject(i)
+            AccessSolicitud(
+                id = o.getString("id"),
+                correo = o.optString("correo", ""),
+                nombre = o.optString("nombre", ""),
+                uid = o.optString("uid", ""),
+                codigoTienda = o.optString("codigoTienda", ""),
+                targetStoreId = o.optString("targetStoreId", ""),
+                targetOwnerEmails = readStringList(o.optJSONArray("targetOwnerEmails")),
+                estado = o.optString("estado", "pendiente"),
+                assignedStoreId = o.optString("assignedStoreId", ""),
+                motivoRechazo = o.optString("motivoRechazo", ""),
+                fechaMs = o.optLong("fechaMs", 0L)
+            )
+        }
+
+        val inboxArr = root.optJSONArray("inboxNotices") ?: JSONArray()
+        val inbox = (0 until inboxArr.length()).map { i ->
+            val o = inboxArr.getJSONObject(i)
+            SuperuserInboxNotice(
+                id = o.getString("id"),
+                type = o.optString("type", "NEW_REQUEST"),
+                title = o.optString("title", ""),
+                body = o.optString("body", ""),
+                relatedId = o.optString("relatedId", ""),
+                relatedEmail = o.optString("relatedEmail", ""),
+                read = o.optBoolean("read", false),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
+        val annArr = root.optJSONArray("announcements") ?: JSONArray()
+        val announcements = (0 until annArr.length()).map { i ->
+            val o = annArr.getJSONObject(i)
+            AppAnnouncementConfig(
+                id = o.optString("id", "current"),
+                active = o.optBoolean("active", false),
+                levelRaw = o.optString("levelRaw", "INFORMATIVO"),
+                targetScope = o.optString("targetScope", "ALL"),
+                targetStoreId = o.optString("targetStoreId", ""),
+                recommendedVersionName = o.optString("recommendedVersionName", ""),
+                recommendedVersionCode = o.optInt("recommendedVersionCode", 0),
+                minimumVersionName = o.optString("minimumVersionName", ""),
+                minimumVersionCode = o.optInt("minimumVersionCode", 0),
+                title = o.optString("title", ""),
+                message = o.optString("message", ""),
+                downloadUrl = o.optString("downloadUrl", ""),
+                publishedAtMs = o.optLong("publishedAtMs", 0L)
             )
         }
 
@@ -297,7 +541,12 @@ class KazitaLocalSandboxStore(context: Context) {
             members = members,
             products = products,
             sales = sales,
-            preOrders = preOrders
+            preOrders = preOrders,
+            clients = clients,
+            auditLogs = auditLogs,
+            solicitudes = solicitudes,
+            inboxNotices = inbox,
+            announcements = announcements
         )
     }
 }

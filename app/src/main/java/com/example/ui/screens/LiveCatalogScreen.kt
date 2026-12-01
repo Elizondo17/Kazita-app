@@ -23,8 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.PublicOff
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,28 +60,48 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CartLineItem
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaRole
 import com.example.data.model.StoreMember
 import com.example.data.model.formatCurrency
+import com.example.data.model.hasValidWhatsappNumber
+import com.example.ui.components.ProductColorChipsRow
+import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.openWhatsAppChat
+import com.example.ui.components.sharePlainText
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
 @Composable
-fun LiveCatalogScreen(viewModel: KazitaViewModel) {
+fun LiveCatalogScreen(
+    viewModel: KazitaViewModel,
+    onOpenSettings: () -> Unit = {}
+) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
+    val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
+    val isBlocked by viewModel.isActiveStoreBlocked.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
 
-    var selectedSeller by remember(activeSeller, members) {
+    val currentStore = store
+    if (isBlocked || currentStore == null) return
+
+    val isSellerRole = session?.role == KazitaRole.SELLER
+    var chosenSeller by remember(activeSeller, members, isSellerRole) {
         mutableStateOf(activeSeller ?: members.firstOrNull())
     }
+    val selectedSeller = if (isSellerRole) activeSeller else chosenSeller
+    val sellerHasWhatsapp = selectedSeller != null && hasValidWhatsappNumber(selectedSeller.whatsappPhone)
+
     var buyerName by remember { mutableStateOf("") }
+    var buyerNotes by remember { mutableStateOf("") }
     val cartQty = remember { mutableStateMapOf<String, Int>() }
     var preOrderProduct by remember { mutableStateOf<KazitaProduct?>(null) }
 
@@ -114,70 +137,171 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            if (store != null) {
-                                StoreLogoAvatar(
-                                    logoPresetId = store!!.logoPresetId,
-                                    customLogoUri = store!!.customLogoUri,
-                                    primaryColor = brand.primary,
-                                    accentColor = brand.accent,
-                                    size = 42.dp
-                                )
-                            }
+                            StoreLogoAvatar(
+                                logoPresetId = currentStore.logoPresetId,
+                                customLogoUri = currentStore.customLogoUri,
+                                primaryColor = brand.primary,
+                                accentColor = brand.accent,
+                                size = 42.dp
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Catálogo en Vivo • ${store?.name ?: "Kazita"}",
+                                    text = "Catálogo en Vivo • ${currentStore.name}",
                                     color = brand.onPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
                                 )
                                 Text(
-                                    text = "Cada pedido llega directo al WhatsApp del vendedor asignado",
+                                    text = "Los pedidos y encargos (con previa seña) llegan exclusivamente a tu WhatsApp.",
                                     color = brand.onPrimary.copy(alpha = 0.85f),
                                     fontSize = 11.5.sp
                                 )
                             }
                         }
 
-                        if (selectedSeller != null) {
-                            val linkPreview = "https://kazita.app/c/${selectedSeller!!.catalogCode.lowercase()}"
+                        if (!currentStore.publicCatalogEnabled) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("public_catalog_disabled_banner")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.PublicOff, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
                                         Text(
-                                            text = "WhatsApp de ${selectedSeller!!.name}: ${selectedSeller!!.whatsappPhone}",
+                                            text = "El catálogo público web está desactivado por el dueño. Actívalo en Ajustes para compartir enlaces.",
+                                            color = brand.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (session?.role?.canManageOwnersAndAdmins == true) {
+                                        OutlinedButton(
+                                            onClick = onOpenSettings,
+                                            border = BorderStroke(1.dp, brand.onPrimary),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Activar en Ajustes", color = brand.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (selectedSeller != null) {
+                            val publicCatalogUrl = viewModel.buildPublicCatalogUrl(currentStore, selectedSeller)
+                            if (sellerHasWhatsapp) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Te atiende: ${selectedSeller.name} • Código: ${selectedSeller.effectiveSellerCode()}",
                                             color = brand.onPrimary,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
+                                            fontSize = 12.5.sp
                                         )
                                         Text(
-                                            text = linkPreview,
+                                            text = publicCatalogUrl,
                                             color = brand.onPrimary.copy(alpha = 0.85f),
                                             fontSize = 11.sp
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
+                                                    if (shareMsg.isNotBlank()) {
+                                                        sharePlainText(context, shareMsg, "Compartir mi catálogo")
+                                                    }
+                                                },
+                                                enabled = currentStore.publicCatalogEnabled,
+                                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("share_catalog_native_button")
+                                            ) {
+                                                Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Compartir mi catálogo", color = brand.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
+                                                    if (shareMsg.isNotBlank()) {
+                                                        openWhatsAppChat(context, "", shareMsg)
+                                                    }
+                                                },
+                                                enabled = currentStore.publicCatalogEnabled,
+                                                border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("share_catalog_whatsapp_button")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("WhatsApp", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val shareMsg = "¡Hola! Mira nuestro catálogo con stock en vivo de *${store?.name ?: "Kazita"}*.\n" +
-                                                "Escríbeme directo aquí para pedir o encargar: $linkPreview"
-                                            openWhatsAppChat(context, "", shareMsg)
-                                        },
-                                        border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.8f)),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("share_catalog_whatsapp_button")
+                                }
+                            } else {
+                                Surface(
+                                    color = brand.errorRed.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("missing_seller_whatsapp_banner")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Default.Share, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Compartir", color = brand.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = "Falta configurar el WhatsApp personal de ${selectedSeller.name} para compartir el catálogo y recibir pedidos.",
+                                                color = brand.onPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenSettings,
+                                            border = BorderStroke(1.dp, brand.onPrimary),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("configure_seller_whatsapp_button")
+                                        ) {
+                                            Icon(Icons.Default.Settings, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Configurar Mi WhatsApp en Ajustes", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }
@@ -186,11 +310,11 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            if (members.size > 1) {
+            if (!isSellerRole && members.size > 1) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Simular enlace de vendedor:",
+                            text = "Catálogo asignado al vendedor:",
                             color = brand.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp
@@ -205,8 +329,8 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                                 val isSel = m.id == selectedSeller?.id
                                 FilterChip(
                                     selected = isSel,
-                                    onClick = { selectedSeller = m },
-                                    label = { Text("${m.name} (${m.catalogCode})", fontSize = 11.5.sp) },
+                                    onClick = { chosenSeller = m },
+                                    label = { Text("${m.name} (${m.effectiveSellerCode()})", fontSize = 11.5.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = brand.primary,
                                         selectedLabelColor = brand.onPrimary
@@ -230,9 +354,15 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ProductThumbnailBox(
+                            photoUrl = prod.photoUrl,
+                            productName = prod.name,
+                            category = prod.category,
+                            size = 56.dp
+                        )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = prod.name,
@@ -246,26 +376,50 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 16.sp
                             )
-                            StockBadgeChip(stock = prod.stock, minStock = prod.minStock)
+                            StockBadgeChip(
+                                stock = prod.stock,
+                                minStock = prod.minStock,
+                                hideNumbers = isSensitiveHidden
+                            )
+                            if (prod.detectedColors.isNotEmpty()) {
+                                ProductColorChipsRow(colors = prod.detectedColors)
+                            }
                         }
 
                         if (prod.isOutOfStock) {
-                            Button(
-                                onClick = { preOrderProduct = prod },
-                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("catalog_preorder_button_${prod.id}")
-                            ) {
-                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pedir por Encargo", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            if (prod.allowPreOrderWithoutStock) {
+                                Button(
+                                    onClick = { preOrderProduct = prod },
+                                    enabled = sellerHasWhatsapp,
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("catalog_preorder_button_${prod.id}")
+                                ) {
+                                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Encargar (c/ seña)", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                }
+                            } else {
+                                Surface(
+                                    color = brand.errorRed.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("catalog_outofstock_disabled_${prod.id}")
+                                ) {
+                                    Text(
+                                        text = "Sin encargo",
+                                        color = brand.errorRed,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
                         } else {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 IconButton(
                                     onClick = {
@@ -311,18 +465,43 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Text(
+                        text = "Resumen del pedido (${cartLines.sumOf { it.quantity }} u. • ${formatCurrency(cartTotal)})",
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                     OutlinedTextField(
                         value = buyerName,
                         onValueChange = { buyerName = it },
-                        label = { Text("Tu nombre (opcional para el pedido)") },
+                        label = { Text("Tu nombre (para el pedido)") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("catalog_buyer_name_input")
+                    )
+                    OutlinedTextField(
+                        value = buyerNotes,
+                        onValueChange = { buyerNotes = it },
+                        label = { Text("Notas de entrega o pago (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("catalog_buyer_notes_input")
                     )
                     Button(
                         onClick = {
-                            val msg = viewModel.buildCatalogWhatsappOrderMessage(cartLines, selectedSeller!!, buyerName)
-                            openWhatsAppChat(context, selectedSeller!!.whatsappPhone, msg)
+                            val msg = viewModel.buildCatalogWhatsappOrderMessage(
+                                cartLines = cartLines,
+                                seller = selectedSeller,
+                                customerName = buyerName,
+                                customerNotes = buyerNotes
+                            )
+                            if (msg.isNotBlank()) {
+                                openWhatsAppChat(context, selectedSeller.whatsappPhone, msg)
+                            }
                         },
+                        enabled = sellerHasWhatsapp,
                         colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -333,7 +512,11 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Enviar Pedido a ${selectedSeller!!.name} (${formatCurrency(cartTotal)})",
+                            text = if (sellerHasWhatsapp) {
+                                "Enviar Pedido a ${selectedSeller.name} (${formatCurrency(cartTotal)})"
+                            } else {
+                                "Configura tu WhatsApp para enviar"
+                            },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
@@ -363,12 +546,10 @@ fun LiveCatalogScreen(viewModel: KazitaViewModel) {
                 )
                 if (created != null) {
                     preOrderProduct = null
-                    val msg = "Hola ${sellerForPo.name}! Solicito encargo en *${store?.name ?: "Kazita"}*:\n" +
-                        "• ${created.quantity}x ${created.productName} (${formatCurrency(created.totalOrderAmount)})\n" +
-                        "• Cliente: ${created.customerName} (${created.customerPhone})\n" +
-                        "• Seña propuesta: ${formatCurrency(created.depositAmount)}\n" +
-                        "• Estado: ${created.status.label}"
-                    openWhatsAppChat(context, sellerForPo.whatsappPhone, msg)
+                    val msg = viewModel.buildPreOrderWhatsappMessage(created, sellerForPo)
+                    if (msg.isNotBlank()) {
+                        openWhatsAppChat(context, sellerForPo.whatsappPhone, msg)
+                    }
                 }
             }
         )
@@ -385,9 +566,19 @@ private fun PreOrderRequestDialog(
     val brand = LocalKazitaBrand.current
     var qtyText by remember { mutableStateOf("1") }
     var customerName by remember { mutableStateOf("") }
-    var customerPhone by remember { mutableStateOf("+54911") }
-    var depositText by remember { mutableStateOf("") }
+    var customerPhone by remember { mutableStateOf("") }
+    val defaultDeposit = remember(product.salePrice) {
+        (product.salePrice * 0.3).toInt().coerceAtLeast(1).toString()
+    }
+    var depositText by remember { mutableStateOf(defaultDeposit) }
     var notes by remember { mutableStateOf("") }
+
+    val qty = qtyText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val totalEstimated = product.salePrice * qty
+    val depositVal = depositText.toDoubleOrNull() ?: 0.0
+    val isFormValid = customerName.trim().length >= 2 &&
+        hasValidWhatsappNumber(customerPhone) &&
+        depositVal > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -405,11 +596,22 @@ private fun PreOrderRequestDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Se registrará en Encargos y enviará consulta al WhatsApp de ${seller.name}.",
-                    color = brand.textSecondary,
-                    fontSize = 12.sp
-                )
+                Surface(
+                    color = StockAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("preorder_deposit_required_notice")
+                ) {
+                    Text(
+                        text = "⚠️ Todo encargo requiere previa seña para confirmarse. El aviso llega al WhatsApp de ${seller.name}.",
+                        color = brand.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it },
@@ -421,6 +623,7 @@ private fun PreOrderRequestDialog(
                     value = customerPhone,
                     onValueChange = { customerPhone = it },
                     label = { Text("WhatsApp del cliente") },
+                    placeholder = { Text("+5491155551234") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -432,15 +635,29 @@ private fun PreOrderRequestDialog(
                         label = { Text("Cant.") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        modifier = Modifier.weight(0.4f)
+                        modifier = Modifier.weight(0.38f)
                     )
                     OutlinedTextField(
                         value = depositText,
                         onValueChange = { depositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Seña ($ opcional)") },
+                        label = { Text("Seña obligatoria ($)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(0.6f)
+                        modifier = Modifier
+                            .weight(0.62f)
+                            .testTag("preorder_deposit_input")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { depositText = (totalEstimated * 0.3).toInt().coerceAtLeast(1).toString() },
+                        label = { Text("30% (${formatCurrency(totalEstimated * 0.3)})", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { depositText = (totalEstimated * 0.5).toInt().coerceAtLeast(1).toString() },
+                        label = { Text("50% (${formatCurrency(totalEstimated * 0.5)})", fontSize = 11.sp) }
                     )
                 }
                 OutlinedTextField(
@@ -455,16 +672,13 @@ private fun PreOrderRequestDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirm(
-                        qtyText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
-                        customerName,
-                        customerPhone,
-                        depositText.toDoubleOrNull() ?: 0.0,
-                        notes
-                    )
+                    onConfirm(qty, customerName, customerPhone, depositVal, notes)
                 },
+                enabled = isFormValid,
                 colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_preorder_whatsapp_button")
             ) {
                 Text("Registrar y Enviar WA", color = Color.White, fontWeight = FontWeight.Bold)
             }

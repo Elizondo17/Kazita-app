@@ -1,0 +1,410 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.KazitaProduct
+import com.example.ui.components.ProductThumbnailBox
+import com.example.ui.theme.LocalKazitaBrand
+import com.example.util.ProductColorDetector
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProductEditorDialog(
+    initial: KazitaProduct?,
+    callerIsOwner: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        category: String,
+        stock: Int,
+        minStock: Int,
+        salePrice: Double,
+        unitCost: Double,
+        fixedSellerProfit: Double,
+        photoUrl: String,
+        detectedColors: List<String>,
+        visible: Boolean,
+        allowPreOrderWithoutStock: Boolean
+    ) -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val scope = rememberCoroutineScope()
+
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var category by remember { mutableStateOf(initial?.category ?: "General") }
+    var stockText by remember { mutableStateOf((initial?.stock ?: 10).toString()) }
+    var minStockText by remember { mutableStateOf((initial?.minStock ?: 3).toString()) }
+    var salePriceText by remember { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
+    var unitCostText by remember { mutableStateOf(initial?.unitCost?.toInt()?.toString() ?: "") }
+    var fixedProfitText by remember { mutableStateOf(initial?.fixedSellerProfit?.toInt()?.toString() ?: "") }
+    var photoUrl by remember { mutableStateOf(initial?.photoUrl ?: "") }
+    var detectedColors by remember { mutableStateOf(initial?.detectedColors ?: emptyList()) }
+    var customColorInput by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(initial?.visible ?: true) }
+    var allowPreOrder by remember { mutableStateOf(initial?.allowPreOrderWithoutStock ?: false) }
+    var detectingColors by remember { mutableStateOf(false) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val picked = uri.toString()
+            photoUrl = picked
+            val auto = ProductColorDetector.detectFromUriSync(context, picked)
+            if (auto.isNotEmpty()) {
+                detectedColors = auto
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text(
+                text = if (initial == null) "Nuevo Producto" else "Editar Producto",
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProductThumbnailBox(
+                        photoUrl = photoUrl,
+                        productName = name.ifBlank { "Producto" },
+                        category = category,
+                        size = 64.dp
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("product_pick_photo_button")
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Elegir Foto", color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (photoUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    detectingColors = true
+                                    scope.launch {
+                                        val colors = ProductColorDetector.detectColorsFromUrlOrUri(context, photoUrl)
+                                        if (colors.isNotEmpty()) {
+                                            detectedColors = colors
+                                        }
+                                        detectingColors = false
+                                    }
+                                },
+                                enabled = !detectingColors,
+                                border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("product_detect_colors_button")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.accent, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (detectingColors) "Analizando..." else "Detectar colores",
+                                    color = brand.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = photoUrl,
+                    onValueChange = { photoUrl = it },
+                    label = { Text("URL o foto del producto (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "Colores detectados (tocá X para quitar o agregá):",
+                    color = brand.textSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (detectedColors.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        detectedColors.forEach { colorName ->
+                            InputChip(
+                                selected = true,
+                                onClick = { detectedColors = detectedColors.filterNot { it == colorName } },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(ProductColorDetector.colorNameToColor(colorName))
+                                            .border(0.6.dp, brand.border, CircleShape)
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(Icons.Default.Close, contentDescription = "Quitar color", modifier = Modifier.size(14.dp))
+                                },
+                                label = { Text(colorName, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customColorInput,
+                        onValueChange = { customColorInput = it.take(20) },
+                        label = { Text("Agregar color (ej: Coral)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            val clean = customColorInput.trim()
+                            if (clean.isNotBlank() && detectedColors.size < 6 && detectedColors.none { it.equals(clean, ignoreCase = true) }) {
+                                detectedColors = detectedColors + clean
+                                customColorInput = ""
+                            }
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Agregar color", tint = brand.primaryContent)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre del producto") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Categoría") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = stockText,
+                        onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Stock actual") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minStockText,
+                        onValueChange = { minStockText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Stock mín.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = salePriceText,
+                    onValueChange = { salePriceText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Precio de venta ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = unitCostText,
+                        onValueChange = { unitCostText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Costo unit. ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fixedProfitText,
+                        onValueChange = { fixedProfitText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Ganancia fija ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Visible en catálogo", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Los vendedores y clientes solo ven productos visibles", color = brand.textMuted, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = visible,
+                                onCheckedChange = { visible = it },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.primary),
+                                modifier = Modifier.testTag("product_visible_switch")
+                            )
+                        }
+
+                        if (callerIsOwner) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Permitir encargo sin stock", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("Solo dueño • Muestra 'Por encargo' al agotarse", color = brand.textMuted, fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = allowPreOrder,
+                                    onCheckedChange = { allowPreOrder = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent),
+                                    modifier = Modifier.testTag("product_allow_preorder_switch")
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Encargo sin stock: ${if (allowPreOrder) "Permitido (solo modificable por el dueño)" else "Desactivado (solo dueño)"}",
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        name,
+                        category,
+                        stockText.toIntOrNull() ?: 0,
+                        minStockText.toIntOrNull() ?: 3,
+                        salePriceText.toDoubleOrNull() ?: 0.0,
+                        unitCostText.toDoubleOrNull() ?: 0.0,
+                        fixedProfitText.toDoubleOrNull() ?: 0.0,
+                        photoUrl,
+                        detectedColors,
+                        visible,
+                        allowPreOrder
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Guardar Cambios", color = brand.onAccent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}

@@ -21,6 +21,16 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "rewrites": [
+      {
+        "source": "/catalogo",
+        "destination": "/catalogo.html"
+      },
+      {
+        "source": "/catalogo/**",
+        "destination": "/catalogo.html"
+      }
+    ],
     "headers": [
       {
         "source": "**/*.apk",

@@ -1,11 +1,17 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,19 +41,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
+import com.example.ui.components.AnnouncementGateDialogOverlay
 import com.example.ui.components.KazitaTopHeader
-import com.example.ui.components.PinKeypadDialog
+import com.example.ui.components.MandatoryUpdateBlockingScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LiveCatalogScreen
 import com.example.ui.screens.NewSaleScreen
+import com.example.ui.screens.PendingReviewScreen
+import com.example.ui.screens.PlanBlockedScreen
 import com.example.ui.screens.PreOrdersScreen
 import com.example.ui.screens.StockManagementScreen
 import com.example.ui.screens.StoreDashboardScreen
@@ -116,20 +127,38 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun KazitaAppRoot(viewModel: KazitaViewModel) {
+    val context = LocalContext.current
     val session by viewModel.sessionUser.collectAsState()
     val activeStore by viewModel.activeStore.collectAsState()
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
-    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
+    val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
     val feedback by viewModel.actionFeedback.collectAsState()
     val brand = LocalKazitaBrand.current
 
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by remember { mutableStateOf(KazitaNavTab.DASHBOARD) }
     var showSettingsScreen by remember { mutableStateOf(false) }
-    var showPinDialog by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshClock()
         viewModel.trySilentCloudSignIn()
+    }
+
+    LaunchedEffect(session?.isCloudAuthenticated) {
+        if (session?.isCloudAuthenticated == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     LaunchedEffect(feedback) {
@@ -145,6 +174,12 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
         currentTab = KazitaNavTab.DASHBOARD
     }
 
+    val gate = activeUpdateGate
+    if (gate is AppUpdateGateState.MandatoryBlocked) {
+        MandatoryUpdateBlockingScreen(announcement = gate.announcement)
+        return
+    }
+
     val currentUser = session
     if (currentUser == null) {
         Scaffold(
@@ -156,6 +191,27 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                 AuthScreen(viewModel = viewModel)
             }
         }
+        AnnouncementGateDialogOverlay(
+            gateState = gate,
+            onDismiss = { viewModel.dismissAnnouncement(it) }
+        )
+        return
+    }
+
+    if (currentUser.isPendingAccessReview || currentUser.isRejectedAccess) {
+        Scaffold(
+            containerColor = brand.background,
+            contentWindowInsets = WindowInsets(0.dp),
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                PendingReviewScreen(viewModel = viewModel)
+            }
+        }
+        AnnouncementGateDialogOverlay(
+            gateState = gate,
+            onDismiss = { viewModel.dismissAnnouncement(it) }
+        )
         return
     }
 
@@ -169,6 +225,23 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                 SuperuserMasterScreen(viewModel = viewModel)
             }
         }
+        return
+    }
+
+    if (isActiveStoreBlocked) {
+        Scaffold(
+            containerColor = brand.background,
+            contentWindowInsets = WindowInsets(0.dp),
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                PlanBlockedScreen(viewModel = viewModel)
+            }
+        }
+        AnnouncementGateDialogOverlay(
+            gateState = gate,
+            onDismiss = { viewModel.dismissAnnouncement(it) }
+        )
         return
     }
 
@@ -195,8 +268,6 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
             KazitaTopHeader(
                 store = activeStore,
                 role = currentUser.role,
-                isProfitUnlocked = isProfitUnlocked,
-                showEyeToggle = false,
                 onOpenSettings = {
                     showSettingsScreen = !showSettingsScreen
                 },
@@ -253,10 +324,7 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                 .padding(innerPadding)
         ) {
             if (showSettingsScreen) {
-                StoreSettingsScreen(
-                    viewModel = viewModel,
-                    onRequestPinUnlock = { showPinDialog = true }
-                )
+                StoreSettingsScreen(viewModel = viewModel)
             } else {
                 when (currentTab) {
                     KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
@@ -271,17 +339,18 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                         viewModel = viewModel,
                         onSaleCompleted = { currentTab = KazitaNavTab.DASHBOARD }
                     )
-                    KazitaNavTab.CATALOG -> LiveCatalogScreen(viewModel = viewModel)
+                    KazitaNavTab.CATALOG -> LiveCatalogScreen(
+                        viewModel = viewModel,
+                        onOpenSettings = { showSettingsScreen = true }
+                    )
                     KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(viewModel = viewModel)
                 }
             }
         }
     }
 
-    if (showPinDialog) {
-        PinKeypadDialog(
-            onDismiss = { showPinDialog = false },
-            onVerifyPin = { enteredPin -> viewModel.unlockProfitsWithPin(enteredPin) }
-        )
-    }
+    AnnouncementGateDialogOverlay(
+        gateState = gate,
+        onDismiss = { viewModel.dismissAnnouncement(it) }
+    )
 }

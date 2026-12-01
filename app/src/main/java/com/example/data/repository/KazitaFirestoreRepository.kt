@@ -9,12 +9,25 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.model.AccessSolicitud
+import com.example.data.model.AppAnnouncementConfig
+import com.example.data.model.AuditLogEntry
+import com.example.data.model.CartLineItem
+import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.PreOrderStatus
+import com.example.data.model.StoreClient
+import com.example.data.model.StoreCodeLookup
 import com.example.data.model.StoreMember
+import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
+import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.emailToClaimDocId
+import com.example.data.model.generateRandomCode
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -30,6 +43,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -49,6 +63,12 @@ enum class OperationType(val value: String) {
     LIST("list"),
     GET("get"),
     WRITE("write")
+}
+
+enum class OwnerClaimOp {
+    NONE,
+    CLAIM,
+    RELEASE
 }
 
 sealed class CloudSignInResult {
@@ -201,11 +221,113 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    /**
-     * Observes stores:
-     * - Superuser (leonelizondo16@gmail.com) queries all stores metadata (never subcollections of third-party stores).
-     * - Owners/Sellers query only stores where memberEmails contains their verified Google email.
-     */
+    suspend fun registerFcmTokenAndTopics(isSuperuser: Boolean, activeStoreId: String?) {
+        if (!isFirebaseAvailable()) return
+        val user = currentFirebaseUser() ?: return
+        val email = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            val messaging = FirebaseMessaging.getInstance()
+            val token = messaging.token.await()
+            if (token.isNotBlank()) {
+                db.collection("user_fcm_tokens").document(user.uid).set(
+                    mapOf(
+                        "uid" to user.uid,
+                        "email" to email,
+                        "token" to token,
+                        "updatedAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            messaging.subscribeToTopic("kazita_all_stores")
+            if (isSuperuser) {
+                messaging.subscribeToTopic("kazita_superuser")
+            }
+            if (!activeStoreId.isNullOrBlank()) {
+                messaging.subscribeToTopic("kazita_store_$activeStoreId")
+            }
+        }.onFailure { err ->
+            Log.w("KazitaFCM", "No se pudo registrar FCM token/tópicos: ${err.message}")
+        }
+    }
+
+    suspend fun syncUserAccessDoc(
+        storeId: String,
+        role: KazitaRole,
+        memberId: String,
+        active: Boolean
+    ) {
+        if (!isFirebaseAvailable()) return
+        val user = currentFirebaseUser() ?: return
+        val email = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            db.collection("users").document(user.uid).set(
+                mapOf(
+                    "uid" to user.uid,
+                    "email" to email.take(120),
+                    "storeId" to storeId.take(100),
+                    "roleRaw" to role.name,
+                    "memberId" to memberId.take(100),
+                    "active" to active,
+                    "updatedAtMs" to now,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }.onFailure { err ->
+            Log.w("KazitaUserDoc", "No se pudo sincronizar /users/${user.uid}: ${err.message}")
+        }
+    }
+
+    suspend fun resolveStoreCodeLookup(rawCode: String): StoreCodeLookup? {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return null
+        val clean = rawCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (clean.length < 4) return null
+        return runCatching {
+            val snap = db.collection("store_codes").document(clean).get().await()
+            if (snap.exists()) {
+                snap.toObject(StoreCodeLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+        }.getOrNull()
+    }
+
+    suspend fun upsertStoreCodeLookup(store: StoreSummary): Result<Unit> {
+        val code = store.effectiveStoreCode()
+        val docRef = db.collection("store_codes").document(code)
+        return try {
+            requireUserId()
+            docRef.set(
+                mapOf(
+                    "storeCode" to code,
+                    "storeId" to store.id,
+                    "storeName" to store.name.trim().take(60),
+                    "ownerEmails" to store.resolvedOwnerEmails(),
+                    "active" to store.active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAuthorizedStoresOnce(isSuperuser: Boolean, userEmail: String): List<StoreSummary> {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return emptyList()
+        val normalizedEmail = userEmail.trim().lowercase()
+        return runCatching {
+            val query = if (isSuperuser && normalizedEmail == KazitaSampleData.SUPERUSER_EMAIL) {
+                db.collection("stores")
+            } else {
+                db.collection("stores").whereArrayContains("memberEmails", normalizedEmail)
+            }
+            query.get().await().toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrElse { emptyList() }
+    }
+
     fun observeStoresForSession(isSuperuser: Boolean, userEmail: String): Flow<List<StoreSummary>> = flow {
         val uid = requireUserId()
         val normalizedEmail = userEmail.trim().lowercase()
@@ -221,164 +343,612 @@ class KazitaFirestoreRepository(context: Context) {
                     snapshot.toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
+                    logFlowError(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
 
-    fun observeProducts(storeId: String): Flow<List<KazitaProduct>> = flow {
+    fun observeProducts(storeId: String, isSellerOnly: Boolean = false): Flow<List<KazitaProduct>> = flow {
         val uid = requireUserId()
         val path = "stores/$storeId/products"
+        val col = db.collection("stores").document(storeId).collection("products")
+        val query = if (isSellerOnly) col.whereEqualTo("visible", true) else col
         emitAll(
-            db.collection("stores").document(storeId).collection("products")
-                .snapshots()
+            query.snapshots()
                 .map { it.toObjects(KazitaProduct::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
+                    logFlowError(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
 
-    fun observeMembers(storeId: String): Flow<List<StoreMember>> = flow {
+    fun observeMembers(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<StoreMember>> = flow {
         val uid = requireUserId()
+        val normalizedEmail = userEmail.trim().lowercase()
+        val col = db.collection("stores").document(storeId).collection("members")
+        val query = if (isSellerOnly) col.whereEqualTo("email", normalizedEmail) else col
         val path = "stores/$storeId/members"
         emitAll(
-            db.collection("stores").document(storeId).collection("members")
-                .snapshots()
+            query.snapshots()
                 .map { it.toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
+                    logFlowError(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
 
-    fun observeSales(storeId: String): Flow<List<KazitaSale>> = flow {
+    fun observeSales(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<KazitaSale>> = flow {
         val uid = requireUserId()
+        val normalizedEmail = userEmail.trim().lowercase()
+        val col = db.collection("stores").document(storeId).collection("sales")
+        val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
         val path = "stores/$storeId/sales"
         emitAll(
-            db.collection("stores").document(storeId).collection("sales")
-                .snapshots()
+            query.snapshots()
                 .map { it.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
+                    logFlowError(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
 
-    fun observePreOrders(storeId: String): Flow<List<KazitaPreOrder>> = flow {
+    fun observePreOrders(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<KazitaPreOrder>> = flow {
         val uid = requireUserId()
+        val normalizedEmail = userEmail.trim().lowercase()
+        val col = db.collection("stores").document(storeId).collection("pre_orders")
+        val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
         val path = "stores/$storeId/pre_orders"
         emitAll(
-            db.collection("stores").document(storeId).collection("pre_orders")
-                .snapshots()
+            query.snapshots()
                 .map { it.toObjects(KazitaPreOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
+                    logFlowError(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
 
-    suspend fun upsertStoreMetadata(store: StoreSummary, isNew: Boolean = false): Result<Unit> {
-        val docPath = "stores/${store.id}"
+    fun observeClients(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<StoreClient>> = flow {
+        val uid = requireUserId()
+        val normalizedEmail = userEmail.trim().lowercase()
+        val col = db.collection("stores").document(storeId).collection("clients")
+        val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
+        val path = "stores/$storeId/clients"
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(StoreClient::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastOrderAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeStoreAuditLogs(storeId: String): Flow<List<AuditLogEntry>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/audit_logs"
+        emitAll(
+            db.collection("stores").document(storeId).collection("audit_logs")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observePlatformAuditLogs(): Flow<List<AuditLogEntry>> = flow {
+        val uid = requireUserId()
+        val path = "platform_audit_logs"
+        emitAll(
+            db.collection("platform_audit_logs")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    // ==================== FASE 1 & 5: SOLICITUDES & INBOX ====================
+
+    suspend fun ensureOrGetMySolicitud(
+        email: String,
+        nombre: String,
+        uid: String,
+        codigoTienda: String = ""
+    ): Result<AccessSolicitud> {
+        val docId = "sol_$uid"
+        val docRef = db.collection("solicitudes").document(docId)
         return try {
-            val uid = requireUserId()
-            val ownerEmail = store.ownerEmail.trim().lowercase()
-            val memberEmails = (store.memberEmails + ownerEmail)
-                .map { it.trim().lowercase() }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .take(50)
-            val payload = mutableMapOf<String, Any>(
-                "name" to store.name.trim().take(60),
-                "ownerEmail" to ownerEmail,
-                "ownerName" to store.ownerName.trim().take(60),
-                "ownerUid" to store.ownerUid.ifBlank { if (ownerEmail == requireVerifiedEmail()) uid else "" },
-                "active" to store.active,
-                "maxAdmins" to store.maxAdmins.coerceIn(1, 50),
-                "maxSellers" to store.maxSellers.coerceIn(1, 100),
-                "currentAdminsCount" to store.currentAdminsCount.coerceIn(0, 50),
-                "currentSellersCount" to store.currentSellersCount.coerceIn(0, 100),
-                "memberEmails" to memberEmails,
-                "logoPresetId" to store.logoPresetId,
-                "customLogoUri" to store.customLogoUri.take(500),
-                "paletteId" to store.paletteId,
-                "primaryColorHex" to store.primaryColorHex,
-                "accentColorHex" to store.accentColorHex,
-                "useLogoColors" to store.useLogoColors,
-                "pinCode" to store.pinCode.filter { it.isDigit() }.take(4).padEnd(4, '0'),
-                "createdAtMs" to store.createdAtMs,
-                "updatedAtMs" to System.currentTimeMillis(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (isNew) {
-                payload["createdAt"] = FieldValue.serverTimestamp()
-                db.document(docPath).set(payload).await()
+            requireUserId()
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val existing = snap.toObject(AccessSolicitud::class.java)
+                    ?: AccessSolicitud(id = docId, correo = email.lowercase(), nombre = nombre, uid = uid)
+                Result.success(existing)
             } else {
-                db.document(docPath).update(payload).await()
+                val now = System.currentTimeMillis()
+                val cleanEmail = email.trim().lowercase()
+                val cleanName = nombre.trim().ifBlank { cleanEmail.substringBefore("@") }.take(80)
+                val cleanCode = codigoTienda.trim().uppercase().take(40)
+                val lookup = if (cleanCode.isNotBlank()) resolveStoreCodeLookup(cleanCode) else null
+                val targetStoreId = lookup?.takeIf { it.active }?.storeId ?: ""
+                val targetOwnerEmails = lookup?.takeIf { it.active }?.ownerEmails ?: emptyList()
+                docRef.set(
+                    mapOf(
+                        "correo" to cleanEmail,
+                        "nombre" to cleanName,
+                        "uid" to uid,
+                        "codigoTienda" to cleanCode,
+                        "targetStoreId" to targetStoreId,
+                        "targetOwnerEmails" to targetOwnerEmails,
+                        "estado" to "pendiente",
+                        "assignedStoreId" to "",
+                        "motivoRechazo" to "",
+                        "fechaMs" to now,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(
+                    AccessSolicitud(
+                        id = docId,
+                        correo = cleanEmail,
+                        nombre = cleanName,
+                        uid = uid,
+                        codigoTienda = cleanCode,
+                        targetStoreId = targetStoreId,
+                        targetOwnerEmails = targetOwnerEmails,
+                        estado = "pendiente",
+                        fechaMs = now
+                    )
+                )
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
             Result.failure(e)
         }
     }
 
-    suspend fun updateStoreQuotasAndStatus(
+    suspend fun updateMySolicitudCode(
+        solicitudId: String,
+        codigoTienda: String,
+        nombre: String
+    ): Result<AccessSolicitud?> {
+        val docRef = db.collection("solicitudes").document(solicitudId)
+        return try {
+            requireUserId()
+            val cleanCode = codigoTienda.trim().uppercase().take(40)
+            val lookup = if (cleanCode.isNotBlank()) resolveStoreCodeLookup(cleanCode) else null
+            if (cleanCode.isNotBlank() && (lookup == null || !lookup.active)) {
+                return Result.failure(IllegalArgumentException("Código de tienda \"$cleanCode\" no encontrado o inactivo."))
+            }
+            val targetStoreId = lookup?.storeId ?: ""
+            val targetOwnerEmails = lookup?.ownerEmails ?: emptyList()
+            docRef.update(
+                mapOf(
+                    "codigoTienda" to cleanCode,
+                    "targetStoreId" to targetStoreId,
+                    "targetOwnerEmails" to targetOwnerEmails,
+                    "nombre" to nombre.trim().take(80),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            val updated = docRef.get().await().toObject(AccessSolicitud::class.java)
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStoreTargetedSolicitudes(ownerEmail: String): Flow<List<AccessSolicitud>> = flow {
+        val uid = requireUserId()
+        val normalizedEmail = ownerEmail.trim().lowercase()
+        emitAll(
+            db.collection("solicitudes")
+                .whereArrayContains("targetOwnerEmails", normalizedEmail)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.fechaMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "solicitudes", uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMySolicitud(userEmail: String): Flow<AccessSolicitud?> = flow {
+        val uid = requireUserId()
+        val normalizedEmail = userEmail.trim().lowercase()
+        emitAll(
+            db.collection("solicitudes")
+                .whereEqualTo("correo", normalizedEmail)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .maxByOrNull { it.fechaMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "solicitudes", uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAllSolicitudes(): Flow<List<AccessSolicitud>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("solicitudes")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.fechaMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "solicitudes", uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeSuperuserInbox(): Flow<List<SuperuserInboxNotice>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("superuser_inbox")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SuperuserInboxNotice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "superuser_inbox", uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun markInboxNoticeRead(noticeId: String): Result<Unit> {
+        val docRef = db.collection("superuser_inbox").document(noticeId)
+        return try {
+            requireUserId()
+            docRef.update("read", true).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkOwnerAlreadyHasStore(email: String): Boolean {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return false
+        val claimId = emailToClaimDocId(email)
+        return runCatching {
+            db.collection("owner_claims").document(claimId).get().await().exists()
+        }.getOrDefault(false)
+    }
+
+    suspend fun approveSolicitudAtomic(
+        solicitud: AccessSolicitud,
+        newStore: StoreSummary
+    ): Result<Unit> {
+        val cleanOwnerEmail = newStore.ownerEmail.trim().lowercase()
+        val storeRef = db.collection("stores").document(newStore.id)
+        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(cleanOwnerEmail))
+        val solRef = db.collection("solicitudes").document(solicitud.id)
+        val storeCode = newStore.effectiveStoreCode()
+        val codeRef = db.collection("store_codes").document(storeCode)
+        return try {
+            requireUserId()
+            if (claimRef.get().await().exists()) {
+                return Result.failure(IllegalStateException("El correo $cleanOwnerEmail ya es dueño de otra tienda."))
+            }
+            val normalizedStore = newStore.copy(storeCode = storeCode)
+            val batch = db.batch()
+            batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
+            batch.set(
+                codeRef,
+                mapOf(
+                    "storeCode" to storeCode,
+                    "storeId" to normalizedStore.id,
+                    "storeName" to normalizedStore.name.trim().take(60),
+                    "ownerEmails" to normalizedStore.resolvedOwnerEmails(),
+                    "active" to normalizedStore.active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                claimRef,
+                mapOf(
+                    "email" to cleanOwnerEmail,
+                    "storeId" to normalizedStore.id,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                solRef,
+                mapOf(
+                    "estado" to "aprobada",
+                    "assignedStoreId" to normalizedStore.id,
+                    "motivoRechazo" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, solRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun approveStoreTargetedSolicitudAtomic(
+        solicitud: AccessSolicitud,
+        updatedStore: StoreSummary,
+        newMember: StoreMember,
+        ownerClaimOp: OwnerClaimOp
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(updatedStore.id)
+        val memberRef = storeRef.collection("members").document(newMember.id)
+        val solRef = db.collection("solicitudes").document(solicitud.id)
+        val cleanEmail = newMember.email.trim().lowercase()
+        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(cleanEmail))
+        val sellerCode = newMember.effectiveSellerCode().ifBlank { generateRandomCode(7) }
+
+        return try {
+            requireUserId()
+            if (ownerClaimOp == OwnerClaimOp.CLAIM) {
+                val claimSnap = claimRef.get().await()
+                if (claimSnap.exists() && claimSnap.getString("storeId") != updatedStore.id) {
+                    return Result.failure(
+                        IllegalStateException("El correo $cleanEmail ya es dueño de otra tienda.")
+                    )
+                }
+            }
+            val batch = db.batch()
+            batch.update(
+                storeRef,
+                mapOf(
+                    "ownerEmails" to updatedStore.ownerEmails,
+                    "adminEmails" to updatedStore.adminEmails,
+                    "sellerEmails" to updatedStore.sellerEmails,
+                    "memberEmails" to updatedStore.memberEmails,
+                    "currentOwnersCount" to updatedStore.currentOwnersCount,
+                    "currentAdminsCount" to updatedStore.currentAdminsCount,
+                    "currentSellersCount" to updatedStore.currentSellersCount,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                memberRef,
+                mapOf(
+                    "storeId" to updatedStore.id,
+                    "uid" to newMember.uid.take(128),
+                    "name" to newMember.name.trim().take(60),
+                    "email" to cleanEmail.take(120),
+                    "roleRaw" to newMember.roleRaw,
+                    "whatsappPhone" to newMember.whatsappPhone.trim().take(30),
+                    "sellerCode" to sellerCode.take(16),
+                    "catalogCode" to newMember.catalogCode.ifBlank { sellerCode }.trim().take(30),
+                    "active" to newMember.active,
+                    "todaySalesTotal" to 0.0,
+                    "todayFixedProfitTotal" to 0.0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (ownerClaimOp == OwnerClaimOp.CLAIM) {
+                batch.set(
+                    claimRef,
+                    mapOf(
+                        "email" to cleanEmail,
+                        "storeId" to updatedStore.id,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.update(
+                solRef,
+                mapOf(
+                    "estado" to "aprobada",
+                    "assignedStoreId" to updatedStore.id,
+                    "motivoRechazo" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, solRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectSolicitud(solicitudId: String, reason: String): Result<Unit> {
+        val solRef = db.collection("solicitudes").document(solicitudId)
+        return try {
+            requireUserId()
+            solRef.update(
+                mapOf(
+                    "estado" to "rechazada",
+                    "motivoRechazo" to reason.trim().take(200),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, solRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== STORE LIFECYCLE, QUOTAS & EXPIRY ====================
+
+    private fun buildStorePayload(store: StoreSummary, isNew: Boolean): MutableMap<String, Any> {
+        val ownerEmail = store.ownerEmail.trim().lowercase()
+        val ownerEmails = (store.ownerEmails + ownerEmail).map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        val adminEmails = store.adminEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() && it !in ownerEmails }.distinct()
+        val sellerEmails = store.sellerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() && it !in ownerEmails && it !in adminEmails }.distinct()
+        val memberEmails = (ownerEmails + adminEmails + sellerEmails).distinct()
+        val cleanStoreCode = store.effectiveStoreCode().take(12)
+
+        val payload = mutableMapOf<String, Any>(
+            "name" to store.name.trim().take(60),
+            "storeCode" to cleanStoreCode,
+            "ownerEmail" to ownerEmail,
+            "ownerName" to store.ownerName.trim().take(60),
+            "ownerUid" to store.ownerUid.ifBlank { if (ownerEmail == requireVerifiedEmail()) requireUserId() else "" },
+            "active" to store.active,
+            "publicCatalogEnabled" to store.publicCatalogEnabled,
+            "maxOwners" to store.maxOwners.coerceIn(1, 20),
+            "maxAdmins" to store.maxAdmins.coerceIn(0, 50),
+            "maxSellers" to store.maxSellers.coerceIn(0, 150),
+            "currentOwnersCount" to ownerEmails.size.coerceIn(1, 20),
+            "currentAdminsCount" to adminEmails.size.coerceIn(0, 50),
+            "currentSellersCount" to sellerEmails.size.coerceIn(0, 150),
+            "ownerEmails" to ownerEmails,
+            "adminEmails" to adminEmails,
+            "sellerEmails" to sellerEmails,
+            "memberEmails" to memberEmails,
+            "expiresAtMs" to store.expiresAtMs.coerceAtLeast(0L),
+            "expiryNotice5dSentForMs" to store.expiryNotice5dSentForMs.coerceAtLeast(0L),
+            "expiryNotice3dSentForMs" to store.expiryNotice3dSentForMs.coerceAtLeast(0L),
+            "logoPresetId" to store.logoPresetId,
+            "customLogoUri" to store.customLogoUri.take(500),
+            "paletteId" to store.paletteId,
+            "primaryColorHex" to store.primaryColorHex,
+            "accentColorHex" to store.accentColorHex,
+            "useLogoColors" to store.useLogoColors,
+            "pinCode" to store.pinCode.filter { it.isDigit() }.take(4).padEnd(4, '0'),
+            "createdAtMs" to store.createdAtMs,
+            "updatedAtMs" to System.currentTimeMillis(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (isNew) {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return payload
+    }
+
+    suspend fun createStoreWithClaim(store: StoreSummary): Result<Unit> {
+        val docPath = "stores/${store.id}"
+        val ownerEmail = store.ownerEmail.trim().lowercase()
+        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail))
+        val storeCode = store.effectiveStoreCode()
+        val codeRef = db.collection("store_codes").document(storeCode)
+        return try {
+            requireUserId()
+            if (claimRef.get().await().exists()) {
+                return Result.failure(IllegalStateException("El correo $ownerEmail ya pertenece a otra tienda como dueño."))
+            }
+            val normalizedStore = store.copy(storeCode = storeCode)
+            val batch = db.batch()
+            batch.set(db.document(docPath), buildStorePayload(normalizedStore, isNew = true))
+            batch.set(
+                codeRef,
+                mapOf(
+                    "storeCode" to storeCode,
+                    "storeId" to normalizedStore.id,
+                    "storeName" to normalizedStore.name.trim().take(60),
+                    "ownerEmails" to normalizedStore.resolvedOwnerEmails(),
+                    "active" to normalizedStore.active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                claimRef,
+                mapOf(
+                    "email" to ownerEmail,
+                    "storeId" to normalizedStore.id,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStorePlanAndQuotas(
         storeId: String,
         active: Boolean,
+        maxOwners: Int,
         maxAdmins: Int,
-        maxSellers: Int
+        maxSellers: Int,
+        expiresAtMs: Long,
+        resetExpiryNotices: Boolean = false
     ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        return try {
+            requireUserId()
+            val payload = mutableMapOf<String, Any>(
+                "active" to active,
+                "maxOwners" to maxOwners.coerceIn(1, 20),
+                "maxAdmins" to maxAdmins.coerceIn(0, 50),
+                "maxSellers" to maxSellers.coerceIn(0, 150),
+                "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                "updatedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (resetExpiryNotices) {
+                payload["expiryNotice5dSentForMs"] = 0L
+                payload["expiryNotice3dSentForMs"] = 0L
+            }
+            db.document(docPath).update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStorePublicCatalogEnabled(storeId: String, enabled: Boolean): Result<Unit> {
         val docPath = "stores/$storeId"
         return try {
             requireUserId()
             db.document(docPath).update(
                 mapOf(
-                    "active" to active,
-                    "maxAdmins" to maxAdmins.coerceIn(1, 50),
-                    "maxSellers" to maxSellers.coerceIn(1, 100),
+                    "publicCatalogEnabled" to enabled,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -429,9 +999,201 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    // ==================== ATOMIC TEAM MEMBER + QUOTA + CLAIM LOCK ====================
+
+    suspend fun commitTeamMemberAtomic(
+        updatedStore: StoreSummary,
+        member: StoreMember,
+        isNewMember: Boolean,
+        deleteMember: Boolean,
+        callerIsOwner: Boolean,
+        ownerClaimOp: OwnerClaimOp
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(updatedStore.id)
+        val memberRef = storeRef.collection("members").document(member.id)
+        val cleanEmail = member.email.trim().lowercase()
+        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(cleanEmail))
+        val effectiveSellerCode = member.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
+
+        return try {
+            requireUserId()
+            if (ownerClaimOp == OwnerClaimOp.CLAIM) {
+                val claimSnap = claimRef.get().await()
+                if (claimSnap.exists()) {
+                    val existingStoreId = claimSnap.getString("storeId").orEmpty()
+                    if (existingStoreId != updatedStore.id) {
+                        return Result.failure(
+                            IllegalStateException("El correo $cleanEmail ya es dueño de otra tienda. Un dueño solo pertenece a una tienda.")
+                        )
+                    }
+                }
+            }
+
+            val batch = db.batch()
+            val storeUpdatePayload: Map<String, Any> = if (callerIsOwner) {
+                mapOf(
+                    "ownerEmails" to updatedStore.ownerEmails,
+                    "adminEmails" to updatedStore.adminEmails,
+                    "sellerEmails" to updatedStore.sellerEmails,
+                    "memberEmails" to updatedStore.memberEmails,
+                    "currentOwnersCount" to updatedStore.currentOwnersCount,
+                    "currentAdminsCount" to updatedStore.currentAdminsCount,
+                    "currentSellersCount" to updatedStore.currentSellersCount,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf(
+                    "sellerEmails" to updatedStore.sellerEmails,
+                    "memberEmails" to updatedStore.memberEmails,
+                    "currentSellersCount" to updatedStore.currentSellersCount,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+            batch.update(storeRef, storeUpdatePayload)
+
+            when {
+                deleteMember -> batch.delete(memberRef)
+                isNewMember -> batch.set(
+                    memberRef,
+                    mapOf(
+                        "storeId" to updatedStore.id,
+                        "uid" to member.uid.take(128),
+                        "name" to member.name.trim().take(60),
+                        "email" to cleanEmail.take(120),
+                        "roleRaw" to member.roleRaw,
+                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
+                        "sellerCode" to effectiveSellerCode,
+                        "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
+                        "active" to member.active,
+                        "todaySalesTotal" to member.todaySalesTotal,
+                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                else -> batch.update(
+                    memberRef,
+                    mapOf(
+                        "uid" to member.uid.take(128),
+                        "name" to member.name.trim().take(60),
+                        "roleRaw" to member.roleRaw,
+                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
+                        "sellerCode" to effectiveSellerCode,
+                        "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
+                        "active" to member.active,
+                        "todaySalesTotal" to member.todaySalesTotal,
+                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (ownerClaimOp == OwnerClaimOp.CLAIM) {
+                batch.set(
+                    claimRef,
+                    mapOf(
+                        "email" to cleanEmail,
+                        "storeId" to updatedStore.id,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else if (ownerClaimOp == OwnerClaimOp.RELEASE) {
+                val claimSnap = claimRef.get().await()
+                if (claimSnap.exists() && claimSnap.getString("storeId") == updatedStore.id) {
+                    batch.delete(claimRef)
+                }
+            }
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, memberRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveMember(storeId: String, member: StoreMember, isNew: Boolean): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(member.id)
+        val docPath = docRef.path
+        val effectiveSellerCode = member.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
+        return try {
+            requireUserId()
+            if (isNew) {
+                docRef.set(
+                    mapOf(
+                        "storeId" to storeId,
+                        "uid" to member.uid.take(128),
+                        "name" to member.name.trim().take(60),
+                        "email" to member.email.trim().lowercase().take(120),
+                        "roleRaw" to member.roleRaw,
+                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
+                        "sellerCode" to effectiveSellerCode,
+                        "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
+                        "active" to member.active,
+                        "todaySalesTotal" to member.todaySalesTotal,
+                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "uid" to member.uid.take(128),
+                        "name" to member.name.trim().take(60),
+                        "roleRaw" to member.roleRaw,
+                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
+                        "sellerCode" to effectiveSellerCode,
+                        "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
+                        "active" to member.active,
+                        "todaySalesTotal" to member.todaySalesTotal,
+                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOwnMemberWhatsapp(storeId: String, memberId: String, whatsappPhone: String): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
+        val docPath = docRef.path
+        return try {
+            val uid = requireUserId()
+            docRef.update(
+                mapOf(
+                    "uid" to uid,
+                    "whatsappPhone" to whatsappPhone.trim().take(30),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== PRODUCTS, TRANSACTIONS, SALES, PRE-ORDERS, CLIENTS, AUDIT ====================
+
     suspend fun saveProduct(storeId: String, product: KazitaProduct, isNew: Boolean): Result<Unit> {
         val docRef = db.collection("stores").document(storeId).collection("products").document(product.id)
         val docPath = docRef.path
+        val cleanColors = product.detectedColors.map { it.trim().take(24) }.filter { it.isNotBlank() }.distinct().take(6)
+        val cleanLowStockSent = if (product.stock > product.minStock) false else product.lowStockAlertSent
         return try {
             requireUserId()
             if (isNew) {
@@ -439,11 +1201,16 @@ class KazitaFirestoreRepository(context: Context) {
                     "storeId" to storeId,
                     "name" to product.name.trim().take(80),
                     "category" to product.category.trim().take(40),
+                    "photoUrl" to product.photoUrl.trim().take(600),
+                    "detectedColors" to cleanColors,
                     "stock" to product.stock.coerceAtLeast(0),
                     "minStock" to product.minStock.coerceAtLeast(0),
                     "salePrice" to product.salePrice.coerceAtLeast(0.0),
                     "unitCost" to product.unitCost.coerceAtLeast(0.0),
                     "fixedSellerProfit" to product.fixedSellerProfit.coerceAtLeast(0.0),
+                    "visible" to product.visible,
+                    "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                    "lowStockAlertSent" to cleanLowStockSent,
                     "active" to product.active,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -455,11 +1222,16 @@ class KazitaFirestoreRepository(context: Context) {
                     mapOf(
                         "name" to product.name.trim().take(80),
                         "category" to product.category.trim().take(40),
+                        "photoUrl" to product.photoUrl.trim().take(600),
+                        "detectedColors" to cleanColors,
                         "stock" to product.stock.coerceAtLeast(0),
                         "minStock" to product.minStock.coerceAtLeast(0),
                         "salePrice" to product.salePrice.coerceAtLeast(0.0),
                         "unitCost" to product.unitCost.coerceAtLeast(0.0),
                         "fixedSellerProfit" to product.fixedSellerProfit.coerceAtLeast(0.0),
+                        "visible" to product.visible,
+                        "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                        "lowStockAlertSent" to cleanLowStockSent,
                         "active" to product.active,
                         "updatedAtMs" to System.currentTimeMillis(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -475,74 +1247,211 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun saveMember(storeId: String, member: StoreMember, isNew: Boolean): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("members").document(member.id)
-        val docPath = docRef.path
+    suspend fun adjustProductStockTransaction(storeId: String, productId: String, deltaUnits: Int): Result<Int> {
+        val docRef = db.collection("stores").document(storeId).collection("products").document(productId)
         return try {
             requireUserId()
-            if (isNew) {
-                docRef.set(
+            val finalStock = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("El producto ya no existe en la tienda.")
+                }
+                val currentStock = (snap.getLong("stock") ?: 0L).toInt()
+                val minStock = (snap.getLong("minStock") ?: 0L).toInt()
+                val currentLowSent = snap.getBoolean("lowStockAlertSent") ?: false
+                val nextStock = currentStock + deltaUnits
+                if (nextStock < 0) {
+                    throw IllegalStateException("Stock insuficiente (disponible: $currentStock).")
+                }
+                val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                tx.update(
+                    docRef,
                     mapOf(
-                        "storeId" to storeId,
-                        "name" to member.name.trim().take(60),
-                        "email" to member.email.trim().lowercase().take(120),
-                        "roleRaw" to member.roleRaw,
-                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
-                        "catalogCode" to member.catalogCode.trim().take(30),
-                        "active" to member.active,
-                        "todaySalesTotal" to member.todaySalesTotal,
-                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "stock" to nextStock,
+                        "lowStockAlertSent" to nextLowSent,
+                        "updatedAtMs" to System.currentTimeMillis(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
-            } else {
-                docRef.update(
-                    mapOf(
-                        "name" to member.name.trim().take(60),
-                        "email" to member.email.trim().lowercase().take(120),
-                        "roleRaw" to member.roleRaw,
-                        "whatsappPhone" to member.whatsappPhone.trim().take(30),
-                        "catalogCode" to member.catalogCode.trim().take(30),
-                        "active" to member.active,
-                        "todaySalesTotal" to member.todaySalesTotal,
-                        "todayFixedProfitTotal" to member.todayFixedProfitTotal,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            Result.success(Unit)
+                )
+                nextStock
+            }.await()
+            Result.success(finalStock)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
 
-    suspend fun recordSale(storeId: String, sale: KazitaSale): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("sales").document(sale.id)
-        val docPath = docRef.path
+    suspend fun completeSaleTransaction(
+        storeId: String,
+        cartLines: List<CartLineItem>,
+        sellerMember: StoreMember?,
+        sale: KazitaSale
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val saleRef = storeRef.collection("sales").document(sale.id)
         return try {
             requireUserId()
-            docRef.set(
-                mapOf(
-                    "storeId" to storeId,
-                    "sellerId" to sale.sellerId,
-                    "sellerName" to sale.sellerName.trim().take(60),
-                    "itemsSummary" to sale.itemsSummary.trim().take(240),
-                    "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
-                    "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
-                    "createdAtMs" to sale.createdAtMs,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val cleanSellerEmail = sale.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
+            db.runTransaction { tx ->
+                val productSnaps = cartLines.map { line ->
+                    val ref = storeRef.collection("products").document(line.product.id)
+                    line to Pair(ref, tx.get(ref))
+                }
+                val sellerRef = sellerMember?.let { storeRef.collection("members").document(it.id) }
+                val sellerSnap = sellerRef?.let { tx.get(it) }
+
+                val nowMs = System.currentTimeMillis()
+                productSnaps.forEach { (line, pair) ->
+                    val (ref, snap) = pair
+                    if (!snap.exists()) {
+                        throw IllegalStateException("Producto no encontrado: ${line.product.name}")
+                    }
+                    val currentStock = (snap.getLong("stock") ?: 0L).toInt()
+                    if (currentStock < line.quantity) {
+                        throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: $currentStock).")
+                    }
+                    val minStock = (snap.getLong("minStock") ?: 0L).toInt()
+                    val currentLowSent = snap.getBoolean("lowStockAlertSent") ?: false
+                    val nextStock = currentStock - line.quantity
+                    val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                    tx.update(
+                        ref,
+                        mapOf(
+                            "stock" to nextStock,
+                            "lowStockAlertSent" to nextLowSent,
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                if (sellerRef != null && sellerSnap != null && sellerSnap.exists()) {
+                    val prevSales = sellerSnap.getDouble("todaySalesTotal") ?: 0.0
+                    val prevProfit = sellerSnap.getDouble("todayFixedProfitTotal") ?: 0.0
+                    tx.update(
+                        sellerRef,
+                        mapOf(
+                            "todaySalesTotal" to (prevSales + sale.totalAmount),
+                            "todayFixedProfitTotal" to (prevProfit + sale.sellerProfitEarned),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                tx.set(
+                    saleRef,
+                    mapOf(
+                        "storeId" to storeId,
+                        "sellerId" to sale.sellerId,
+                        "sellerEmail" to cleanSellerEmail.take(120),
+                        "sellerName" to sale.sellerName.trim().take(60),
+                        "itemsSummary" to sale.itemsSummary.trim().take(240),
+                        "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+                        "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
+                        "createdAtMs" to sale.createdAtMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleFirestoreError(e, OperationType.WRITE, saleRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completePreOrderDeliveryTransaction(
+        storeId: String,
+        preOrder: KazitaPreOrder,
+        sellerMember: StoreMember?,
+        sale: KazitaSale
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val prodRef = storeRef.collection("products").document(preOrder.productId)
+        val poRef = storeRef.collection("pre_orders").document(preOrder.id)
+        val saleRef = storeRef.collection("sales").document(sale.id)
+        return try {
+            requireUserId()
+            val cleanSellerEmail = sale.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
+            db.runTransaction { tx ->
+                val prodSnap = tx.get(prodRef)
+                val poSnap = tx.get(poRef)
+                val sellerRef = sellerMember?.takeIf { it.id != GENERAL_POOL_SELLER_ID }
+                    ?.let { storeRef.collection("members").document(it.id) }
+                val sellerSnap = sellerRef?.let { tx.get(it) }
+
+                if (!prodSnap.exists()) {
+                    throw IllegalStateException("Producto no encontrado para entregar encargo.")
+                }
+                if (!poSnap.exists()) {
+                    throw IllegalStateException("El encargo ya no existe.")
+                }
+                val currentStock = (prodSnap.getLong("stock") ?: 0L).toInt()
+                if (currentStock < preOrder.quantity) {
+                    throw IllegalStateException("Stock insuficiente (${currentStock} u.) para entregar ${preOrder.quantity} u.")
+                }
+                val minStock = (prodSnap.getLong("minStock") ?: 0L).toInt()
+                val currentLowSent = prodSnap.getBoolean("lowStockAlertSent") ?: false
+                val nextStock = currentStock - preOrder.quantity
+                val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                val nowMs = System.currentTimeMillis()
+
+                tx.update(
+                    prodRef,
+                    mapOf(
+                        "stock" to nextStock,
+                        "lowStockAlertSent" to nextLowSent,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    poRef,
+                    mapOf(
+                        "statusRaw" to PreOrderStatus.ENTREGADO.name,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (sellerRef != null && sellerSnap != null && sellerSnap.exists()) {
+                    val prevSales = sellerSnap.getDouble("todaySalesTotal") ?: 0.0
+                    val prevProfit = sellerSnap.getDouble("todayFixedProfitTotal") ?: 0.0
+                    tx.update(
+                        sellerRef,
+                        mapOf(
+                            "todaySalesTotal" to (prevSales + sale.totalAmount),
+                            "todayFixedProfitTotal" to (prevProfit + sale.sellerProfitEarned),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.set(
+                    saleRef,
+                    mapOf(
+                        "storeId" to storeId,
+                        "sellerId" to sale.sellerId,
+                        "sellerEmail" to cleanSellerEmail.take(120),
+                        "sellerName" to sale.sellerName.trim().take(60),
+                        "itemsSummary" to sale.itemsSummary.trim().take(240),
+                        "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+                        "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
+                        "createdAtMs" to sale.createdAtMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, poRef.path)
             Result.failure(e)
         }
     }
@@ -552,6 +1461,7 @@ class KazitaFirestoreRepository(context: Context) {
         val docPath = docRef.path
         return try {
             requireUserId()
+            val cleanSellerEmail = preOrder.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
             if (isNew) {
                 docRef.set(
                     mapOf(
@@ -565,10 +1475,16 @@ class KazitaFirestoreRepository(context: Context) {
                         "customerPhone" to preOrder.customerPhone.trim().take(30),
                         "depositAmount" to preOrder.depositAmount.coerceAtLeast(0.0),
                         "totalOrderAmount" to preOrder.totalOrderAmount.coerceAtLeast(0.0),
+                        "vendedorId" to preOrder.vendedorId.take(128),
                         "sellerId" to preOrder.sellerId,
+                        "sellerCode" to preOrder.sellerCode.take(16),
+                        "sellerEmail" to cleanSellerEmail.take(120),
                         "sellerName" to preOrder.sellerName.trim().take(60),
                         "sellerWhatsapp" to preOrder.sellerWhatsapp.trim().take(30),
                         "statusRaw" to preOrder.statusRaw,
+                        "sourceRaw" to preOrder.sourceRaw.ifBlank { "APP" },
+                        "reassignedBy" to preOrder.reassignedBy.take(120),
+                        "reassignedAtMs" to preOrder.reassignedAtMs.coerceAtLeast(0L),
                         "notes" to preOrder.notes.trim().take(300),
                         "createdAtMs" to preOrder.createdAtMs,
                         "updatedAtMs" to preOrder.updatedAtMs,
@@ -580,7 +1496,15 @@ class KazitaFirestoreRepository(context: Context) {
                 docRef.update(
                     mapOf(
                         "depositAmount" to preOrder.depositAmount.coerceAtLeast(0.0),
+                        "vendedorId" to preOrder.vendedorId.take(128),
+                        "sellerId" to preOrder.sellerId,
+                        "sellerCode" to preOrder.sellerCode.take(16),
+                        "sellerEmail" to cleanSellerEmail.take(120),
+                        "sellerName" to preOrder.sellerName.trim().take(60),
+                        "sellerWhatsapp" to preOrder.sellerWhatsapp.trim().take(30),
                         "statusRaw" to preOrder.statusRaw,
+                        "reassignedBy" to preOrder.reassignedBy.take(120),
+                        "reassignedAtMs" to preOrder.reassignedAtMs.coerceAtLeast(0L),
                         "notes" to preOrder.notes.trim().take(300),
                         "updatedAtMs" to System.currentTimeMillis(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -593,6 +1517,180 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: Exception) {
             handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
             Result.failure(e)
+        }
+    }
+
+    suspend fun saveClient(storeId: String, client: StoreClient, isNew: Boolean): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("clients").document(client.id)
+        val docPath = docRef.path
+        return try {
+            requireUserId()
+            val cleanSellerEmail = client.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
+            if (isNew) {
+                docRef.set(
+                    mapOf(
+                        "storeId" to storeId,
+                        "vendedorId" to client.vendedorId.take(128),
+                        "sellerId" to client.sellerId.take(80),
+                        "sellerEmail" to cleanSellerEmail.take(120),
+                        "sellerName" to client.sellerName.trim().take(60),
+                        "name" to client.name.trim().take(80),
+                        "contact" to client.contact.trim().take(40),
+                        "notes" to client.notes.trim().take(300),
+                        "preOrderCount" to client.preOrderCount.coerceAtLeast(0),
+                        "lastOrderAtMs" to client.lastOrderAtMs.coerceAtLeast(0L),
+                        "reassignedBy" to client.reassignedBy.take(120),
+                        "reassignedAtMs" to client.reassignedAtMs.coerceAtLeast(0L),
+                        "createdAtMs" to client.createdAtMs.coerceAtLeast(0L),
+                        "updatedAtMs" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "vendedorId" to client.vendedorId.take(128),
+                        "sellerId" to client.sellerId.take(80),
+                        "sellerEmail" to cleanSellerEmail.take(120),
+                        "sellerName" to client.sellerName.trim().take(60),
+                        "name" to client.name.trim().take(80),
+                        "contact" to client.contact.trim().take(40),
+                        "notes" to client.notes.trim().take(300),
+                        "preOrderCount" to client.preOrderCount.coerceAtLeast(0),
+                        "lastOrderAtMs" to client.lastOrderAtMs.coerceAtLeast(0L),
+                        "reassignedBy" to client.reassignedBy.take(120),
+                        "reassignedAtMs" to client.reassignedAtMs.coerceAtLeast(0L),
+                        "updatedAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordStoreAuditLog(storeId: String, entry: AuditLogEntry): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("audit_logs").document(entry.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            docRef.set(
+                mapOf(
+                    "storeId" to storeId,
+                    "actorUid" to uid,
+                    "actorEmail" to email.take(120),
+                    "actorRole" to entry.actorRole.take(30),
+                    "actionType" to entry.actionType.take(60),
+                    "targetId" to entry.targetId.take(120),
+                    "summary" to entry.summary.trim().take(300),
+                    "createdAtMs" to entry.createdAtMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordPlatformAuditLog(entry: AuditLogEntry): Result<Unit> {
+        val docRef = db.collection("platform_audit_logs").document(entry.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            docRef.set(
+                mapOf(
+                    "storeId" to "PLATFORM",
+                    "actorUid" to uid,
+                    "actorEmail" to email.take(120),
+                    "actorRole" to entry.actorRole.take(30),
+                    "actionType" to entry.actionType.take(60),
+                    "targetId" to entry.targetId.take(120),
+                    "summary" to entry.summary.trim().take(300),
+                    "createdAtMs" to entry.createdAtMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== FASE 4: AVISOS Y VERSIONES ====================
+
+    fun observeAnnouncements(): Flow<List<AppAnnouncementConfig>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("app_announcements")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AppAnnouncementConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.publishedAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "app_announcements", uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun publishAnnouncement(announcement: AppAnnouncementConfig): Result<Unit> {
+        val docRef = db.collection("app_announcements").document(announcement.id)
+        return try {
+            requireUserId()
+            val payload = mutableMapOf<String, Any>(
+                "active" to announcement.active,
+                "levelRaw" to announcement.levelRaw,
+                "targetScope" to announcement.targetScope,
+                "targetStoreId" to announcement.targetStoreId.trim().take(100),
+                "recommendedVersionName" to announcement.recommendedVersionName.trim().take(30),
+                "recommendedVersionCode" to announcement.recommendedVersionCode.coerceAtLeast(0),
+                "minimumVersionName" to announcement.minimumVersionName.trim().take(30),
+                "minimumVersionCode" to announcement.minimumVersionCode.coerceAtLeast(0),
+                "title" to announcement.title.trim().take(120),
+                "message" to announcement.message.trim().take(600),
+                "downloadUrl" to announcement.downloadUrl.trim().take(500),
+                "publishedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(payload).await()
+            } else {
+                payload["createdAt"] = snap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+                docRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    private fun logFlowError(error: Throwable, op: OperationType, path: String, uid: String) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && currentFirebaseUser()?.uid == uid) {
+            handleFirestoreError(exceptionToLog, op, path)
         }
     }
 }

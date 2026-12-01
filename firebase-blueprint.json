@@ -2,26 +2,36 @@
   "entities": {
     "StoreSummary": {
       "title": "StoreSummary",
-      "description": "Multi-tenant store metadata, Superuser quotas, Privacy-First membership list, and store brand customization.",
+      "description": "Multi-tenant store metadata, Superuser seat quotas, expiration dates, store code, public catalog toggle, team email lists, and store brand customization.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "description": "Editable store display name" },
-        "ownerEmail": { "type": "string", "description": "Normalized lowercase Google email of store owner" },
-        "ownerName": { "type": "string", "description": "Store owner display name" },
-        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the store owner" },
+        "storeCode": { "type": "string", "description": "Unique 6-8 char alphanumeric invite store code" },
+        "ownerEmail": { "type": "string", "description": "Primary owner normalized lowercase Google email" },
+        "ownerName": { "type": "string", "description": "Primary store owner display name" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of primary store owner" },
         "active": { "type": "boolean", "description": "Whether the store is enabled by Superuser" },
+        "publicCatalogEnabled": { "type": "boolean", "description": "Owner-only switch allowing public web catalog visibility" },
+        "maxOwners": { "type": "integer", "description": "Maximum allowed Owner seats set by Superuser" },
         "maxAdmins": { "type": "integer", "description": "Maximum allowed Admin seats set by Superuser" },
         "maxSellers": { "type": "integer", "description": "Maximum allowed Seller seats set by Superuser" },
+        "currentOwnersCount": { "type": "integer", "description": "Active Owner members count" },
         "currentAdminsCount": { "type": "integer", "description": "Active Admin members count" },
         "currentSellersCount": { "type": "integer", "description": "Active Seller members count" },
-        "memberEmails": { "type": "array", "description": "Normalized Google emails authorized in this store" },
+        "ownerEmails": { "type": "array", "description": "Normalized Google emails with OWNER role" },
+        "adminEmails": { "type": "array", "description": "Normalized Google emails with ADMIN role" },
+        "sellerEmails": { "type": "array", "description": "Normalized Google emails with SELLER role" },
+        "memberEmails": { "type": "array", "description": "All normalized Google emails currently active in this store" },
+        "expiresAtMs": { "type": "integer", "description": "Plan expiration timestamp in epoch milliseconds (0 means unlimited)" },
+        "expiryNotice5dSentForMs": { "type": "integer", "description": "Deduplication marker for 5-day expiry push" },
+        "expiryNotice3dSentForMs": { "type": "integer", "description": "Deduplication marker for 3-day expiry push" },
         "logoPresetId": { "type": "string", "description": "Built-in logo preset identifier" },
         "customLogoUri": { "type": "string", "description": "Custom store logo URI or URL" },
         "paletteId": { "type": "string", "description": "Selected palette identifier" },
         "primaryColorHex": { "type": "integer", "description": "ARGB color integer for store primary color" },
         "accentColorHex": { "type": "integer", "description": "ARGB color integer for store accent color" },
         "useLogoColors": { "type": "boolean", "description": "Whether colors are derived from the store logo" },
-        "pinCode": { "type": "string", "description": "4-digit counter privacy PIN (Modo Mostrador)" },
+        "pinCode": { "type": "string", "description": "Legacy 4-digit store pin metadata" },
         "createdAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -29,15 +39,25 @@
       },
       "required": [
         "name",
+        "storeCode",
         "ownerEmail",
         "ownerName",
         "ownerUid",
         "active",
+        "publicCatalogEnabled",
+        "maxOwners",
         "maxAdmins",
         "maxSellers",
+        "currentOwnersCount",
         "currentAdminsCount",
         "currentSellersCount",
+        "ownerEmails",
+        "adminEmails",
+        "sellerEmails",
         "memberEmails",
+        "expiresAtMs",
+        "expiryNotice5dSentForMs",
+        "expiryNotice3dSentForMs",
         "logoPresetId",
         "customLogoUri",
         "paletteId",
@@ -51,16 +71,60 @@
         "updatedAt"
       ]
     },
+    "UserAccessDoc": {
+      "title": "UserAccessDoc",
+      "description": "Verified signed-in user identity mapped to their active store and role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "storeId": { "type": "string" },
+        "roleRaw": { "type": "string", "enum": ["SUPERUSER", "OWNER", "ADMIN", "SELLER"] },
+        "memberId": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "storeId", "roleRaw", "memberId", "active", "updatedAtMs", "updatedAt"]
+    },
+    "OwnerClaim": {
+      "title": "OwnerClaim",
+      "description": "Server-side uniqueness lock ensuring an Owner belongs to at most ONE store.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "storeId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "storeId", "createdAt", "updatedAt"]
+    },
+    "StoreCodeLookup": {
+      "title": "StoreCodeLookup",
+      "description": "Publicly resolvable store invite code lookup mapping codigoTienda to targetStoreId and ownerEmails.",
+      "type": "object",
+      "properties": {
+        "storeCode": { "type": "string" },
+        "storeId": { "type": "string" },
+        "storeName": { "type": "string" },
+        "ownerEmails": { "type": "array" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeCode", "storeId", "storeName", "ownerEmails", "active", "updatedAt"]
+    },
     "StoreMember": {
       "title": "StoreMember",
-      "description": "Store Admin or Seller profile with dedicated WhatsApp phone and catalog code.",
+      "description": "Store Owner, Admin, or Seller profile with dedicated WhatsApp phone, UID, and random personal sellerCode.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
+        "uid": { "type": "string" },
         "name": { "type": "string" },
         "email": { "type": "string" },
-        "roleRaw": { "type": "string", "enum": ["ADMIN", "SELLER"] },
+        "roleRaw": { "type": "string", "enum": ["OWNER", "ADMIN", "SELLER"] },
         "whatsappPhone": { "type": "string" },
+        "sellerCode": { "type": "string" },
         "catalogCode": { "type": "string" },
         "active": { "type": "boolean" },
         "todaySalesTotal": { "type": "number" },
@@ -70,10 +134,12 @@
       },
       "required": [
         "storeId",
+        "uid",
         "name",
         "email",
         "roleRaw",
         "whatsappPhone",
+        "sellerCode",
         "catalogCode",
         "active",
         "todaySalesTotal",
@@ -84,17 +150,22 @@
     },
     "KazitaProduct": {
       "title": "KazitaProduct",
-      "description": "Store product with stock, minStock alert threshold, sale price, unit cost, and fixed seller profit.",
+      "description": "Store product with photoUrl, detectedColors, stock, minStock alert threshold, visibility, pre-order toggle, sale price, unit cost, and fixed seller profit.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
         "name": { "type": "string" },
         "category": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "detectedColors": { "type": "array" },
         "stock": { "type": "integer" },
         "minStock": { "type": "integer" },
         "salePrice": { "type": "number" },
         "unitCost": { "type": "number" },
         "fixedSellerProfit": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "allowPreOrderWithoutStock": { "type": "boolean" },
+        "lowStockAlertSent": { "type": "boolean" },
         "active": { "type": "boolean" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -104,11 +175,16 @@
         "storeId",
         "name",
         "category",
+        "photoUrl",
+        "detectedColors",
         "stock",
         "minStock",
         "salePrice",
         "unitCost",
         "fixedSellerProfit",
+        "visible",
+        "allowPreOrderWithoutStock",
+        "lowStockAlertSent",
         "active",
         "updatedAtMs",
         "createdAt",
@@ -117,11 +193,12 @@
     },
     "KazitaSale": {
       "title": "KazitaSale",
-      "description": "Completed sale record attributed to a store seller.",
+      "description": "Completed sale record attributed to a store seller (visible only to store managers and the owning seller).",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
         "sellerId": { "type": "string" },
+        "sellerEmail": { "type": "string" },
         "sellerName": { "type": "string" },
         "itemsSummary": { "type": "string" },
         "totalAmount": { "type": "number" },
@@ -133,6 +210,7 @@
       "required": [
         "storeId",
         "sellerId",
+        "sellerEmail",
         "sellerName",
         "itemsSummary",
         "totalAmount",
@@ -144,7 +222,7 @@
     },
     "KazitaPreOrder": {
       "title": "KazitaPreOrder",
-      "description": "Pre-order & deposit record (Encargos y Señas) with restock WhatsApp notification workflow.",
+      "description": "Pre-order & deposit record attributed to a seller UID or general store pool.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
@@ -157,13 +235,19 @@
         "customerPhone": { "type": "string" },
         "depositAmount": { "type": "number" },
         "totalOrderAmount": { "type": "number" },
+        "vendedorId": { "type": "string" },
         "sellerId": { "type": "string" },
+        "sellerCode": { "type": "string" },
+        "sellerEmail": { "type": "string" },
         "sellerName": { "type": "string" },
         "sellerWhatsapp": { "type": "string" },
         "statusRaw": {
           "type": "string",
           "enum": ["PENDIENTE_SENA", "SENADO_EN_CONSULTA", "STOCK_DISPONIBLE_AVISAR", "ENTREGADO"]
         },
+        "sourceRaw": { "type": "string", "enum": ["APP", "PUBLIC_WEB"] },
+        "reassignedBy": { "type": "string" },
+        "reassignedAtMs": { "type": "integer" },
         "notes": { "type": "string" },
         "createdAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
@@ -181,38 +265,241 @@
         "customerPhone",
         "depositAmount",
         "totalOrderAmount",
+        "vendedorId",
         "sellerId",
+        "sellerCode",
+        "sellerEmail",
         "sellerName",
         "sellerWhatsapp",
         "statusRaw",
+        "sourceRaw",
+        "reassignedBy",
+        "reassignedAtMs",
         "notes",
         "createdAtMs",
         "updatedAtMs",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StoreClient": {
+      "title": "StoreClient",
+      "description": "Seller-scoped customer directory entry with pre-order count and reassignment audit metadata.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "vendedorId": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "sellerEmail": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "name": { "type": "string" },
+        "contact": { "type": "string" },
+        "notes": { "type": "string" },
+        "preOrderCount": { "type": "integer" },
+        "lastOrderAtMs": { "type": "integer" },
+        "reassignedBy": { "type": "string" },
+        "reassignedAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "vendedorId",
+        "sellerId",
+        "sellerEmail",
+        "sellerName",
+        "name",
+        "contact",
+        "notes",
+        "preOrderCount",
+        "lastOrderAtMs",
+        "reassignedBy",
+        "reassignedAtMs",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable audit log for request approvals, quota/days edits, stock adjustments, visibility toggles, and reassignments.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "actionType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "actorUid", "actorEmail", "actorRole", "actionType", "targetId", "summary", "createdAtMs", "createdAt"]
+    },
+    "AccessSolicitud": {
+      "title": "AccessSolicitud",
+      "description": "Unauthorized user access request pending Superuser or targeted store Owner review.",
+      "type": "object",
+      "properties": {
+        "correo": { "type": "string" },
+        "nombre": { "type": "string" },
+        "uid": { "type": "string" },
+        "codigoTienda": { "type": "string" },
+        "targetStoreId": { "type": "string" },
+        "targetOwnerEmails": { "type": "array" },
+        "estado": { "type": "string", "enum": ["pendiente", "aprobada", "rechazada"] },
+        "assignedStoreId": { "type": "string" },
+        "motivoRechazo": { "type": "string" },
+        "fechaMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "correo",
+        "nombre",
+        "uid",
+        "codigoTienda",
+        "targetStoreId",
+        "targetOwnerEmails",
+        "estado",
+        "assignedStoreId",
+        "motivoRechazo",
+        "fechaMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SuperuserInboxNotice": {
+      "title": "SuperuserInboxNotice",
+      "description": "In-app inbox alert for Superuser (new access requests and expiring stores).",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "relatedId": { "type": "string" },
+        "relatedEmail": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "body", "relatedId", "relatedEmail", "read", "createdAtMs", "createdAt"]
+    },
+    "UserFcmToken": {
+      "title": "UserFcmToken",
+      "description": "Device FCM push registration token mapped to signed-in user UID and normalized email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "token": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "token", "updatedAtMs", "updatedAt"]
+    },
+    "AppAnnouncement": {
+      "title": "AppAnnouncement",
+      "description": "App-wide or store-targeted notice and version update policy (INFORMATIVO, RECOMENDADA, OBLIGATORIA).",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "levelRaw": { "type": "string", "enum": ["INFORMATIVO", "RECOMENDADA", "OBLIGATORIA"] },
+        "targetScope": { "type": "string", "enum": ["ALL", "STORE"] },
+        "targetStoreId": { "type": "string" },
+        "recommendedVersionName": { "type": "string" },
+        "recommendedVersionCode": { "type": "integer" },
+        "minimumVersionName": { "type": "string" },
+        "minimumVersionCode": { "type": "integer" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "publishedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "active",
+        "levelRaw",
+        "targetScope",
+        "targetStoreId",
+        "recommendedVersionName",
+        "recommendedVersionCode",
+        "minimumVersionName",
+        "minimumVersionCode",
+        "title",
+        "message",
+        "downloadUrl",
+        "publishedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccessDoc" },
+      "description": "Verified signed-in user account role and store binding"
+    },
     "/stores/{storeId}": {
       "schema": { "$ref": "#/entities/StoreSummary" },
-      "description": "Store metadata, Superuser seat quotas, and brand palette settings"
+      "description": "Store directory metadata, invite code, public catalog flag, role quotas, expiry timestamps, and brand settings"
+    },
+    "/store_codes/{code}": {
+      "schema": { "$ref": "#/entities/StoreCodeLookup" },
+      "description": "Invite store code index resolving to storeId and owner emails"
+    },
+    "/owner_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/OwnerClaim" },
+      "description": "Uniqueness lock enforcing one store per Owner email"
     },
     "/stores/{storeId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/StoreMember" },
-      "description": "Private store team members isolated to authorized store members only"
+      "description": "Store team members isolated to managers or self (sellers only see themselves)"
     },
     "/stores/{storeId}/products/{productId}": {
       "schema": { "$ref": "#/entities/KazitaProduct" },
-      "description": "Private store inventory, costs, prices, and fixed seller profits isolated to store members"
+      "description": "Store inventory isolated to active non-expired store members"
     },
     "/stores/{storeId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/KazitaSale" },
-      "description": "Private store completed sales isolated to store members"
+      "description": "Store completed sales isolated to store managers and the owning seller"
     },
     "/stores/{storeId}/pre_orders/{preOrderId}": {
       "schema": { "$ref": "#/entities/KazitaPreOrder" },
-      "description": "Private store pre-orders and deposits isolated to store members"
+      "description": "Store pre-orders isolated to store managers and the owning seller"
+    },
+    "/stores/{storeId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/StoreClient" },
+      "description": "Customer directory isolated to store managers and the owning seller UID"
+    },
+    "/stores/{storeId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable store audit trail for managers"
+    },
+    "/platform_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable Superuser platform audit trail"
+    },
+    "/solicitudes/{solicitudId}": {
+      "schema": { "$ref": "#/entities/AccessSolicitud" },
+      "description": "Pending/approved/rejected access requests for Superuser or store Owners"
+    },
+    "/superuser_inbox/{noticeId}": {
+      "schema": { "$ref": "#/entities/SuperuserInboxNotice" },
+      "description": "Superuser-only inbox notifications"
+    },
+    "/user_fcm_tokens/{uid}": {
+      "schema": { "$ref": "#/entities/UserFcmToken" },
+      "description": "User FCM push tokens for notifications"
+    },
+    "/app_announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/AppAnnouncement" },
+      "description": "Superuser announcements and mandatory/recommended update policies"
     }
   }
 }

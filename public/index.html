@@ -109,6 +109,47 @@
       padding: 24px 22px 28px;
     }
 
+    .invite-banner {
+      display: none;
+      background: #FFF7ED;
+      border: 1.5px solid var(--coral-vibrant);
+      border-radius: 16px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+
+    .invite-banner.visible {
+      display: block;
+    }
+
+    .invite-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #9A3412;
+      margin-bottom: 4px;
+    }
+
+    .invite-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
+    .invite-code {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 18px;
+      font-weight: 900;
+      letter-spacing: 1.5px;
+      color: var(--emerald-deep);
+      background: #FFFFFF;
+      border: 1px solid #FDBA74;
+      border-radius: 10px;
+      padding: 6px 12px;
+    }
+
     .download-btn {
       display: flex;
       align-items: center;
@@ -271,26 +312,6 @@
       display: block;
     }
 
-    .hash-box {
-      font-size: 11px;
-      color: var(--text-muted);
-      text-align: center;
-    }
-
-    .hash-code {
-      display: block;
-      margin-top: 6px;
-      padding: 8px 10px;
-      border-radius: 10px;
-      background: var(--card-inner);
-      border: 1px solid var(--border);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 10.5px;
-      color: var(--steel-slate);
-      word-break: break-all;
-      cursor: pointer;
-    }
-
     .footer-note {
       text-align: center;
       margin-top: 14px;
@@ -308,11 +329,25 @@
         <p class="subtitle">Plataforma Android multi-tienda de stock, precios, ventas en equipo, catálogo por WhatsApp y encargos con seña.</p>
         <div class="meta-pill">
           <span class="dot"></span>
-          <span>Kazita v__APP_VERSION_NAME__ (Comp. __APP_VERSION_CODE__) • __APK_SIZE_MB__ • Android 7.0+</span>
+          <span>Kazita Android • Descarga Oficial</span>
         </div>
       </header>
 
       <div class="body-pad">
+        <section class="invite-banner" id="inviteBanner">
+          <div class="invite-title">🏪 Invitación con Código de Tienda</div>
+          <p style="font-size:12px;color:#7C2D12;">
+            Al abrir Kazita e iniciar con Google, ingresa este código en <strong>Código de tienda</strong> para enviar tu solicitud directamente al dueño de esta tienda:
+          </p>
+          <div class="invite-row">
+            <span class="invite-code" id="inviteCodeText"></span>
+            <button class="secondary-btn" id="btnCopyStoreCode" type="button">📋 Copiar código</button>
+          </div>
+          <div style="margin-top:10px;">
+            <a class="secondary-btn" id="btnOpenPublicCatalog" href="./catalogo" style="width:100%;">🛍️ Ver Catálogo Público de la Tienda</a>
+          </div>
+        </section>
+
         <a class="download-btn" id="btnDownloadApk" href="./Kazita.apk" download="Kazita.apk">
           <span>⬇️ Descargar Kazita.apk Oficial</span>
         </a>
@@ -326,7 +361,7 @@
           <div class="section-title">📱 Escanear desde otro teléfono Android</div>
           <div class="qr-wrapper">
             <div id="qrcode" aria-label="Código QR de descarga de Kazita"></div>
-            <div class="url-chip" id="publicUrlLabel">https://elizondo17.github.io/</div>
+            <div class="url-chip" id="publicUrlLabel">https://gen-lang-client-0791441970.web.app</div>
           </div>
         </section>
 
@@ -347,72 +382,76 @@
             </div>
             <div class="step">
               <span class="step-num">4</span>
-              <span>Abre <strong>Kazita</strong>, inicia con <strong>Continuar con Google</strong> o explora los roles en el selector de prueba.</span>
+              <span>Abre <strong>Kazita</strong>, inicia con <strong>Continuar con Google</strong> y escribe tu código de tienda si fuiste invitado.</span>
             </div>
           </div>
         </section>
 
         <section class="section-box">
-          <div class="section-title">✨ Todo lo que incluye Kazita (Modelo 5)</div>
+          <div class="section-title">✨ Todo lo que incluye Kazita</div>
           <div class="features-grid">
             <div class="feature-item">
               <strong>🏪 Multi-Tienda Privada</strong>
-              <span>Aislamiento Privacy-First por comercio con cupos de Admins y Vendedores.</span>
+              <span>Aislamiento Privacy-First por comercio con cupos de Dueños, Admins y Vendedores.</span>
             </div>
             <div class="feature-item">
-              <strong>👁️ Modo Mostrador + PIN</strong>
-              <span>Oculta ganancias fijas en $ frente a clientes con PIN de 4 dígitos.</span>
+              <strong>📦 Stock en Tiempo Real</strong>
+              <span>Transacciones instantáneas, detección de colores en fotos y alertas de stock bajo.</span>
             </div>
             <div class="feature-item">
-              <strong>📲 Catálogo WhatsApp</strong>
-              <span>Stock en vivo y pedidos directos al WhatsApp propio de cada vendedor.</span>
+              <strong>📲 Catálogo por Vendedor</strong>
+              <span>Cada vendedor comparte su enlace personal con pedidos directos a su WhatsApp.</span>
             </div>
             <div class="feature-item">
               <strong>🔔 Encargos y Señas</strong>
-              <span>Registra señas por agotados y avisa por WhatsApp cuando entra stock.</span>
+              <span>Registra señas por agotados, clientes por vendedor y avisos al reponer stock.</span>
             </div>
           </div>
         </section>
 
-        <div class="hash-box">
-          <span>SHA-256 verificado del instalador:</span>
-          <code class="hash-code" id="shaBox" title="Toca para copiar SHA-256">__APK_SHA256__</code>
-        </div>
-
-        <p class="footer-note">Identidad Modelo 5 • Esmeralda Profundo &amp; Coral Vibrante • Moneda $</p>
+        <p class="footer-note">Kazita • Plataforma Multi-Tienda Android</p>
       </div>
     </section>
   </main>
 
   <script>
     (function () {
-      var placeholderReleaseUrl = "__RELEASE_APK_URL__";
-      var host = window.location.hostname || "";
-      var pathParts = (window.location.pathname || "/").split("/").filter(Boolean);
-      var inferredUrl = window.location.protocol.indexOf("http") === 0
+      var params = new URLSearchParams(window.location.search);
+      var storeCode = (params.get("tienda") || "").trim().toUpperCase();
+      var baseUrl = window.location.protocol.indexOf("http") === 0
         ? (window.location.origin + window.location.pathname).replace(/\/index\.html$/, "").replace(/\/$/, "")
-        : "";
+        : "https://gen-lang-client-0791441970.web.app";
+      var activeUrl = storeCode ? (baseUrl + "?tienda=" + encodeURIComponent(storeCode)) : baseUrl;
 
-      var releaseUrl = (placeholderReleaseUrl && placeholderReleaseUrl.indexOf("http") === 0)
-        ? placeholderReleaseUrl
-        : (host.endsWith("github.io") && pathParts.length > 0
-            ? "https://github.com/" + host.split(".")[0] + "/" + pathParts[0] + "/releases/latest/download/Kazita.apk"
-            : "./Kazita.apk");
-
-      var downloadBtn = document.getElementById("btnDownloadApk");
-      if (downloadBtn) {
-        downloadBtn.href = releaseUrl;
+      if (storeCode) {
+        var banner = document.getElementById("inviteBanner");
+        var codeText = document.getElementById("inviteCodeText");
+        var catalogBtn = document.getElementById("btnOpenPublicCatalog");
+        if (banner) banner.classList.add("visible");
+        if (codeText) codeText.textContent = storeCode;
+        if (catalogBtn) catalogBtn.href = "./catalogo?tienda=" + encodeURIComponent(storeCode);
       }
 
-      var activeUrl = inferredUrl || releaseUrl;
+      var copyCodeBtn = document.getElementById("btnCopyStoreCode");
+      if (copyCodeBtn && storeCode) {
+        copyCodeBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(storeCode).then(function () {
+              copyCodeBtn.textContent = "✅ Código copiado";
+              setTimeout(function () { copyCodeBtn.textContent = "📋 Copiar código"; }, 2200);
+            });
+          }
+        });
+      }
+
       var urlLabel = document.getElementById("publicUrlLabel");
       if (urlLabel) urlLabel.textContent = activeUrl;
 
       var waLink = document.getElementById("btnShareWa");
       if (waLink) {
-        var shareTarget = (releaseUrl.indexOf("http") === 0) ? releaseUrl : activeUrl;
-        var msg = "📲 Descarga Kazita (APK Oficial Android)\n\n🔗 Enlace directo:\n" + shareTarget + "\n\n👉 Instala y gestiona tu tienda, stock y catálogo por WhatsApp.";
-        waLink.href = "https://api.whatsapp.com/send?text=" + encodeURIComponent(msg);
+        var msg = "Descarga Kazita para Android:\n" + activeUrl +
+          (storeCode ? ("\n\nCódigo de tienda: " + storeCode) : "");
+        waLink.href = "https://wa.me/?text=" + encodeURIComponent(msg);
       }
 
       var qrContainer = document.getElementById("qrcode");
@@ -434,19 +473,6 @@
             navigator.clipboard.writeText(activeUrl).then(function () {
               copyBtn.textContent = "✅ Enlace copiado";
               setTimeout(function () { copyBtn.textContent = "🔗 Copiar enlace"; }, 2200);
-            });
-          }
-        });
-      }
-
-      var shaBox = document.getElementById("shaBox");
-      if (shaBox) {
-        shaBox.addEventListener("click", function () {
-          var hash = shaBox.textContent.trim();
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(hash).then(function () {
-              shaBox.textContent = "✅ Copiado: " + hash;
-              setTimeout(function () { shaBox.textContent = hash; }, 2200);
             });
           }
         });

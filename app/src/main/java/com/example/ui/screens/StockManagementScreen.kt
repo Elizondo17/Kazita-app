@@ -7,25 +7,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -38,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,12 +47,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
+import com.example.ui.components.ProductColorChipsRow
+import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.viewmodel.KazitaViewModel
@@ -63,7 +61,8 @@ import com.example.ui.viewmodel.KazitaViewModel
 private enum class StockFilter(val label: String) {
     ALL("Todos"),
     LOW_OR_OUT("Stock Bajo / Agotado"),
-    OUT_ONLY("Agotados (0)")
+    OUT_ONLY("Agotados (0)"),
+    HIDDEN("Ocultos")
 }
 
 @Composable
@@ -71,25 +70,32 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
-    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
 
-    val isAdmin = session?.role == KazitaRole.OWNER_ADMIN || session?.role == KazitaRole.SUPERUSER
-    val canViewFixedProfits = isAdmin || isProfitUnlocked
+    val isAdmin = session?.role?.isStoreManager == true
+    val callerIsOwner = session?.role == KazitaRole.OWNER || session?.role == KazitaRole.SUPERUSER
+    val showSensitive = !isSensitiveHidden
 
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(StockFilter.ALL) }
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
 
+    val availableFilters = remember(isAdmin) {
+        if (isAdmin) StockFilter.entries else StockFilter.entries.filterNot { it == StockFilter.HIDDEN }
+    }
+
     val filtered = remember(products, query, filter) {
         products.filter { prod ->
             val matchesQuery = query.isBlank() ||
                 prod.name.contains(query, ignoreCase = true) ||
-                prod.category.contains(query, ignoreCase = true)
+                prod.category.contains(query, ignoreCase = true) ||
+                prod.detectedColors.any { it.contains(query, ignoreCase = true) }
             val matchesFilter = when (filter) {
                 StockFilter.ALL -> true
                 StockFilter.LOW_OR_OUT -> prod.isOutOfStock || prod.isLowStock
                 StockFilter.OUT_ONLY -> prod.isOutOfStock
+                StockFilter.HIDDEN -> !prod.visible
             }
             matchesQuery && matchesFilter
         }
@@ -124,7 +130,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Buscar por producto o categoría...") },
+                    placeholder = { Text("Buscar por producto, categoría o color...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -143,7 +149,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StockFilter.entries.forEach { option ->
+                    availableFilters.forEach { option ->
                         val selected = filter == option
                         FilterChip(
                             selected = selected,
@@ -158,37 +164,11 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            if (!isAdmin) {
-                item {
-                    Surface(
-                        color = brand.surface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, tint = brand.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = if (isProfitUnlocked) "Ganancia fija visible por unidad (control en Configuración)"
-                                else "Modo Mostrador: ganancia fija oculta ($•••). Actívala en Configuración.",
-                                color = brand.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
             items(filtered, key = { it.id }) { prod ->
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.dp, brand.border),
+                    border = BorderStroke(1.dp, if (prod.visible) brand.border else brand.textMuted.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("stock_product_card_${prod.id}")
@@ -199,23 +179,39 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.Top
                         ) {
+                            ProductThumbnailBox(
+                                photoUrl = prod.photoUrl,
+                                productName = prod.name,
+                                category = prod.category,
+                                size = 58.dp
+                            )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = prod.name,
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
+                                }
                                 Text(
-                                    text = prod.name,
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
-                                Text(
-                                    text = prod.category,
+                                    text = prod.category +
+                                        (if (!prod.visible) " • Oculto" else "") +
+                                        (if (prod.allowPreOrderWithoutStock) " • Permite encargo" else ""),
                                     color = brand.textMuted,
-                                    fontSize = 12.sp
+                                    fontSize = 11.5.sp
                                 )
+                                ProductColorChipsRow(colors = prod.detectedColors)
                             }
-                            StockBadgeChip(stock = prod.stock, minStock = prod.minStock)
                         }
 
                         Row(
@@ -231,15 +227,15 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                             if (isAdmin) {
                                 PriceStatPill(
                                     label = "Costo Unit.",
-                                    value = formatCurrency(prod.unitCost),
-                                    valueColor = brand.secondaryContent,
+                                    value = if (showSensitive) formatCurrency(prod.unitCost) else "$ ••••",
+                                    valueColor = if (showSensitive) brand.secondaryContent else brand.textMuted,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
                             PriceStatPill(
                                 label = "Gan. Fija Vend.",
-                                value = if (canViewFixedProfits) formatCurrency(prod.fixedSellerProfit) else "$ •••",
-                                valueColor = if (canViewFixedProfits) brand.positiveGreen else brand.textMuted,
+                                value = if (showSensitive) formatCurrency(prod.fixedSellerProfit) else "$ ••••",
+                                valueColor = if (showSensitive) brand.positiveGreen else brand.textMuted,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -247,9 +243,20 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                         if (isAdmin) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.quickRestockProduct(prod.id, -1) },
+                                    enabled = prod.stock > 0,
+                                    border = BorderStroke(1.dp, brand.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("restock_minus1_${prod.id}")
+                                ) {
+                                    Text("-1", color = brand.secondaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                }
                                 OutlinedButton(
                                     onClick = { viewModel.quickRestockProduct(prod.id, 1) },
                                     border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
@@ -259,7 +266,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus1_${prod.id}")
                                 ) {
-                                    Text("+1 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text("+1 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.quickRestockProduct(prod.id, 5) },
@@ -270,7 +277,19 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus5_${prod.id}")
                                 ) {
-                                    Text("+5 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text("+5 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                IconButton(
+                                    onClick = { viewModel.toggleProductVisibility(prod.id) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("toggle_visibility_${prod.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (prod.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                        contentDescription = if (prod.visible) "Ocultar producto" else "Mostrar producto",
+                                        tint = if (prod.visible) brand.primaryContent else brand.textMuted
+                                    )
                                 }
                                 IconButton(
                                     onClick = {
@@ -284,6 +303,32 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                     Icon(Icons.Default.Edit, contentDescription = "Editar producto", tint = brand.secondaryContent)
                                 }
                             }
+
+                            if (callerIsOwner) {
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleProductAllowPreOrder(prod.id) },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (prod.allowPreOrderWithoutStock) brand.accent.copy(alpha = 0.7f) else brand.border
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                        .testTag("toggle_preorder_${prod.id}")
+                                ) {
+                                    Text(
+                                        text = if (prod.allowPreOrderWithoutStock) {
+                                            "Encargo sin stock: PERMITIDO (toca para desactivar)"
+                                        } else {
+                                            "Encargo sin stock: DESACTIVADO (solo dueño)"
+                                        },
+                                        color = if (prod.allowPreOrderWithoutStock) brand.accent else brand.textMuted,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -294,8 +339,9 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
     if (showProductDialog) {
         ProductEditorDialog(
             initial = editingProduct,
+            callerIsOwner = callerIsOwner,
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -304,7 +350,11 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     minStock = minStock,
                     salePrice = salePrice,
                     unitCost = unitCost,
-                    fixedSellerProfit = fixedProfit
+                    fixedSellerProfit = fixedProfit,
+                    photoUrl = photoUrl,
+                    detectedColors = colors,
+                    visible = visible,
+                    allowPreOrderWithoutStock = allowPreOrder
                 )
                 if (ok) showProductDialog = false
             }
@@ -331,121 +381,4 @@ private fun PriceStatPill(
             Text(text = value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
-}
-
-@Composable
-private fun ProductEditorDialog(
-    initial: KazitaProduct?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, Int, Int, Double, Double, Double) -> Unit
-) {
-    val brand = LocalKazitaBrand.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "General") }
-    var stockText by remember { mutableStateOf((initial?.stock ?: 10).toString()) }
-    var minStockText by remember { mutableStateOf((initial?.minStock ?: 3).toString()) }
-    var salePriceText by remember { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
-    var unitCostText by remember { mutableStateOf(initial?.unitCost?.toInt()?.toString() ?: "") }
-    var fixedProfitText by remember { mutableStateOf(initial?.fixedSellerProfit?.toInt()?.toString() ?: "") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = brand.surface,
-        title = {
-            Text(
-                text = if (initial == null) "Nuevo Producto" else "Editar Producto",
-                fontWeight = FontWeight.Bold,
-                color = brand.textPrimary
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre del producto") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text("Categoría") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = stockText,
-                        onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Stock actual") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = minStockText,
-                        onValueChange = { minStockText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Stock mín.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = salePriceText,
-                    onValueChange = { salePriceText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Precio de venta ($)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = unitCostText,
-                        onValueChange = { unitCostText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Costo unit. ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = fixedProfitText,
-                        onValueChange = { fixedProfitText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Ganancia fija ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        name,
-                        category,
-                        stockText.toIntOrNull() ?: 0,
-                        minStockText.toIntOrNull() ?: 3,
-                        salePriceText.toDoubleOrNull() ?: 0.0,
-                        unitCostText.toDoubleOrNull() ?: 0.0,
-                        fixedProfitText.toDoubleOrNull() ?: 0.0
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Guardar Cambios", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
-            }
-        }
-    )
 }

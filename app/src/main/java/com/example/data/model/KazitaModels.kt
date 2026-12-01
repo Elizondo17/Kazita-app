@@ -5,22 +5,78 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.security.SecureRandom
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+
+const val GENERAL_POOL_SELLER_ID = "GENERAL_POOL"
+private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+private val secureCodeRandom = SecureRandom()
+
+fun generateRandomCode(length: Int = 7): String {
+    val safeLen = length.coerceIn(4, 12)
+    return buildString(safeLen) {
+        repeat(safeLen) {
+            append(CODE_ALPHABET[secureCodeRandom.nextInt(CODE_ALPHABET.length)])
+        }
+    }
+}
 
 enum class KazitaRole(val label: String) {
     SUPERUSER("Super Usuario"),
-    OWNER_ADMIN("Dueño / Admin"),
-    SELLER("Vendedor")
+    OWNER("Dueño"),
+    ADMIN("Administrador"),
+    SELLER("Vendedor");
+
+    val isStoreManager: Boolean
+        get() = this == SUPERUSER || this == OWNER || this == ADMIN
+
+    val canManageOwnersAndAdmins: Boolean
+        get() = this == SUPERUSER || this == OWNER
 }
 
 enum class StoreMemberRole(val label: String) {
+    OWNER("Dueño"),
     ADMIN("Administrador"),
     SELLER("Vendedor");
 
     companion object {
         fun fromRaw(raw: String?): StoreMemberRole =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SELLER
+    }
+}
+
+enum class SolicitudStatus(val raw: String, val label: String) {
+    PENDIENTE("pendiente", "Pendiente de revisión"),
+    APROBADA("aprobada", "Aprobada"),
+    RECHAZADA("rechazada", "Rechazada");
+
+    companion object {
+        fun fromRaw(raw: String?): SolicitudStatus =
+            entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) } ?: PENDIENTE
+    }
+}
+
+enum class AnnouncementLevel(val label: String) {
+    INFORMATIVO("Informativo"),
+    RECOMENDADA("Recomendada"),
+    OBLIGATORIA("Obligatoria");
+
+    companion object {
+        fun fromRaw(raw: String?): AnnouncementLevel =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: INFORMATIVO
+    }
+}
+
+enum class AnnouncementScope(val label: String) {
+    ALL("Todas las tiendas"),
+    STORE("Una tienda específica");
+
+    companion object {
+        fun fromRaw(raw: String?): AnnouncementScope =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL
     }
 }
 
@@ -120,15 +176,25 @@ object KazitaPalettes {
 data class StoreSummary(
     @DocumentId val id: String = "",
     val name: String = "Kazita",
+    val storeCode: String = "",
     val ownerEmail: String = "",
     val ownerName: String = "",
     val ownerUid: String = "",
     val active: Boolean = true,
+    val publicCatalogEnabled: Boolean = false,
+    val maxOwners: Int = 2,
     val maxAdmins: Int = 2,
     val maxSellers: Int = 5,
-    val currentAdminsCount: Int = 1,
-    val currentSellersCount: Int = 1,
+    val currentOwnersCount: Int = 1,
+    val currentAdminsCount: Int = 0,
+    val currentSellersCount: Int = 0,
+    val ownerEmails: List<String> = emptyList(),
+    val adminEmails: List<String> = emptyList(),
+    val sellerEmails: List<String> = emptyList(),
     val memberEmails: List<String> = emptyList(),
+    val expiresAtMs: Long = 0L,
+    val expiryNotice5dSentForMs: Long = 0L,
+    val expiryNotice3dSentForMs: Long = 0L,
     val logoPresetId: String = StoreLogoPreset.KAZITA_DEFAULT.id,
     val customLogoUri: String = "",
     val paletteId: String = KazitaPalettes.MODELO_5.id,
@@ -140,17 +206,39 @@ data class StoreSummary(
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs > 0L && nowMs > expiresAtMs
+
+    fun isPlanBlockedAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        !active || isExpiredAt(nowMs)
+
+    fun remainingDaysAt(nowMs: Long = System.currentTimeMillis()): Long? {
+        if (expiresAtMs <= 0L) return null
+        val diff = expiresAtMs - nowMs
+        return if (diff <= 0L) 0L else ((diff + 86_399_999L) / 86_400_000L)
+    }
+
+    fun resolvedOwnerEmails(): List<String> =
+        (ownerEmails + ownerEmail).map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+
+    fun effectiveStoreCode(): String =
+        storeCode.trim().uppercase().ifBlank {
+            id.uppercase().filter { it.isLetterOrDigit() }.takeLast(6).padStart(6, 'K')
+        }
+}
 
 @Keep
 @IgnoreExtraProperties
 data class StoreMember(
     @DocumentId val id: String = "",
     val storeId: String = "",
+    val uid: String = "",
     val name: String = "",
     val email: String = "",
     val roleRaw: String = StoreMemberRole.SELLER.name,
     val whatsappPhone: String = "",
+    val sellerCode: String = "",
     val catalogCode: String = "",
     val active: Boolean = true,
     val todaySalesTotal: Double = 0.0,
@@ -159,6 +247,7 @@ data class StoreMember(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val role: StoreMemberRole get() = StoreMemberRole.fromRaw(roleRaw)
+    fun effectiveSellerCode(): String = sellerCode.ifBlank { catalogCode }
 }
 
 @Keep
@@ -168,11 +257,16 @@ data class KazitaProduct(
     val storeId: String = "",
     val name: String = "",
     val category: String = "General",
+    val photoUrl: String = "",
+    val detectedColors: List<String> = emptyList(),
     val stock: Int = 0,
     val minStock: Int = 3,
     val salePrice: Double = 0.0,
     val unitCost: Double = 0.0,
     val fixedSellerProfit: Double = 0.0,
+    val visible: Boolean = true,
+    val allowPreOrderWithoutStock: Boolean = false,
+    val lowStockAlertSent: Boolean = false,
     val active: Boolean = true,
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -180,6 +274,13 @@ data class KazitaProduct(
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
+
+    fun availabilityStatusLabel(): String = when {
+        stock <= 0 && allowPreOrderWithoutStock -> "Por encargo"
+        stock <= 0 -> "Agotado"
+        stock <= minStock -> "Poco stock"
+        else -> "Disponible"
+    }
 }
 
 @Keep
@@ -188,6 +289,7 @@ data class KazitaSale(
     @DocumentId val id: String = "",
     val storeId: String = "",
     val sellerId: String = "",
+    val sellerEmail: String = "",
     val sellerName: String = "",
     val itemsSummary: String = "",
     val totalAmount: Double = 0.0,
@@ -211,10 +313,16 @@ data class KazitaPreOrder(
     val customerPhone: String = "",
     val depositAmount: Double = 0.0,
     val totalOrderAmount: Double = 0.0,
+    val vendedorId: String = "",
     val sellerId: String = "",
+    val sellerCode: String = "",
+    val sellerEmail: String = "",
     val sellerName: String = "",
     val sellerWhatsapp: String = "",
     val statusRaw: String = PreOrderStatus.PENDIENTE_SENA.name,
+    val sourceRaw: String = "APP",
+    val reassignedBy: String = "",
+    val reassignedAtMs: Long = 0L,
     val notes: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
@@ -223,6 +331,134 @@ data class KazitaPreOrder(
 ) {
     val status: PreOrderStatus get() = PreOrderStatus.fromRaw(statusRaw)
     val remainingBalance: Double get() = (totalOrderAmount - depositAmount).coerceAtLeast(0.0)
+    val isGeneralPool: Boolean get() = sellerId == GENERAL_POOL_SELLER_ID
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreClient(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val vendedorId: String = "",
+    val sellerId: String = "",
+    val sellerEmail: String = "",
+    val sellerName: String = "",
+    val name: String = "",
+    val contact: String = "",
+    val notes: String = "",
+    val preOrderCount: Int = 0,
+    val lastOrderAtMs: Long = System.currentTimeMillis(),
+    val reassignedBy: String = "",
+    val reassignedAtMs: Long = 0L,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AuditLogEntry(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val actorUid: String = "",
+    val actorEmail: String = "",
+    val actorRole: String = "",
+    val actionType: String = "",
+    val targetId: String = "",
+    val summary: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoreCodeLookup(
+    @DocumentId val id: String = "",
+    val storeCode: String = "",
+    val storeId: String = "",
+    val storeName: String = "",
+    val ownerEmails: List<String> = emptyList(),
+    val active: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserAccessDoc(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val email: String = "",
+    val storeId: String = "",
+    val roleRaw: String = "",
+    val memberId: String = "",
+    val active: Boolean = true,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AccessSolicitud(
+    @DocumentId val id: String = "",
+    val correo: String = "",
+    val nombre: String = "",
+    val uid: String = "",
+    val codigoTienda: String = "",
+    val targetStoreId: String = "",
+    val targetOwnerEmails: List<String> = emptyList(),
+    val estado: String = SolicitudStatus.PENDIENTE.raw,
+    val assignedStoreId: String = "",
+    val motivoRechazo: String = "",
+    val fechaMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val status: SolicitudStatus get() = SolicitudStatus.fromRaw(estado)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SuperuserInboxNotice(
+    @DocumentId val id: String = "",
+    val type: String = "NEW_REQUEST",
+    val title: String = "",
+    val body: String = "",
+    val relatedId: String = "",
+    val relatedEmail: String = "",
+    val read: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AppAnnouncementConfig(
+    @DocumentId val id: String = "current",
+    val active: Boolean = false,
+    val levelRaw: String = AnnouncementLevel.INFORMATIVO.name,
+    val targetScope: String = AnnouncementScope.ALL.name,
+    val targetStoreId: String = "",
+    val recommendedVersionName: String = "",
+    val recommendedVersionCode: Int = 0,
+    val minimumVersionName: String = "",
+    val minimumVersionCode: Int = 0,
+    val title: String = "",
+    val message: String = "",
+    val downloadUrl: String = "",
+    val publishedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val level: AnnouncementLevel get() = AnnouncementLevel.fromRaw(levelRaw)
+    val scope: AnnouncementScope get() = AnnouncementScope.fromRaw(targetScope)
+}
+
+sealed class AppUpdateGateState {
+    data object None : AppUpdateGateState()
+    data class MandatoryBlocked(val announcement: AppAnnouncementConfig) : AppUpdateGateState()
+    data class RecommendedPrompt(val announcement: AppAnnouncementConfig) : AppUpdateGateState()
+    data class InformativeBanner(val announcement: AppAnnouncementConfig) : AppUpdateGateState()
 }
 
 data class CartLineItem(
@@ -236,11 +472,96 @@ data class CartLineItem(
 data class KazitaSessionUser(
     val email: String,
     val displayName: String,
+    val uid: String = "",
     val role: KazitaRole,
     val activeStoreId: String,
     val activeMemberId: String = "",
-    val isCloudAuthenticated: Boolean = false
+    val isCloudAuthenticated: Boolean = false,
+    val isPendingAccessReview: Boolean = false,
+    val isRejectedAccess: Boolean = false
 )
+
+object AppVersionUtils {
+    fun compareSemver(a: String, b: String): Int {
+        val partsA = a.trim().removePrefix("v").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val partsB = b.trim().removePrefix("v").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val max = maxOf(partsA.size, partsB.size)
+        for (i in 0 until max) {
+            val va = partsA.getOrElse(i) { 0 }
+            val vb = partsB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    fun isInstalledOlderThan(
+        installedCode: Int,
+        installedName: String,
+        targetCode: Int,
+        targetName: String
+    ): Boolean {
+        if (targetCode > 0 && installedCode < targetCode) return true
+        val cleanTarget = targetName.trim()
+        if (cleanTarget.isNotBlank() && compareSemver(installedName, cleanTarget) < 0) return true
+        return false
+    }
+
+    fun evaluateAnnouncementGate(
+        announcements: List<AppAnnouncementConfig>,
+        activeStoreId: String?,
+        isSuperuserInMaster: Boolean,
+        installedVersionCode: Int,
+        installedVersionName: String,
+        dismissedKeys: Set<String>
+    ): AppUpdateGateState {
+        if (isSuperuserInMaster) return AppUpdateGateState.None
+        val matching = announcements
+            .filter { it.active }
+            .filter { ann ->
+                ann.scope == AnnouncementScope.ALL ||
+                    (!activeStoreId.isNullOrBlank() && ann.targetStoreId == activeStoreId)
+            }
+            .sortedByDescending { it.publishedAtMs }
+
+        for (ann in matching) {
+            if (ann.level == AnnouncementLevel.OBLIGATORIA) {
+                val mustUpdate = isInstalledOlderThan(
+                    installedCode = installedVersionCode,
+                    installedName = installedVersionName,
+                    targetCode = ann.minimumVersionCode,
+                    targetName = ann.minimumVersionName
+                )
+                if (mustUpdate) {
+                    return AppUpdateGateState.MandatoryBlocked(ann)
+                }
+            }
+        }
+
+        for (ann in matching) {
+            val dismissKey = "${ann.id}_${ann.publishedAtMs}"
+            if (dismissKey in dismissedKeys) continue
+            if (ann.level == AnnouncementLevel.RECOMENDADA) {
+                val hasUpdate = if (ann.recommendedVersionCode > 0 || ann.recommendedVersionName.isNotBlank()) {
+                    isInstalledOlderThan(
+                        installedCode = installedVersionCode,
+                        installedName = installedVersionName,
+                        targetCode = ann.recommendedVersionCode,
+                        targetName = ann.recommendedVersionName
+                    )
+                } else {
+                    true
+                }
+                if (hasUpdate) {
+                    return AppUpdateGateState.RecommendedPrompt(ann)
+                }
+            } else if (ann.level == AnnouncementLevel.INFORMATIVO) {
+                return AppUpdateGateState.InformativeBanner(ann)
+            }
+        }
+
+        return AppUpdateGateState.None
+    }
+}
 
 fun formatCurrency(amount: Double): String {
     val formatter = NumberFormat.getNumberInstance(Locale.forLanguageTag("es-AR")).apply {
@@ -250,5 +571,18 @@ fun formatCurrency(amount: Double): String {
     return "$${formatter.format(amount)}"
 }
 
+fun formatShortDate(epochMs: Long): String {
+    if (epochMs <= 0L) return "Sin vencimiento"
+    return SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")).format(Date(epochMs))
+}
+
 fun sanitizeWhatsappNumber(rawPhone: String): String =
     rawPhone.filter { it.isDigit() }
+
+fun hasValidWhatsappNumber(rawPhone: String): Boolean {
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    return digits.length in 8..15
+}
+
+fun emailToClaimDocId(email: String): String =
+    "oc_" + email.trim().lowercase().toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }

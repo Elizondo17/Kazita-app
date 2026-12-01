@@ -64,10 +64,9 @@ fun NewSaleScreen(
     val products by viewModel.activeStoreProducts.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
-    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
 
-    val isAdmin = session?.role == KazitaRole.OWNER_ADMIN || session?.role == KazitaRole.SUPERUSER
-    val showProfit = isAdmin || isProfitUnlocked
+    val showProfit = !isSensitiveHidden
 
     var selectedSellerId by remember(activeSeller, members) {
         mutableStateOf(activeSeller?.id ?: members.firstOrNull()?.id ?: "")
@@ -185,16 +184,14 @@ fun NewSaleScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp
                                 )
-                                StockBadgeChip(stock = prod.stock, minStock = prod.minStock)
+                                StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
                             }
-                            if (showProfit) {
-                                Text(
-                                    text = "Ganancia fija: ${formatCurrency(prod.fixedSellerProfit)} c/u",
-                                    color = brand.positiveGreen,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Text(
+                                text = if (showProfit) "Ganancia fija: ${formatCurrency(prod.fixedSellerProfit)} c/u" else "Ganancia fija: $ ••••",
+                                color = if (showProfit) brand.positiveGreen else brand.textMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
 
                         Row(

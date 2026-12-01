@@ -1,7 +1,7 @@
 {
-  "name": "como-on-fcm-functions",
+  "name": "kazita-cloud-functions",
   "version": "1.0.0",
-  "description": "Cloud Functions trigger to dispatch FCM push notifications from fcm_dispatch_queue.",
+  "description": "Cloud Functions for Kazita: access request alerts (inbox and FCM), daily plan expiry reminders, and app update broadcasts.",
   "main": "index.js",
   "engines": {
     "node": "20"

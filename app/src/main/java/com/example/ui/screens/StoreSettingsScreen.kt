@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,22 +26,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.PersonOutline
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SettingsBrightness
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -75,34 +77,45 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.KazitaPalettes
-import com.example.data.model.KazitaRole
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.formatShortDate
+import com.example.data.model.hasValidWhatsappNumber
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.sharePlainText
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 
 @Composable
 fun StoreSettingsScreen(
-    viewModel: KazitaViewModel,
-    onRequestPinUnlock: () -> Unit
+    viewModel: KazitaViewModel
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
+    val pendingStoreSolicitudes by viewModel.pendingStoreSolicitudes.collectAsState()
+    val auditLogs by viewModel.activeStoreAuditLogs.collectAsState()
     val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
-    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
 
     val currentStore = store ?: return
-    val isAdmin = session?.role == KazitaRole.OWNER_ADMIN || session?.role == KazitaRole.SUPERUSER
+    val isAdmin = session?.role?.isStoreManager == true
+    val canManageOwnersAndAdmins = session?.role?.canManageOwnersAndAdmins == true
+    val myMemberProfile = members.firstOrNull {
+        it.email.equals(session?.email, ignoreCase = true) || it.id == session?.activeMemberId
+    }
 
+    var myWhatsapp by remember(myMemberProfile?.id, myMemberProfile?.whatsappPhone) {
+        mutableStateOf(myMemberProfile?.whatsappPhone.orEmpty())
+    }
     var storeName by remember(currentStore.id) { mutableStateOf(currentStore.name) }
     var logoPresetId by remember(currentStore.id) { mutableStateOf(currentStore.logoPresetId) }
     var customLogoUri by remember(currentStore.id) { mutableStateOf(currentStore.customLogoUri) }
@@ -110,7 +123,6 @@ fun StoreSettingsScreen(
     var primaryHex by remember(currentStore.id) { mutableLongStateOf(currentStore.primaryColorHex) }
     var accentHex by remember(currentStore.id) { mutableLongStateOf(currentStore.accentColorHex) }
     var useLogoColors by remember(currentStore.id) { mutableStateOf(currentStore.useLogoColors) }
-    var pinCode by remember(currentStore.id) { mutableStateOf(currentStore.pinCode) }
 
     var showMemberDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<StoreMember?>(null) }
@@ -147,77 +159,7 @@ fun StoreSettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Modo Mostrador (Ojo + PIN) inside Settings (All roles)
-        item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = brand.surface),
-                border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(brand.accent.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = brand.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "Modo Mostrador • Ganancias ($)",
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.5.sp
-                            )
-                            Text(
-                                text = if (isProfitUnlocked) {
-                                    "Ganancias visibles • Toca el ojo para ocultar"
-                                } else {
-                                    "Ganancias ocultas ($ ••••) • Toca el ojo e ingresa PIN"
-                                },
-                                color = brand.textMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            if (isProfitUnlocked) viewModel.lockProfits() else onRequestPinUnlock()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("settings_eye_pin_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isProfitUnlocked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = if (isProfitUnlocked) "Ocultar ganancias" else "Mostrar ganancias con PIN",
-                            tint = if (isProfitUnlocked) brand.accent else brand.secondaryContent
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. Light / Dark Appearance Mode (All roles)
+        // 1. Light / Dark Appearance Mode (All roles)
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -288,8 +230,139 @@ fun StoreSettingsScreen(
             }
         }
 
+        // 2. Mi WhatsApp Personal (Catalog & Orders routing)
+        if (myMemberProfile != null) {
+            item {
+                val hasValidWa = hasValidWhatsappNumber(myWhatsapp)
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(
+                        1.2.dp,
+                        if (hasValidWa) WhatsAppGreen.copy(alpha = 0.55f) else brand.errorRed.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = if (hasValidWa) WhatsAppGreen else brand.errorRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Mi WhatsApp Personal",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.5.sp
+                                )
+                            }
+                            Surface(
+                                color = if (hasValidWa) WhatsAppGreen.copy(alpha = 0.14f) else brand.errorRed.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (hasValidWa) "Configurado" else "Falta configurar",
+                                    color = if (hasValidWa) WhatsAppGreen else brand.errorRed,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Cuando compartas tu catálogo, los pedidos y encargos de tus clientes llegarán exclusivamente a este número mediante enlace directo wa.me.",
+                            color = brand.textMuted,
+                            fontSize = 12.sp
+                        )
+                        OutlinedTextField(
+                            value = myWhatsapp,
+                            onValueChange = { myWhatsapp = it },
+                            label = { Text("Tu WhatsApp con código de país") },
+                            placeholder = { Text("+5491155551234") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("my_whatsapp_input")
+                        )
+                        Button(
+                            onClick = { viewModel.updateOwnWhatsappPhone(myWhatsapp) },
+                            colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_my_whatsapp_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Guardar Mi WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Compartir Kazita (Owners & Admins ONLY — hidden from Sellers)
         if (isAdmin) {
-            // 3. Store Identity & Logo Picker
+            item {
+                ShareKazitaStoreCard(
+                    store = currentStore,
+                    shareUrl = viewModel.buildAppShareUrl(),
+                    onShareClick = {
+                        sharePlainText(context, viewModel.buildAppShareText(), "Compartir Kazita")
+                    }
+                )
+            }
+        }
+
+        // 4. Catálogo Público Web (Owner-only)
+        if (canManageOwnersAndAdmins) {
+            item {
+                OwnerPublicCatalogCard(
+                    store = currentStore,
+                    onTogglePublicCatalog = { enabled ->
+                        viewModel.updateStorePublicCatalogEnabled(enabled)
+                    }
+                )
+            }
+        }
+
+        // 5. Solicitudes dirigidas a esta tienda por Código de Tienda (Owner-only)
+        if (canManageOwnersAndAdmins && pendingStoreSolicitudes.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Solicitudes para Tu Tienda (${pendingStoreSolicitudes.size})",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            }
+            items(pendingStoreSolicitudes, key = { it.id }) { sol ->
+                StoreSolicitudReviewCard(
+                    solicitud = sol,
+                    onApprove = { role -> viewModel.approveStoreSolicitudByOwner(sol, role) },
+                    onReject = { viewModel.rejectStoreSolicitudByOwner(sol.id) }
+                )
+            }
+        }
+
+        // 6. Store Identity, Logo Picker & Palettes (No PIN field!)
+        if (isAdmin) {
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -389,7 +462,6 @@ fun StoreSettingsScreen(
                 }
             }
 
-            // 4. Color Palettes & Logo Color Extraction
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -526,54 +598,6 @@ fun StoreSettingsScreen(
                             }
                         }
 
-                        // Live Preview Banner
-                        Surface(
-                            color = previewPrimary,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "Vista previa: ${storeName.ifBlank { "Kazita" }}",
-                                        color = LogoColorExtractor.contrastingContentColor(previewPrimary),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text(
-                                        text = "Contraste automático aplicado",
-                                        color = LogoColorExtractor.contrastingContentColor(previewPrimary).copy(alpha = 0.8f),
-                                        fontSize = 11.sp
-                                    )
-                                }
-                                Surface(
-                                    color = previewAccent,
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = "$ 14.500",
-                                        color = LogoColorExtractor.contrastingContentColor(previewAccent),
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.5.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = pinCode,
-                            onValueChange = { pinCode = it.filter { ch -> ch.isDigit() }.take(4) },
-                            label = { Text("PIN Modo Mostrador (4 dígitos)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
                         Button(
                             onClick = {
                                 viewModel.updateStoreBrandSettings(
@@ -583,8 +607,7 @@ fun StoreSettingsScreen(
                                     paletteId = paletteId,
                                     primaryColorHex = primaryHex,
                                     accentColorHex = accentHex,
-                                    useLogoColors = useLogoColors,
-                                    pinCode = pinCode
+                                    useLogoColors = useLogoColors
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = previewAccent),
@@ -612,7 +635,7 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 5. Accessibility Font Scale Selector (All roles)
+        // 7. Accessibility Font Scale Selector (All roles)
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -652,10 +675,63 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 6. Team & Quotas Section
+        // 8. Plan Status + Team & Quotas Section
+        if (isAdmin) {
+            item {
+                val remainingDays = currentStore.remainingDaysAt()
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(brand.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = null,
+                                tint = brand.primaryContent
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Plan y Vencimiento de Tienda",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = if (remainingDays == null) {
+                                    "Plan activo sin vencimiento"
+                                } else {
+                                    "Vence: ${formatShortDate(currentStore.expiresAtMs)} ($remainingDays días restantes)"
+                                },
+                                color = if (remainingDays != null && remainingDays <= 5L) brand.accent else brand.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
-            val adminsCount = members.count { it.role == StoreMemberRole.ADMIN }
-            val sellersCount = members.count { it.role == StoreMemberRole.SELLER }
+            val ownersCount = members.count { it.active && it.role == StoreMemberRole.OWNER }
+            val adminsCount = members.count { it.active && it.role == StoreMemberRole.ADMIN }
+            val sellersCount = members.count { it.active && it.role == StoreMemberRole.SELLER }
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -673,13 +749,17 @@ fun StoreSettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Equipo y Cupos Autorizados",
+                                text = if (isAdmin) "Equipo y Cupos Autorizados" else "Mi Perfil de Vendedor",
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = "Admins: $adminsCount/${currentStore.maxAdmins} • Vendedores: $sellersCount/${currentStore.maxSellers}",
+                                text = if (isAdmin) {
+                                    "Dueños: $ownersCount/${currentStore.maxOwners} • Admins: $adminsCount/${currentStore.maxAdmins} • Vend.: $sellersCount/${currentStore.maxSellers}"
+                                } else {
+                                    "Solo ves tu propio perfil asignado en ${currentStore.name}"
+                                },
                                 color = brand.textSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -708,51 +788,173 @@ fun StoreSettingsScreen(
         }
 
         items(members, key = { it.id }) { member ->
+            val canModifyMember = isAdmin && (canManageOwnersAndAdmins || member.role == StoreMemberRole.SELLER)
+            val isPrimaryOwner = member.email.equals(currentStore.ownerEmail, ignoreCase = true)
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = brand.surface),
-                border = BorderStroke(1.dp, brand.border),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, if (member.active) brand.border else brand.errorRed.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("team_member_card_${member.id}")
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(member.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-                        Text(
-                            text = "${member.role.label} • WhatsApp: ${member.whatsappPhone}",
-                            color = brand.textSecondary,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = "Código Catálogo: ${member.catalogCode} • ${member.email}",
-                            color = brand.textMuted,
-                            fontSize = 11.sp
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(member.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                Surface(
+                                    color = if (member.active) brand.positiveGreen.copy(alpha = 0.14f) else brand.errorRed.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (member.active) "Activo" else "Inactivo",
+                                        color = if (member.active) brand.positiveGreen else brand.errorRed,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${member.role.label} • WhatsApp: ${member.whatsappPhone.ifBlank { "Sin definir" }}",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Código Personal: ${member.effectiveSellerCode()} • ${member.email}",
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (canModifyMember) {
+                            IconButton(
+                                onClick = {
+                                    editingMember = member
+                                    showMemberDialog = true
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("edit_member_${member.id}")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Editar miembro", tint = brand.secondaryContent)
+                            }
+                        }
                     }
-                    if (isAdmin) {
-                        IconButton(
-                            onClick = {
-                                editingMember = member
-                                showMemberDialog = true
-                            },
-                            modifier = Modifier.size(48.dp)
+
+                    if (canManageOwnersAndAdmins) {
+                        OutlinedButton(
+                            onClick = { viewModel.regenerateSellerCode(member.id) },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("regenerate_seller_code_${member.id}")
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Editar miembro", tint = brand.secondaryContent)
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Regenerar código personal", color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (canModifyMember && !isPrimaryOwner) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.toggleMemberActive(member.id) },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (member.active) brand.accent.copy(alpha = 0.6f) else brand.positiveGreen.copy(alpha = 0.6f)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("toggle_member_${member.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (member.active) Icons.Default.PersonOff else Icons.Default.PersonOutline,
+                                    contentDescription = null,
+                                    tint = if (member.active) brand.accent else brand.positiveGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (member.active) "Desactivar" else "Reactivar",
+                                    color = if (member.active) brand.accent else brand.positiveGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.removeStoreMember(member.id) },
+                                border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("remove_member_${member.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = brand.errorRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Quitar",
+                                    color = brand.errorRed,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+
+        // 9. Store Audit Log Viewer (Managers only)
+        if (isAdmin) {
+            item {
+                StoreAuditLogsCollapsibleCard(logs = auditLogs)
+            }
+        }
+
+        // 10. Discrete Settings Eye (NO PIN, collapsed by default at bottom of Settings)
+        item {
+            DiscreetCounterEyeBottomCard(
+                isHidden = isSensitiveHidden,
+                onToggleHidden = { viewModel.toggleSensitiveValuesHidden() }
+            )
+        }
     }
 
     if (showMemberDialog) {
+        val allowedRoles = if (canManageOwnersAndAdmins) {
+            StoreMemberRole.entries
+        } else {
+            listOf(StoreMemberRole.SELLER)
+        }
         TeamMemberDialog(
             initial = editingMember,
+            allowedRoles = allowedRoles,
             onDismiss = { showMemberDialog = false },
             onSave = { name, email, role, phone, code ->
                 val ok = viewModel.addOrUpdateStoreMember(
@@ -767,90 +969,4 @@ fun StoreSettingsScreen(
             }
         )
     }
-}
-
-@Composable
-private fun TeamMemberDialog(
-    initial: StoreMember?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, StoreMemberRole, String, String) -> Unit
-) {
-    val brand = LocalKazitaBrand.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var email by remember { mutableStateOf(initial?.email ?: "") }
-    var role by remember { mutableStateOf(initial?.role ?: StoreMemberRole.SELLER) }
-    var phone by remember { mutableStateOf(initial?.whatsappPhone ?: "+54911") }
-    var code by remember { mutableStateOf(initial?.catalogCode ?: "") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = brand.surface,
-        title = {
-            Text(
-                text = if (initial == null) "Nuevo Integrante" else "Editar Integrante",
-                fontWeight = FontWeight.Bold,
-                color = brand.textPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre completo") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Correo Google") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text("WhatsApp (con código de país)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text("Código catálogo (ej: LUCAS-01)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StoreMemberRole.entries.forEach { r ->
-                        FilterChip(
-                            selected = role == r,
-                            onClick = { role = r },
-                            label = { Text(r.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = brand.primary,
-                                selectedLabelColor = brand.onPrimary
-                            )
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(name, email, role, phone, code) },
-                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
-            }
-        }
-    )
 }

@@ -22,7 +22,6 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
@@ -75,10 +74,11 @@ fun StoreDashboardScreen(
     val sales by viewModel.activeStoreSales.collectAsState()
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
-    val isProfitUnlocked by viewModel.isProfitUnlocked.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val restockBanner by viewModel.restockAlertBanner.collectAsState()
 
-    val isAdminView = session?.role == KazitaRole.OWNER_ADMIN || session?.role == KazitaRole.SUPERUSER
+    val isAdminView = session?.role?.isStoreManager == true
+    val showSensitive = !isSensitiveHidden
 
     val stockValuedTotal = products.sumOf { it.salePrice * it.stock.coerceAtLeast(0) }
     val todaySalesTotal = sales.sumOf { it.totalAmount }
@@ -259,66 +259,29 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Seller "Modo Mostrador" Privacy Card (eye control moved inside Configuración)
+        // Seller Sales & Profit Metrics (Visible by default; masked with •••• when Settings eye is active)
         if (!isAdminView) {
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = brand.accent
-                            )
-                            Column {
-                                Text(
-                                    text = "Modo Mostrador",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.5.sp
-                                )
-                                Text(
-                                    text = if (isProfitUnlocked) "Ganancias visibles (ajusta el ojo en Configuración)"
-                                    else "Ganancias ocultas • Activa el ojo con PIN en Configuración",
-                                    color = brand.textMuted,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            MetricTileCard(
-                                title = "Total Vendido Hoy",
-                                value = formatCurrency(sellerTodaySales),
-                                accentColor = brand.primaryContent,
-                                icon = Icons.AutoMirrored.Filled.TrendingUp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            MetricTileCard(
-                                title = "Mi Ganancia ($)",
-                                value = if (isProfitUnlocked) formatCurrency(sellerTodayProfit) else "$ ••••",
-                                accentColor = brand.accent,
-                                icon = if (isProfitUnlocked) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("seller_profit_metric")
-                            )
-                        }
-                    }
+                    MetricTileCard(
+                        title = "Total Vendido Hoy",
+                        value = formatCurrency(sellerTodaySales),
+                        accentColor = brand.primaryContent,
+                        icon = Icons.AutoMirrored.Filled.TrendingUp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTileCard(
+                        title = "Mi Ganancia ($)",
+                        value = if (showSensitive) formatCurrency(sellerTodayProfit) else "$ ••••",
+                        accentColor = brand.accent,
+                        icon = if (showSensitive) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("seller_profit_metric")
+                    )
                 }
             }
         }
@@ -352,14 +315,16 @@ fun StoreDashboardScreen(
                     ) {
                         MetricTileCard(
                             title = "Stock Valorado ($)",
-                            value = formatCurrency(stockValuedTotal),
+                            value = if (showSensitive) formatCurrency(stockValuedTotal) else "$ ••••",
                             accentColor = brand.primaryContent,
                             icon = Icons.Default.Inventory2,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_stock_valued_metric")
                         )
                         MetricTileCard(
                             title = "Alertas de Stock",
-                            value = "${lowOrOutProducts.size} prod.",
+                            value = if (showSensitive) "${lowOrOutProducts.size} prod." else "••••",
                             accentColor = if (lowOrOutProducts.isNotEmpty()) StockAmber else brand.positiveGreen,
                             icon = Icons.Default.WarningAmber,
                             modifier = Modifier.weight(1f)
@@ -485,7 +450,7 @@ fun StoreDashboardScreen(
                                 fontSize = 12.sp
                             )
                         }
-                        StockBadgeChip(stock = prod.stock, minStock = prod.minStock)
+                        StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
                     }
                 }
             }
@@ -555,7 +520,7 @@ fun StoreDashboardScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.5.sp
                             )
-                            if (isAdminView || isProfitUnlocked) {
+                            if (showSensitive) {
                                 Text(
                                     text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
                                     color = brand.positiveGreen,
@@ -564,7 +529,7 @@ fun StoreDashboardScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "Gan. $•••",
+                                    text = "Gan. $ ••••",
                                     color = brand.textMuted,
                                     fontSize = 11.sp
                                 )
