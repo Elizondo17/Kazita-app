@@ -79,20 +79,28 @@ jobs:
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Preparar firma compatible con Google Sign-In y google-services.json
+      - name: Preparar firma y google-services.json (sin exponer secretos)
         env:
           GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_B64_RAW: ${{ secrets.GOOGLE_SERVICES_B64 }}
           DEBUG_KEYSTORE_B64_RAW: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set +x
+          EXPECTED_SHA1="40:E9:B7:F7:0C:0F:AB:64:B6:06:F2:B2:DF:5D:B9:E2:1A:B0:7D:74"
+
           if [ -z "$DEBUG_KEYSTORE_B64_RAW" ]; then
             echo "ERROR: Falta el secreto DEBUG_KEYSTORE_BASE64. No se compila para evitar cambiar la firma." >&2
             exit 1
           fi
-          printf '%s' "$DEBUG_KEYSTORE_B64_RAW" | tr -d '[:space:]' | base64 -d > debug.keystore
+          printf '%s' "$DEBUG_KEYSTORE_B64_RAW" | tr -d '[:space:]' | base64 -d > debug.keystore \
+            || { echo "ERROR: El secreto DEBUG_KEYSTORE_BASE64 no es un base64 válido." >&2; exit 1; }
 
-          keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android >/dev/null 2>&1 \
-            || { echo "ERROR: El keystore no es válido o su alias/contraseña no coinciden." >&2; exit 1; }
+          ACTUAL_SHA1=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android 2>/dev/null | grep -m1 "SHA1:" | awk '{print $2}')
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: La firma del keystore no coincide con la registrada en Firebase. Se detiene para no romper Google Sign-In." >&2
+            exit 1
+          fi
+          echo "Firma verificada: coincide con la registrada en Firebase."
 
           mkdir -p app
           if [ -n "$GOOGLE_SERVICES_JSON_RAW" ]; then
@@ -102,11 +110,17 @@ jobs:
           fi
 
           if [ ! -f app/google-services.json ]; then
-            echo "ERROR: Falta app/google-services.json en el repo y los secrets GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_B64." >&2
+            echo "ERROR: Faltan los secrets GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_B64." >&2
             exit 1
           fi
 
-          python3 -m json.tool app/google-services.json >/dev/null
+          python3 -m json.tool app/google-services.json >/dev/null \
+            || { echo "ERROR: El google-services.json del secreto no es un JSON válido." >&2; exit 1; }
+
+          HASH=$(echo "$EXPECTED_SHA1" | tr -d ':' | tr 'A-F' 'a-f')
+          if ! grep -qi "$HASH" app/google-services.json; then
+            echo "::warning::El google-services.json no incluye la huella de esta firma. Descárgalo de nuevo desde Firebase y actualiza el secreto."
+          fi
 
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
@@ -171,6 +185,13 @@ jobs:
           sed -i "s|__APP_VERSION_NAME__|${{ env.APP_VERSION_NAME }}|g" _site_dist/index.html
           sed -i "s|__APP_VERSION_CODE__|${{ env.APP_VERSION_CODE }}|g" _site_dist/index.html
 
+      - name: Verificar que nada sensible quede en la web pública
+        run: |
+          if find _site_dist \( -name "*.keystore" -o -name "*.jks" -o -name "*.base64" -o -name "google-services.json" -o -name ".env*" \) | grep -q .; then
+            echo "ERROR: Hay archivos sensibles en la carpeta pública. Se detiene la publicación." >&2
+            exit 1
+          fi
+
       - name: Habilitar GitHub Pages
         continue-on-error: true
         uses: actions/configure-pages@v5
@@ -185,3 +206,7 @@ jobs:
         continue-on-error: true
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Limpiar archivos de firma y configuración
+        if: always()
+        run: rm -f debug.keystore app/google-services.json .env
