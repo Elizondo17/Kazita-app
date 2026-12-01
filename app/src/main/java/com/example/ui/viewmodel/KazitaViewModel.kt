@@ -77,7 +77,31 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     val mySolicitud: StateFlow<AccessSolicitud?> = _mySolicitud.asStateFlow()
 
     private val _superuserInbox = MutableStateFlow(initialSnapshot.inboxNotices)
-    val superuserInbox: StateFlow<List<SuperuserInboxNotice>> = _superuserInbox.asStateFlow()
+    private val _syntheticInboxReadIds = MutableStateFlow<Set<String>>(emptySet())
+
+    // Sin Cloud Functions/Blaze: `solicitudes` ya es suficiente para mostrar aviso interno.
+    // Si `notifySolicitudCreated` está desplegado, se usa `superuser_inbox` real y se deduplica por relatedId.
+    val superuserInbox: StateFlow<List<SuperuserInboxNotice>> =
+        combine(_superuserInbox, _solicitudes, _syntheticInboxReadIds) { persisted, solicitudes, syntheticRead ->
+            val synthetic = solicitudes
+                .filter { it.status == SolicitudStatus.PENDIENTE }
+                .map { sol ->
+                    val noticeId = syntheticNoticeId(sol.id)
+                    SuperuserInboxNotice(
+                        id = noticeId,
+                        type = "NEW_REQUEST",
+                        title = "Nueva solicitud de acceso en Kazita",
+                        body = buildSolicitudNoticeBody(sol.nombre, sol.correo, sol.codigoTienda, sol.targetStoreId),
+                        relatedId = sol.id,
+                        relatedEmail = sol.correo.trim().lowercase(),
+                        read = noticeId in syntheticRead,
+                        createdAtMs = sol.fechaMs
+                    )
+                }
+            (persisted + synthetic)
+                .distinctBy { listOf(it.type, it.relatedId).joinToString("|") }
+                .sortedByDescending { it.createdAtMs }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _announcements = MutableStateFlow(initialSnapshot.announcements)
     val announcements: StateFlow<List<AppAnnouncementConfig>> = _announcements.asStateFlow()
@@ -133,7 +157,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val pendingSolicitudesCount: StateFlow<Int> =
-        combine(_solicitudes, _superuserInbox) { sols, inbox ->
+        combine(_solicitudes, superuserInbox) { sols, inbox ->
             val pendingSols = sols.count { it.status == SolicitudStatus.PENDIENTE }
             val unreadInbox = inbox.count { !it.read }
             maxOf(pendingSols, unreadInbox)
@@ -1034,6 +1058,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun markInboxNoticeRead(noticeId: String) {
+        if (noticeId.startsWith(SYNTHETIC_INBOX_PREFIX)) {
+            // Aviso sintético sin `superuser_inbox`: no hay doc Firestore que actualizar.
+            _syntheticInboxReadIds.value = _syntheticInboxReadIds.value + noticeId
+            return
+        }
         _superuserInbox.value = _superuserInbox.value.map {
             if (it.id == noticeId) it.copy(read = true) else it
         }
@@ -1041,6 +1070,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch { cloudRepo.markInboxNoticeRead(noticeId) }
         }
+    }
+
+    private fun syntheticNoticeId(solicitudId: String): String = SYNTHETIC_INBOX_PREFIX + solicitudId
+
+    private fun buildSolicitudNoticeBody(nombre: String, correo: String, codigoTienda: String, targetStoreId: String): String {
+        val cleanEmail = correo.trim().lowercase()
+        val cleanName = nombre.trim().ifBlank { cleanEmail.substringBefore("@") }
+        val code = codigoTienda.trim()
+        return when {
+            targetStoreId.isNotBlank() -> "$cleanName ($cleanEmail) pidió acceso para la tienda $targetStoreId${if (code.isNotBlank()) " con código \"$code\"" else ""}."
+            code.isNotBlank() -> "$cleanName ($cleanEmail) pidió acceso con código \"$code\"."
+            else -> "$cleanName ($cleanEmail) pidió acceso para abrir tienda."
+        }
+    }
+
+    private companion object {
+        const val SYNTHETIC_INBOX_PREFIX = "no_pay_request_"
     }
 
     private fun emailOwnsAnotherStoreLocally(email: String, excludeStoreId: String = ""): Boolean {

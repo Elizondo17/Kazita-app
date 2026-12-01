@@ -849,7 +849,7 @@ private fun SuperuserInboxSection(
                 ) {
                     Icon(Icons.Default.Notifications, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
                     Text(
-                        text = "Las nuevas solicitudes y vencimientos se notifican únicamente por esta bandeja interna y por push FCM.",
+                        text = "Sin Cloud Functions, las solicitudes nuevas aparecen aquí desde Firestore. Push FCM requiere notifySolicitudCreated/Firebase Blaze.",
                         color = brand.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 16.sp
