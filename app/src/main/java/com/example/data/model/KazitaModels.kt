@@ -431,8 +431,11 @@ data class KazitaHierarchyRequest(
     val notes: String = "",
     val requestedByUid: String = "",
     val requestedByEmail: String = "",
+    val targetStoreId: String = "",
     val status: String = "PENDING",
     val resolvedByEmail: String = "",
+    val approvedBy: String = "",
+    val approvedAtMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -454,6 +457,7 @@ data class KazitaTeamNotification(
     val body: String = "",
     val actionUrl: String = "",
     val requiredVersionCode: Int = 0,
+    val read: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )

@@ -45,6 +45,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -659,59 +660,165 @@ class KazitaFirestoreRepository(context: Context) {
         }.getOrDefault(false)
     }
 
-    suspend fun approveSolicitudAtomic(
-        solicitud: AccessSolicitud,
-        newStore: StoreSummary
+    suspend fun approveHierarchyRequestAndEnable(
+        requestId: String,
+        storeId: String,
+        userUid: String,
+        userEmail: String,
+        userDisplayName: String,
+        roleRaw: String = "SELLER"
     ): Result<Unit> {
-        val cleanOwnerEmail = newStore.ownerEmail.trim().lowercase()
-        val storeRef = db.collection("stores").document(newStore.id)
-        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(cleanOwnerEmail))
-        val solRef = db.collection("solicitudes").document(solicitud.id)
-        val storeCode = newStore.effectiveStoreCode()
-        val codeRef = db.collection("store_codes").document(storeCode)
+        val reqRef = db.collection("hierarchy_requests").document(requestId)
+        val memberRef = db.collection("stores").document(storeId).collection("members").document(userUid)
+        val notifRef = db.collection("team_notifications").document("ntf_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+        val adminUser = currentFirebaseUser()
+        val adminEmail = adminUser?.email?.trim()?.lowercase().orEmpty()
+        val adminUid = adminUser?.uid.orEmpty()
+        val nowMs = System.currentTimeMillis()
+
+        // Leer la solicitud antes de aprobar: fallar si no está pendiente (evitar doble aprobación)
+        val reqSnap = reqRef.get().await()
+        if (!reqSnap.exists()) {
+            return Result.failure(IllegalStateException("La solicitud $requestId no existe."))
+        }
+        val status = reqSnap.getString("status") ?: ""
+        if (status != "PENDING") {
+            return Result.failure(IllegalStateException("La solicitud $requestId ya fue procesada (estado: $status)."))
+        }
+
+        val batch = db.batch()
+        batch.set(
+            reqRef,
+            mapOf(
+                "status" to "APPROVED",
+                "approvedBy" to adminUid,
+                "approvedByEmail" to adminEmail,
+                "approvedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+        batch.set(
+            memberRef,
+            mapOf(
+                "storeId" to storeId,
+                "uid" to userUid,
+                "name" to userDisplayName.trim().take(60),
+                "email" to userEmail.trim().lowercase().take(120),
+                "roleRaw" to roleRaw,
+                "enabled" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        val cleanTargetEmail = userEmail.trim().lowercase()
+        batch.set(
+            notifRef,
+            mapOf(
+                "id" to notifRef.id,
+                "type" to "SUPERUSER_DIRECT",
+                "priority" to "IMPORTANT",
+                "targetMode" to "USER",
+                "targetEmail" to cleanTargetEmail,
+                "senderEmail" to adminEmail,
+                "senderName" to adminUser?.displayName?.trim().orIfEmpty { adminEmail.substringBefore("@") }.take(80),
+                "senderUid" to adminUid.take(128),
+                "title" to "Solicitud aprobada",
+                "body" to "Tu acceso a Kazita ha sido aprobado como $roleRaw.",
+                "actionUrl" to "",
+                "requiredVersionCode" to 0,
+                "createdAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        )
         return try {
             requireUserId()
-            if (claimRef.get().await().exists()) {
-                return Result.failure(IllegalStateException("El correo $cleanOwnerEmail ya es dueño de otra tienda."))
-            }
-            val normalizedStore = newStore.copy(storeCode = storeCode)
-            val batch = db.batch()
-            batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
-            batch.set(
-                codeRef,
-                mapOf(
-                    "storeCode" to storeCode,
-                    "storeId" to normalizedStore.id,
-                    "storeName" to normalizedStore.name.trim().take(60),
-                    "ownerEmails" to normalizedStore.resolvedOwnerEmails(),
-                    "active" to normalizedStore.active,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(
-                claimRef,
-                mapOf(
-                    "email" to cleanOwnerEmail,
-                    "storeId" to normalizedStore.id,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.update(
-                solRef,
-                mapOf(
-                    "estado" to "aprobada",
-                    "assignedStoreId" to normalizedStore.id,
-                    "motivoRechazo" to "",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, solRef.path)
+            handleFirestoreError(e, OperationType.WRITE, reqRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addSellerWithQuota(
+        storeId: String,
+        memberId: String,
+        userUid: String,
+        userEmail: String,
+        userDisplayName: String
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val memberRef = storeRef.collection("members").document(memberId)
+        return db.runTransaction { transaction ->
+            val storeSnap = transaction.get(storeRef)
+            if (!storeSnap.exists) {
+                throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
+            }
+            val currentSellers = storeSnap.getLong("currentSellersCount") ?: 0L
+            val maxSellers = storeSnap.getLong("maxSellers") ?: 0L
+            if (currentSellers >= maxSellers) {
+                throw FirebaseFirestoreException("Cupo de vendedores alcanzado para la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
+            }
+            transaction.set(
+                memberRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "uid" to userUid,
+                    "name" to userDisplayName.trim().take(60),
+                    "email" to userEmail.trim().lowercase().take(120),
+                    "roleRaw" to "SELLER",
+                    "enabled" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            transaction.update(storeRef, mapOf("currentSellersCount" to FieldValue.increment(1L)))
+            null
+        }.let { Result.success(Unit) }
+    }
+
+    suspend fun removeSellerWithQuota(
+        storeId: String,
+        memberId: String,
+        userUid: String
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val memberRef = storeRef.collection("members").document(memberId)
+        return db.runTransaction { transaction ->
+            val memberSnap = transaction.get(memberRef)
+            if (!memberSnap.exists) {
+                throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
+            }
+            val role = memberSnap.getString("roleRaw") ?: ""
+            if (role != "SELLER") {
+                throw FirebaseFirestoreException("El miembro $memberId no es vendedor (rol: $role).", com.google.firebase.firestore.FirebaseFirestoreException.Code.INVALID_ARGUMENT)
+            }
+            transaction.delete(memberRef)
+            transaction.update(storeRef, mapOf("currentSellersCount" to FieldValue.increment(-1L)))
+            null
+        }.let { Result.success(Unit) }
+    }
+
+    suspend fun rejectHierarchyRequest(requestId: String): Result<Unit> {
+        val reqRef = db.collection("hierarchy_requests").document(requestId)
+        return try {
+            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
+            reqRef.update(
+                mapOf(
+                    "status" to "REJECTED",
+                    "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, reqRef.path)
             Result.failure(e)
         }
     }
@@ -840,7 +947,8 @@ class KazitaFirestoreRepository(context: Context) {
         targetUsername: String,
         suggestedDays: Int,
         maxDevices: Int,
-        notes: String
+        notes: String,
+        targetStoreId: String = ""
     ): Result<KazitaHierarchyRequest> {
         val currentUser = currentFirebaseUser() ?: return Result.failure(IllegalStateException("Inicia sesión con Google primero."))
         val requesterEmail = currentUser.email?.trim()?.lowercase().orEmpty()
@@ -865,6 +973,7 @@ class KazitaFirestoreRepository(context: Context) {
             "notes" to notes.trim().take(300),
             "requestedByUid" to currentUser.uid.take(128),
             "requestedByEmail" to requesterEmail.take(120),
+            "targetStoreId" to targetStoreId.trim().take(100),
             "status" to "PENDING",
             "resolvedByEmail" to "",
             "createdAt" to FieldValue.serverTimestamp(),
@@ -886,6 +995,7 @@ class KazitaFirestoreRepository(context: Context) {
                     notes = notes.trim().take(300),
                     requestedByUid = currentUser.uid.take(128),
                     requestedByEmail = requesterEmail.take(120),
+                    targetStoreId = targetStoreId.trim().take(100),
                     status = "PENDING",
                     resolvedByEmail = "",
                     createdAtMs = nowMs,
@@ -908,26 +1018,6 @@ class KazitaFirestoreRepository(context: Context) {
             reqRef.update(
                 mapOf(
                     "status" to "APPROVED",
-                    "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, reqRef.path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun rejectHierarchyRequest(requestId: String): Result<Unit> {
-        val reqRef = db.collection("hierarchy_requests").document(requestId)
-        return try {
-            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
-            reqRef.update(
-                mapOf(
-                    "status" to "REJECTED",
                     "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1066,6 +1156,20 @@ class KazitaFirestoreRepository(context: Context) {
             payload["createdAt"] = FieldValue.serverTimestamp()
         }
         return payload
+    }
+
+    suspend fun createStore(store: StoreSummary): Result<Unit> {
+        val storeRef = db.collection("stores").document(store.id)
+        return try {
+            requireUserId()
+            storeRef.set(buildStorePayload(store, isNew = true)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, storeRef.path)
+            Result.failure(e)
+        }
     }
 
     suspend fun createStoreWithClaim(store: StoreSummary): Result<Unit> {

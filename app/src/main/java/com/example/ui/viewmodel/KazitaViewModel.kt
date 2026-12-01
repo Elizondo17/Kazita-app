@@ -1179,9 +1179,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch {
-                val res = cloudRepo.approveSolicitudAtomic(solicitud, newStore)
+                // 1. Crear el documento de la tienda en Firestore
+                val resStore = cloudRepo.createStore(newStore)
+                if (resStore.isFailure) {
+                    _actionFeedback.value = resStore.exceptionOrNull()?.message ?: "Error al crear tienda."
+                    return@launch
+                }
+                // 2. Aprobar la jerarquía y habilitar al miembro en una transacción (batch)
+                val res = cloudRepo.approveHierarchyRequestAndEnable(
+                    requestId = solicitud.id,
+                    storeId = storeId,
+                    userUid = solicitud.uid,
+                    userEmail = solicitud.correo,
+                    userDisplayName = ownerName,
+                    roleRaw = "OWNER"
+                )
                 if (res.isSuccess) {
-                    // No escribir stores/{id}/members desde sesión superusuario; el dueño crea su membership.
                     _stores.value = listOf(newStore) + _stores.value
                     _members.value = _members.value + initialOwner
                     _solicitudes.value = _solicitudes.value.map {
@@ -1191,7 +1204,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     persistLocal()
                     _actionFeedback.value = "Solicitud aprobada: '$cleanName' (${newStore.storeCode}) creada para $cleanEmail."
                 } else {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al aprobar solicitud."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al habilitar miembro."
                 }
             }
         } else {
@@ -1210,6 +1223,85 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    // Modo Como-On dentro de Kazita: aprueba hierarchy_requests/{id} y habilita member + notificación en batch.
+    fun approveHierarchyRequest(requestId: String) {
+        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede habilitar."; return }
+        viewModelScope.launch {
+            val req = _hierarchyRequests.value.firstOrNull { it.id == requestId }
+            if (req == null) { _actionFeedback.value = "Solicitud no encontrada."; return@launch }
+            val res = cloudRepo.approveHierarchyRequestAndEnable(
+                requestId = requestId,
+                storeId = req.targetStoreId.takeIf { it.isNotBlank() }.orEmpty(),
+                userUid = req.requestedByUid,
+                userEmail = req.requestedByEmail,
+                userDisplayName = req.targetUsername,
+                roleRaw = "SELLER"
+            )
+            if (res.isSuccess) {
+                cloudRepo.publishTeamNotification(
+                    type = "SUPERUSER_DIRECT",
+                    priority = "IMPORTANT",
+                    targetMode = "USER",
+                    targetEmailRaw = req.targetEmail,
+                    title = "Solicitud aprobada",
+                    body = "Tu acceso fue habilitado por el Superusuario.",
+                    senderNameOverride = "Kazita"
+                )
+                _hierarchyRequests.value = _hierarchyRequests.value.map {
+                    if (it.id == requestId) it.copy(status = "APPROVED", approvedBy = _sessionUser.value?.uid.orEmpty(), approvedAtMs = System.currentTimeMillis()) else it
+                }
+            }
+            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud aprobada."
+        }
+    }
+
+    // Agrega un vendedor a una tienda respetando el cupo maxSellers (transacción Firestore).
+    fun addSeller(storeId: String, memberId: String, userUid: String, userEmail: String, userDisplayName: String) {
+        val user = _sessionUser.value
+        if (user == null || !user.isCloudAuthenticated) {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.addSellerWithQuota(
+                storeId = storeId,
+                memberId = memberId,
+                userUid = userUid,
+                userEmail = userEmail,
+                userDisplayName = userDisplayName
+            )
+            if (res.isSuccess) {
+                _actionFeedback.value = "Vendedor agregado correctamente."
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Error al agregar vendedor."
+                _actionFeedback.value = if (msg.contains("Cupo de vendedores alcanzado")) {
+                    "Cupo de vendedores alcanzado para esta tienda. Contacta al Superusuario para aumentar el límite."
+                } else msg
+            }
+        }
+    }
+
+    // Elimina un vendedor de una tienda y decrementa el contador de vendedores.
+    fun removeSeller(storeId: String, memberId: String, userUid: String) {
+        val user = _sessionUser.value
+        if (user == null || !user.isCloudAuthenticated) {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.removeSellerWithQuota(
+                storeId = storeId,
+                memberId = memberId,
+                userUid = userUid
+            )
+            if (res.isSuccess) {
+                _actionFeedback.value = "Vendedor eliminado correctamente."
+            } else {
+                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar vendedor."
+            }
+        }
+    }
+
     // Modo Como-On dentro de Kazita, sin CF pagas: hierarchy_requests + team_notifications.
     fun submitHierarchyRequest(
         requestType: String,
@@ -1217,7 +1309,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         targetUsername: String,
         suggestedDays: Int = 30,
         maxDevices: Int = 1,
-        notes: String = ""
+        notes: String = "",
+        targetStoreId: String = ""
     ) {
         val user = _sessionUser.value
         if (user == null || !user.isCloudAuthenticated) {
@@ -1233,7 +1326,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 targetUsername = targetUsername,
                 suggestedDays = suggestedDays,
                 maxDevices = maxDevices,
-                notes = notes
+                notes = notes,
+                targetStoreId = targetStoreId
             )
             _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud enviada. El Superusuario la revisará."
         }
