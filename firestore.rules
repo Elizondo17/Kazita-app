@@ -828,6 +828,16 @@ service cloud.firestore {
       allow delete: if isBootstrapSuperuser() || (isSignedIn() && request.auth.uid == uid);
     }
 
+    // ==================== CONFIGURACIÓN GLOBAL (enlace público sin recompilar) ====================
+    // Lectura pública para poder actualizar el enlace sin recompilar la app; escritura solo superusuario.
+    match /app_config/{configId} {
+      allow get, list: if true;
+      allow create, update: if isBootstrapSuperuser() &&
+                               request.resource.data.publicBaseUrl is string &&
+                               request.resource.data.publicBaseUrl.size() <= 500;
+      allow delete: if isBootstrapSuperuser();
+    }
+
     // ==================== FASE 4: AVISOS Y VERSIONES ====================
     match /app_announcements/{announcementId} {
       allow get, list: if isSignedIn();

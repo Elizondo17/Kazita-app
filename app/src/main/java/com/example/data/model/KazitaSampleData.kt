@@ -5,9 +5,38 @@ object KazitaSampleData {
     const val SUPERUSER_STORE_ID = "store_kazita_central"
     const val MODA_SUR_STORE_ID = "store_moda_sur"
     const val BAZAR_NORTE_STORE_ID = "store_bazar_norte"
-    const val HOSTING_BASE_URL = "https://gen-lang-client-0791441970.web.app"
-    const val PUBLIC_CATALOG_BASE_URL = "$HOSTING_BASE_URL/catalogo"
+    // Única fuente del enlace público de Kazita. Fallback offline; se puede
+    // sobrescribir en runtime desde Firestore (app_config/kazita.publicBaseUrl)
+    // sin recompilar la app. Valor actualizado a GitHub Pages.
+    const val HOSTING_BASE_URL = "https://elizondo17.github.io/Kazita-app/"
+    const val PUBLIC_CATALOG_BASE_URL = HOSTING_BASE_URL + "catalogo"
     const val DEFAULT_DOWNLOAD_URL = HOSTING_BASE_URL
+
+    // Configuración remota (Firestore) del enlace público.
+    const val APP_CONFIG_COLLECTION = "app_config"
+    const val APP_CONFIG_DOC = "kazita"
+    const val PUBLIC_BASE_URL_FIELD = "publicBaseUrl"
+
+    @Volatile
+    private var remoteHostingBaseUrl: String? = null
+
+    /** Enlace público efectivo: override remoto de Firestore o [HOSTING_BASE_URL]. */
+    fun effectiveHostingBaseUrl(): String =
+        remoteHostingBaseUrl?.takeIf { it.isNotBlank() } ?: HOSTING_BASE_URL
+
+    /** URL base del catálogo público efectiva (`<base>/catalogo`). */
+    fun effectivePublicCatalogBaseUrl(): String =
+        effectiveHostingBaseUrl().trimEnd('/') + "/catalogo"
+
+    /** Aplica el override remoto; `null`/blank restaura el fallback [HOSTING_BASE_URL]. */
+    fun updateRemoteHostingBaseUrl(url: String?) {
+        remoteHostingBaseUrl = url
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { if (it.endsWith("/")) it else "$it/" }
+    }
+
+    fun resetRemoteHostingBaseUrl() { remoteHostingBaseUrl = null }
 
     fun initialStores(): List<StoreSummary> {
         val now = System.currentTimeMillis()

@@ -784,6 +784,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (!cloudRepo.isFirebaseAvailable() || cloudRepo.currentFirebaseUser() == null) return
 
         cloudListenersJob = viewModelScope.launch {
+            // 0. Enlace público remoto (app_config) sin recompilar la app
+            launch {
+                val remote = runCatching { cloudRepo.fetchPublicBaseUrl() }.getOrNull()
+                KazitaSampleData.updateRemoteHostingBaseUrl(remote)
+            }
+
             // 1. App announcements (Phase 4) for everyone
             launch {
                 cloudRepo.observeAnnouncements()
@@ -1391,15 +1397,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== FASE 5: COMPARTIR APP & SOLICITUDES DE TIENDA ====================
 
     fun buildAppShareUrl(): String {
-        val user = _sessionUser.value ?: return KazitaSampleData.HOSTING_BASE_URL
+        val base = KazitaSampleData.effectiveHostingBaseUrl()
+        val user = _sessionUser.value ?: return base
         if (user.role == KazitaRole.SUPERUSER && _showSuperuserMasterPanel.value) {
-            return KazitaSampleData.HOSTING_BASE_URL
+            return base
         }
         if (user.role == KazitaRole.SELLER) {
             return ""
         }
-        val store = resolveActiveStore() ?: return KazitaSampleData.HOSTING_BASE_URL
-        return "${KazitaSampleData.HOSTING_BASE_URL}?tienda=${store.effectiveStoreCode()}"
+        val store = resolveActiveStore() ?: return base
+        return "${base}?tienda=${store.effectiveStoreCode()}"
     }
 
     fun buildAppShareText(): String {
@@ -1409,7 +1416,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun buildPublicCatalogUrl(store: StoreSummary, seller: StoreMember?): String {
-        val base = "${KazitaSampleData.PUBLIC_CATALOG_BASE_URL}?tienda=${store.effectiveStoreCode()}"
+        val base = "${KazitaSampleData.effectivePublicCatalogBaseUrl()}?tienda=${store.effectiveStoreCode()}"
         val sellerCode = seller?.effectiveSellerCode()?.trim().orEmpty()
         return if (sellerCode.isNotBlank()) "$base&v=$sellerCode" else base
     }

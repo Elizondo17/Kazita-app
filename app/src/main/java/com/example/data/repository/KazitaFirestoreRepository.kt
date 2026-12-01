@@ -1631,6 +1631,27 @@ class KazitaFirestoreRepository(context: Context) {
 
     // ==================== FASE 4: AVISOS Y VERSIONES ====================
 
+    /**
+     * Enlace público de Kazita desde configuración remota Firestore
+     * (`app_config/kazita.publicBaseUrl`). `null` si no existe o falla; el
+     * llamante debe usar `KazitaSampleData.HOSTING_BASE_URL` como fallback.
+     */
+    suspend fun fetchPublicBaseUrl(): String? {
+        if (!isFirebaseAvailable()) return null
+        return try {
+            val snap = db
+                .collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+                .document(KazitaSampleData.APP_CONFIG_DOC)
+                .get()
+                .await()
+            snap.getString(KazitaSampleData.PUBLIC_BASE_URL_FIELD)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun observeAnnouncements(): Flow<List<AppAnnouncementConfig>> = flow {
         val uid = requireUserId()
         emitAll(

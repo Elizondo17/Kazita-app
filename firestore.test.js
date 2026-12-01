@@ -541,7 +541,7 @@ test("Phase 4: App announcements can be read by signed-in users and written ONLY
     minimumVersionCode: 20,
     title: "Actualización obligatoria",
     message: "Debes actualizar Kazita para continuar.",
-    downloadUrl: "https://gen-lang-client-0791441970.web.app",
+    downloadUrl: "https://elizondo17.github.io/Kazita-app/",
     publishedAtMs: Date.now() - 1000,
     createdAt: pastDate(1000),
     updatedAt: pastDate(1000),
