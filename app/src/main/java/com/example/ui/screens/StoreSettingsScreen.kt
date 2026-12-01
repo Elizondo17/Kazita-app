@@ -766,20 +766,49 @@ fun StoreSettingsScreen(
                             )
                         }
                         if (isAdmin) {
+                            val canAddAdmin = adminsCount < currentStore.maxAdmins
+                            val canAddOwner = ownersCount < currentStore.maxOwners
+                            val canAddSeller = sellersCount < currentStore.maxSellers
+                            val canAddAny = if (canManageOwnersAndAdmins) {
+                                canAddAdmin || canAddOwner
+                            } else {
+                                canAddSeller
+                            }
+                            val cupoMensaje = if (!canManageOwnersAndAdmins && !canAddSeller) {
+                                "Cupo de vendedores alcanzado ($sellersCount/${currentStore.maxSellers}). Contacta al Superusuario para aumentar el límite."
+                            } else if (canManageOwnersAndAdmins && !canAddAny) {
+                                "Cupo de administradores y dueños alcanzado. Contacta al Superusuario para aumentar el límite."
+                            } else if (canManageOwnersAndAdmins && !canAddAdmin && !canAddOwner) {
+                                "Cupo de equipo alcanzado. Contacta al Superusuario para aumentar el límite."
+                            } else null
                             Button(
                                 onClick = {
-                                    editingMember = null
-                                    showMemberDialog = true
+                                    if (canAddAny) {
+                                        editingMember = null
+                                        showMemberDialog = true
+                                    }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                                enabled = canAddAny,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (canAddAny) brand.primary else brand.surfaceVariant
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("add_team_member_button")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, tint = if (canAddAny) brand.onPrimary else brand.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Agregar", color = brand.onPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Agregar", color = if (canAddAny) brand.onPrimary else brand.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            cupoMensaje?.let {
+                                Text(
+                                    text = it,
+                                    color = brand.errorRed,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
                             }
                         }
                     }
