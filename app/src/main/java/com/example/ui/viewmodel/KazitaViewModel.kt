@@ -1302,6 +1302,53 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // Agrega un administrador a una tienda respetando el cupo maxAdmins (transacción Firestore).
+    fun addAdmin(storeId: String, memberId: String, userUid: String, userEmail: String, userDisplayName: String) {
+        val user = _sessionUser.value
+        if (user == null || !user.isCloudAuthenticated) {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.addAdminWithQuota(
+                storeId = storeId,
+                memberId = memberId,
+                userUid = userUid,
+                userEmail = userEmail,
+                userDisplayName = userDisplayName
+            )
+            if (res.isSuccess) {
+                _actionFeedback.value = "Administrador agregado correctamente."
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Error al agregar administrador."
+                _actionFeedback.value = if (msg.contains("Cupo de administradores alcanzado")) {
+                    "Cupo de administradores alcanzado para esta tienda. Contacta al Superusuario para aumentar el límite."
+                } else msg
+            }
+        }
+    }
+
+    // Elimina un administrador de una tienda y decrementa el contador de administradores.
+    fun removeAdmin(storeId: String, memberId: String, userUid: String) {
+        val user = _sessionUser.value
+        if (user == null || !user.isCloudAuthenticated) {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.removeAdminWithQuota(
+                storeId = storeId,
+                memberId = memberId,
+                userUid = userUid
+            )
+            if (res.isSuccess) {
+                _actionFeedback.value = "Administrador eliminado correctamente."
+            } else {
+                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar administrador."
+            }
+        }
+    }
+
     // Modo Como-On dentro de Kazita, sin CF pagas: hierarchy_requests + team_notifications.
     fun submitHierarchyRequest(
         requestType: String,

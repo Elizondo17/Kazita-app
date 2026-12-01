@@ -559,7 +559,24 @@ service cloud.firestore {
       allow create, delete: if isSuper();
       allow update: if isSuper()
         || (isOwner(storeId)
-            && !('maxSellers' in request.resource.data.diff(resource.data).affectedKeys()))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'publicCatalogEnabled', 'logoPresetId', 'customLogoUri',
+              'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
+              'pinCode', 'currentAdminsCount', 'currentSellersCount',
+              'updatedAtMs', 'updatedAt'
+            ])
+            && request.resource.data.currentAdminsCount >= 0
+            && request.resource.data.currentAdminsCount <= resource.data.maxAdmins
+            && request.resource.data.currentSellersCount >= 0
+            && request.resource.data.currentSellersCount <= resource.data.maxSellers
+            && (
+              (request.resource.data.currentAdminsCount == resource.data.currentAdminsCount + 1
+               || request.resource.data.currentAdminsCount == resource.data.currentAdminsCount - 1
+               || request.resource.data.currentAdminsCount == resource.data.currentAdminsCount)
+              && (request.resource.data.currentSellersCount == resource.data.currentSellersCount + 1
+                  || request.resource.data.currentSellersCount == resource.data.currentSellersCount - 1
+                  || request.resource.data.currentSellersCount == resource.data.currentSellersCount)
+            ))
         || (isAdmin(storeId)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentSellersCount'])
             && request.resource.data.currentSellersCount >= 0
@@ -569,11 +586,21 @@ service cloud.firestore {
 
       match /members/{memberId} {
         allow read: if isSuper() || isMember(storeId);
-        allow create: if isSuper() || isOwner(storeId)
+        allow create: if isSuper()
+          || (isOwner(storeId)
+              && request.resource.data.roleRaw in ['ADMIN', 'SELLER']
+              && (
+                (request.resource.data.roleRaw == 'ADMIN'
+                 && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentAdminsCount
+                    <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxAdmins)
+                || (request.resource.data.roleRaw == 'SELLER'
+                 && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentSellersCount
+                    <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxSellers)
+              ))
           || (isAdmin(storeId)
               && request.resource.data.roleRaw == 'SELLER'
               && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentSellersCount
-                 <= get(/databases/$(database)/documents/stores/$(storeId)).data.maxSellers);
+                 <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxSellers);
         allow update, delete: if isSuper() || isOwner(storeId)
           || (isAdmin(storeId) && resource.data.roleRaw == 'SELLER');
       }

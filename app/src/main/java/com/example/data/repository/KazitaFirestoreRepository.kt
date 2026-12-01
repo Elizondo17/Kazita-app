@@ -781,6 +781,44 @@ class KazitaFirestoreRepository(context: Context) {
         }.let { Result.success(Unit) }
     }
 
+    suspend fun addAdminWithQuota(
+        storeId: String,
+        memberId: String,
+        userUid: String,
+        userEmail: String,
+        userDisplayName: String
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val memberRef = storeRef.collection("members").document(memberId)
+        return db.runTransaction { transaction ->
+            val storeSnap = transaction.get(storeRef)
+            if (!storeSnap.exists) {
+                throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
+            }
+            val currentAdmins = storeSnap.getLong("currentAdminsCount") ?: 0L
+            val maxAdmins = storeSnap.getLong("maxAdmins") ?: 0L
+            if (currentAdmins >= maxAdmins) {
+                throw FirebaseFirestoreException("Cupo de administradores alcanzado para la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
+            }
+            transaction.set(
+                memberRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "uid" to userUid,
+                    "name" to userDisplayName.trim().take(60),
+                    "email" to userEmail.trim().lowercase().take(120),
+                    "roleRaw" to "ADMIN",
+                    "enabled" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            transaction.update(storeRef, mapOf("currentAdminsCount" to FieldValue.increment(1L)))
+            null
+        }.let { Result.success(Unit) }
+    }
+
     suspend fun removeSellerWithQuota(
         storeId: String,
         memberId: String,
@@ -799,6 +837,28 @@ class KazitaFirestoreRepository(context: Context) {
             }
             transaction.delete(memberRef)
             transaction.update(storeRef, mapOf("currentSellersCount" to FieldValue.increment(-1L)))
+            null
+        }.let { Result.success(Unit) }
+    }
+
+    suspend fun removeAdminWithQuota(
+        storeId: String,
+        memberId: String,
+        userUid: String
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val memberRef = storeRef.collection("members").document(memberId)
+        return db.runTransaction { transaction ->
+            val memberSnap = transaction.get(memberRef)
+            if (!memberSnap.exists) {
+                throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
+            }
+            val role = memberSnap.getString("roleRaw") ?: ""
+            if (role != "ADMIN") {
+                throw FirebaseFirestoreException("El miembro $memberId no es administrador (rol: $role).", com.google.firebase.firestore.FirebaseFirestoreException.Code.INVALID_ARGUMENT)
+            }
+            transaction.delete(memberRef)
+            transaction.update(storeRef, mapOf("currentAdminsCount" to FieldValue.increment(-1L)))
             null
         }.let { Result.success(Unit) }
     }
