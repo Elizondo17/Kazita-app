@@ -148,6 +148,7 @@ async function rebuildPublicCatalogForStore(db, storeId) {
       salePrice: Number(p.salePrice || 0),
       availabilityStatus: resolveProductAvailabilityStatus(p),
       allowPreOrderWithoutStock: p.allowPreOrderWithoutStock === true,
+      preOrderDepositAmount: Number(p.preOrderDepositAmount || 0),
       visible: isVisible,
       updatedAtMs: Number(p.updatedAtMs || Date.now()),
     });

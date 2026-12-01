@@ -1805,11 +1805,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun updateOwnWhatsappPhone(newPhone: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        if (!hasValidWhatsappNumber(newPhone)) {
-            _actionFeedback.value = "Ingresa un número de WhatsApp válido (8 a 15 dígitos con código de país, ej: +5491155551234)."
+        val cleanPhone = newPhone.trim()
+        if (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone)) {
+            _actionFeedback.value = "Ingresa un número de WhatsApp válido (8 a 15 dígitos con código de país, ej: +5491155551234) o déjalo vacío."
             return false
         }
-        val cleanPhone = newPhone.trim()
         val ownMember = _members.value.firstOrNull {
             it.storeId == store.id && (it.id == user.activeMemberId || it.email.equals(user.email, ignoreCase = true))
         }
@@ -1820,7 +1820,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val updated = ownMember.copy(whatsappPhone = cleanPhone)
         _members.value = _members.value.map { if (it.id == ownMember.id) updated else it }
         persistLocal()
-        _actionFeedback.value = "Tu WhatsApp personal ($cleanPhone) fue guardado para tu catálogo y pedidos."
+        val msg = if (cleanPhone.isBlank()) "Tu WhatsApp personal fue eliminado." else "Tu WhatsApp personal ($cleanPhone) fue guardado para tu catálogo y pedidos."
+        _actionFeedback.value = msg
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
                 val res = cloudRepo.updateOwnMemberWhatsapp(store.id, ownMember.id, cleanPhone)
@@ -1852,6 +1853,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             "Catálogo público web activado (${store.effectiveStoreCode()})."
         } else {
             "Catálogo público web desactivado."
+        }
+        if (enabled) {
+            // Al crear el catálogo público: solo un producto queda activo por defecto.
+            val catalogCandidates = _products.value.filter { it.storeId == store.id && it.visible && it.active }
+            val catalogChosen = catalogCandidates.maxByOrNull { it.updatedAtMs }
+            if (catalogChosen != null) {
+                viewModelScope.launch {
+                    val resCatalog = cloudRepo.setOnlyActiveProduct(store.id, catalogChosen.id)
+                    if (resCatalog.isFailure) {
+                        _actionFeedback.value = resCatalog.exceptionOrNull()?.message ?: "No se pudo sincronizar el catálogo público."
+                    }
+                }
+            }
         }
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
@@ -2302,7 +2316,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         photoUrl: String = "",
         detectedColors: List<String> = emptyList(),
         visible: Boolean = true,
-        allowPreOrderWithoutStock: Boolean = false
+        allowPreOrderWithoutStock: Boolean = false,
+        preOrderDepositAmount: Double = 0.0
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
@@ -2340,6 +2355,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             fixedSellerProfit = fixedSellerProfit.coerceAtLeast(0.0),
             visible = visible,
             allowPreOrderWithoutStock = resolvedAllowPreOrder,
+            preOrderDepositAmount = preOrderDepositAmount.coerceAtLeast(0.0),
             lowStockAlertSent = if (safeStock > safeMinStock) false else (existingProd?.lowStockAlertSent ?: false),
             active = true,
             updatedAtMs = System.currentTimeMillis()
@@ -2404,8 +2420,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleProductAllowPreOrder(productId: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.SUPERUSER) {
-            _actionFeedback.value = "Solo el dueño puede activar o desactivar encargos sin stock."
+        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN && user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el dueño o administrador puede activar o desactivar encargos sin stock."
             return false
         }
         val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id } ?: return false
@@ -2595,12 +2611,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "El dueño de la tienda debe activar el catálogo público en Ajustes antes de compartirlo."
             return ""
         }
-        if (!hasValidWhatsappNumber(seller.whatsappPhone)) {
-            _actionFeedback.value = "Configura tu número de WhatsApp personal en Ajustes antes de compartir tu catálogo."
-            return ""
-        }
-        val digits = sanitizeWhatsappNumber(seller.whatsappPhone)
-        val waDirectLink = "https://wa.me/$digits"
         val publicCatalogUrl = buildPublicCatalogUrl(store, seller)
         val visibleProducts = products.filter { it.visible && it.active }
         val inStockLines = visibleProducts.filter { it.stock > 0 }.take(12).joinToString("\n") {
@@ -2609,6 +2619,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val outOfStockLines = visibleProducts.filter { it.stock <= 0 && it.allowPreOrderWithoutStock }.take(6).joinToString("\n") {
             "• ${it.name}: ${formatCurrency(it.salePrice)} — Por encargo (requiere previa seña)"
         }
+        val hasWa = hasValidWhatsappNumber(seller.whatsappPhone)
+        val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
         return buildString {
             append("¡Hola! Mira el catálogo en vivo de *${store.name}* (Kazita).\n")
             append("Te atiende: *${seller.name}* (código ${seller.effectiveSellerCode()})\n")
@@ -2619,7 +2631,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (outOfStockLines.isNotBlank()) {
                 append("*Bajo encargo (requieren previa seña):*\n$outOfStockLines\n\n")
             }
-            append("También puedes enviarme tu pedido por WhatsApp aquí:\n$waDirectLink")
+            if (hasWa) {
+                append("También puedes enviarme tu pedido por WhatsApp aquí:\n$waDirectLink")
+            } else {
+                append("Contáctame por WhatsApp para realizar tu pedido.")
+            }
         }
     }
 
@@ -2630,15 +2646,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         customerNotes: String = ""
     ): String {
         val store = resolveActiveUnblockedStore() ?: return ""
-        if (!hasValidWhatsappNumber(seller.whatsappPhone)) {
-            _actionFeedback.value = "Configura un número de WhatsApp válido en tu perfil antes de enviar pedidos."
-            return ""
-        }
         val total = cartLines.sumOf { it.subtotal }
         val totalUnits = cartLines.sumOf { it.quantity }
         val linesText = cartLines.joinToString("\n") {
             "• ${it.quantity}x ${it.product.name} (${formatCurrency(it.product.salePrice)} c/u) = *${formatCurrency(it.subtotal)}*"
         }
+        val hasWa = hasValidWhatsappNumber(seller.whatsappPhone)
+        val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
         return buildString {
             append("Hola ${seller.name}! Nuevo pedido desde el catálogo de *${store.name}* (Kazita):\n\n")
             if (customerName.isNotBlank()) {
@@ -2650,7 +2664,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             append("\n*Detalle de compra ($totalUnits u.):*\n")
             append("$linesText\n\n")
             append("*Total a pagar:* ${formatCurrency(total)}\n")
-            append("*Vendedor asignado:* ${seller.name} (${seller.effectiveSellerCode()})")
+            append("*Vendedor asignado:* ${seller.name} (${seller.effectiveSellerCode()})\n")
+            if (hasWa) {
+                append("\nResponder al vendedor por WhatsApp:\n$waDirectLink")
+            }
         }
     }
 
@@ -2671,9 +2688,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Este producto está agotado y no permite encargos sin stock."
             return null
         }
-        if (!hasValidWhatsappNumber(seller.whatsappPhone)) {
-            _actionFeedback.value = "Configura un WhatsApp personal válido para el vendedor antes de tomar encargos."
-            return null
+        val sellerHasWa = hasValidWhatsappNumber(seller.whatsappPhone)
+        if (!sellerHasWa) {
+            _actionFeedback.value = "Advertencia: El vendedor no tiene WhatsApp configurado. El encargo se creará pero no se notificará por WhatsApp."
         }
         val cleanCustomer = customerName.trim()
         val cleanPhone = customerPhone.trim()
@@ -2681,13 +2698,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Ingresa nombre y WhatsApp válido del cliente para registrar el encargo."
             return null
         }
-        if (depositAmount <= 0.0) {
-            _actionFeedback.value = "Todo encargo requiere previa seña mayor a $0 para confirmarse."
+        val effectiveDeposit = if (depositAmount <= 0.0) product.preOrderDepositAmount else depositAmount
+        if (effectiveDeposit <= 0.0) {
+            _actionFeedback.value = "Este producto permite encargos sin previa seña configurada. El dueño debe definir un monto de seña en Ajustes de Producto."
             return null
         }
         val qty = quantity.coerceAtLeast(1)
         val totalOrder = product.salePrice * qty
-        val safeDeposit = depositAmount.coerceIn(0.01, totalOrder)
+        val safeDeposit = effectiveDeposit.coerceIn(0.01, totalOrder)
         val initialStatus = PreOrderStatus.SENADO_EN_CONSULTA
         val now = System.currentTimeMillis()
         val resolvedVendedorUid = seller.uid.ifBlank {
@@ -2921,10 +2939,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         seller: StoreMember
     ): String {
         val store = resolveActiveUnblockedStore() ?: return ""
-        if (!hasValidWhatsappNumber(seller.whatsappPhone)) {
-            _actionFeedback.value = "Configura un número de WhatsApp válido antes enviar el encargo."
-            return ""
-        }
+        val hasWa = hasValidWhatsappNumber(seller.whatsappPhone)
+        val waDirectLink = if (hasWa) "\nResponder al vendedor por WhatsApp:\nhttps://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
         return buildString {
             append("Hola ${seller.name}! Solicito *ENCARGO* en *${store.name}* (Kazita):\n\n")
             append("⚠️ *ENCARGO SUJETO A PREVIA SEÑA:* Requiere abonar la seña para confirmar la reserva.\n\n")
@@ -2938,6 +2954,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
             append("• Estado: ${preOrder.status.label}\n")
             append("• Vendedor asignado: ${seller.name} (${seller.effectiveSellerCode()})")
+            append(waDirectLink)
         }
     }
 

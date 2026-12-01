@@ -190,11 +190,12 @@
           var card = document.createElement("div");
           card.className = "card";
           var status = item.availabilityStatus || "DISPONIBLE";
+          var stockQty = Number(item.stock || 0);
           var badgeHtml = "";
-          if (status === "DISPONIBLE") badgeHtml = '<span class="badge badge-ok">Disponible</span>';
-          else if (status === "POCO_STOCK") badgeHtml = '<span class="badge badge-low">Poco stock</span>';
-          else if (status === "POR_ENCARGO") badgeHtml = '<span class="badge badge-pre">Por encargo (requiere seña)</span>';
-          else badgeHtml = '<span class="badge badge-out">Agotado</span>';
+          if (status === "DISPONIBLE") badgeHtml = '<span class="badge badge-ok">Disponible</span> · ' + stockQty + ' disp.';
+          else if (status === "POCO_STOCK") badgeHtml = '<span class="badge badge-low">Poco stock</span> · ' + stockQty + ' disp.';
+          else if (status === "POR_ENCARGO") badgeHtml = '<span class="badge badge-pre">Por encargo (requiere seña)</span>' + (item.preOrderDepositAmount ? ' · Seña ' + formatMoney(item.preOrderDepositAmount) : '');
+          else badgeHtml = '<span class="badge badge-out">Agotado</span> · 0 disp.';
 
           var colorsHtml = "";
           if (Array.isArray(item.detectedColors) && item.detectedColors.length > 0) {

@@ -1335,6 +1335,26 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    suspend fun setOnlyActiveProduct(storeId: String, keepProductId: String): Result<Unit> {
+        val productsRef = db.collection("stores").document(storeId).collection("products")
+        val snap = productsRef.get().await()
+        val batch = db.batch()
+        var touched = false
+        snap.documents.forEach { doc ->
+            val keep = doc.id == keepProductId
+            batch.update(
+                doc.reference,
+                if (keep) mapOf("active" to true) else mapOf("active" to false)
+            )
+            touched = true
+        }
+        if (!touched) {
+            return Result.success(Unit)
+        }
+        batch.commit().await()
+        return Result.success(Unit)
+    }
+
     suspend fun updateStoreBrandSettings(
         storeId: String,
         name: String,
@@ -1583,6 +1603,7 @@ class KazitaFirestoreRepository(context: Context) {
                     "fixedSellerProfit" to product.fixedSellerProfit.coerceAtLeast(0.0),
                     "visible" to product.visible,
                     "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                    "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
                     "lowStockAlertSent" to cleanLowStockSent,
                     "active" to product.active,
                     "updatedAtMs" to System.currentTimeMillis(),
@@ -1604,6 +1625,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "fixedSellerProfit" to product.fixedSellerProfit.coerceAtLeast(0.0),
                         "visible" to product.visible,
                         "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                        "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
                         "lowStockAlertSent" to cleanLowStockSent,
                         "active" to product.active,
                         "updatedAtMs" to System.currentTimeMillis(),

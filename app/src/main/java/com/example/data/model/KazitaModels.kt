@@ -266,6 +266,7 @@ data class KazitaProduct(
     val fixedSellerProfit: Double = 0.0,
     val visible: Boolean = true,
     val allowPreOrderWithoutStock: Boolean = false,
+    val preOrderDepositAmount: Double = 0.0,
     val lowStockAlertSent: Boolean = false,
     val active: Boolean = true,
     val updatedAtMs: Long = System.currentTimeMillis(),
@@ -276,7 +277,7 @@ data class KazitaProduct(
     val isLowStock: Boolean get() = stock in 1..minStock
 
     fun availabilityStatusLabel(): String = when {
-        stock <= 0 && allowPreOrderWithoutStock -> "Por encargo"
+        stock <= 0 && allowPreOrderWithoutStock -> "Por encargo (seña ${formatCurrency(preOrderDepositAmount)})"
         stock <= 0 -> "Agotado"
         stock <= minStock -> "Poco stock"
         else -> "Disponible"

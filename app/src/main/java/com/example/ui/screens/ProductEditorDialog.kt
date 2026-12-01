@@ -81,7 +81,8 @@ fun ProductEditorDialog(
         photoUrl: String,
         detectedColors: List<String>,
         visible: Boolean,
-        allowPreOrderWithoutStock: Boolean
+        allowPreOrderWithoutStock: Boolean,
+        preOrderDepositAmount: Double
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -100,6 +101,7 @@ fun ProductEditorDialog(
     var customColorInput by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(initial?.visible ?: true) }
     var allowPreOrder by remember { mutableStateOf(initial?.allowPreOrderWithoutStock ?: false) }
+    var preOrderDepositText by remember { mutableStateOf(initial?.preOrderDepositAmount?.toString() ?: "") }
     var detectingColors by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -358,13 +360,23 @@ fun ProductEditorDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Permitir encargo sin stock", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Solo dueño • Muestra 'Por encargo' al agotarse", color = brand.textMuted, fontSize = 11.sp)
+                                    Text("Solo dueño o administrador • Muestra 'Por encargo' al agotarse", color = brand.textMuted, fontSize = 11.sp)
                                 }
                                 Switch(
                                     checked = allowPreOrder,
                                     onCheckedChange = { allowPreOrder = it },
                                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent),
                                     modifier = Modifier.testTag("product_allow_preorder_switch")
+                                )
+                            }
+                            if (callerIsOwner) {
+                                OutlinedTextField(
+                                    value = preOrderDepositText,
+                                    onValueChange = { preOrderDepositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                    label = { Text("Seña para encargo ($) — opcional") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         } else {
@@ -392,7 +404,8 @@ fun ProductEditorDialog(
                         photoUrl,
                         detectedColors,
                         visible,
-                        allowPreOrder
+                        allowPreOrder,
+                        preOrderDepositText.toDoubleOrNull() ?: 0.0
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),

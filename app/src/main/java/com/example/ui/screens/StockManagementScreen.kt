@@ -341,7 +341,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
             initial = editingProduct,
             callerIsOwner = callerIsOwner,
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -354,7 +354,8 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     photoUrl = photoUrl,
                     detectedColors = colors,
                     visible = visible,
-                    allowPreOrderWithoutStock = allowPreOrder
+                    allowPreOrderWithoutStock = allowPreOrder,
+                    preOrderDepositAmount = preOrderDepositAmount
                 )
                 if (ok) showProductDialog = false
             }
