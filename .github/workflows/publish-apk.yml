@@ -79,7 +79,10 @@ jobs:
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Preparar firma compatible con Google Sign-In y secretos por defecto
+      - name: Preparar firma compatible con Google Sign-In y google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_B64_RAW: ${{ secrets.GOOGLE_SERVICES_B64 }}
         run: |
           if [ -n "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 -d > debug.keystore
@@ -94,16 +97,17 @@ jobs:
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep "SHA1:" || true
 
           mkdir -p app
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            printf '%s\n' "${{ secrets.GOOGLE_SERVICES_JSON }}" > app/google-services.json
-          elif [ -n "${{ secrets.GOOGLE_SERVICES_B64 }}" ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_B64 }}" | base64 -d > app/google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON_RAW" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON_RAW" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_B64_RAW" ]; then
+            printf '%s' "$GOOGLE_SERVICES_B64_RAW" | tr -d '[:space:]' | base64 -d > app/google-services.json
           fi
 
           if [ ! -f app/google-services.json ]; then
             echo "ERROR: Falta app/google-services.json en el repo y los secrets GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_B64." >&2
             exit 1
           fi
+
           python3 -m json.tool app/google-services.json >/dev/null
 
           if [ ! -f .env ] && [ -f .env.example ]; then
