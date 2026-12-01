@@ -26,16 +26,14 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
-  group: "publish-apk-and-pages"
+  group: "publish-apk"
   cancel-in-progress: true
 
 jobs:
   build-and-publish:
-    name: Compilar Kazita.apk y Publicar Sitio
+    name: Compilar y Publicar Kazita.apk
     runs-on: ubuntu-latest
     env:
       FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -172,60 +170,6 @@ jobs:
           groups: "kazita-tiendas"
           releaseNotes: "Kazita v${{ env.APP_VERSION_NAME }} (Comp. ${{ env.APP_VERSION_CODE }} • ${{ env.APK_SIZE_MB }} MB • SHA-256 ${{ env.APK_SHA256 }})."
           file: Kazita.apk
-
-      - name: Preparar web pública para GitHub Pages
-        run: |
-          mkdir -p _site_dist
-          cp -r public/* _site_dist/
-          cp Kazita.apk _site_dist/Kazita.apk
-          RELEASE_APK_URL="https://github.com/${{ github.repository }}/releases/latest/download/Kazita.apk"
-          sed -i "s|__APK_SIZE_MB__|${{ env.APK_SIZE_MB }} MB|g" _site_dist/index.html
-          sed -i "s|__APK_SHA256__|${{ env.APK_SHA256 }}|g" _site_dist/index.html
-          sed -i "s|__RELEASE_APK_URL__|${RELEASE_APK_URL}|g" _site_dist/index.html
-          sed -i "s|__APP_VERSION_NAME__|${{ env.APP_VERSION_NAME }}|g" _site_dist/index.html
-          sed -i "s|__APP_VERSION_CODE__|${{ env.APP_VERSION_CODE }}|g" _site_dist/index.html
-
-      - name: Verificar que nada sensible quede en la web pública
-        run: |
-          if find _site_dist \( -name "*.keystore" -o -name "*.jks" -o -name "*.base64" -o -name "google-services.json" -o -name ".env*" \) | grep -q .; then
-            echo "ERROR: Hay archivos sensibles en la carpeta pública. Se detiene la publicación." >&2
-            exit 1
-          fi
-
-      - name: Habilitar GitHub Pages
-        continue-on-error: true
-        uses: actions/configure-pages@v5
-
-      - name: Subir artefacto GitHub Pages
-        continue-on-error: true
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site_dist
-
-      - name: Configurar y publicar GitHub Pages
-        id: deployment
-        continue-on-error: true
-        uses: actions/deploy-pages@v4
-
-      - name: Esperar antes del primer reintento
-        if: steps.deployment.outcome == 'failure'
-        run: sleep 15
-
-      - name: Reintentar publicación de GitHub Pages (1)
-        id: deployment_retry_1
-        if: steps.deployment.outcome == 'failure'
-        continue-on-error: true
-        uses: actions/deploy-pages@v4
-
-      - name: Esperar antes del último reintento
-        if: steps.deployment_retry_1.outcome == 'failure'
-        run: sleep 45
-
-      - name: Reintentar publicación de GitHub Pages (2)
-        id: deployment_retry_2
-        if: steps.deployment_retry_1.outcome == 'failure'
-        continue-on-error: true
-        uses: actions/deploy-pages@v4
 
       - name: Limpiar archivos de firma y configuración
         if: always()
