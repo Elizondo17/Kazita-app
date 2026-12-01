@@ -419,6 +419,47 @@ data class AccessSolicitud(
 
 @Keep
 @IgnoreExtraProperties
+data class KazitaHierarchyRequest(
+    @DocumentId val id: String = "",
+    val requestType: String = "NEW_SUB_USER",
+    val requestedParentEmail: String = "",
+    val requestedParentName: String = "",
+    val targetEmail: String = "",
+    val targetUsername: String = "",
+    val suggestedDays: Int = 30,
+    val maxDevices: Int = 1,
+    val notes: String = "",
+    val requestedByUid: String = "",
+    val requestedByEmail: String = "",
+    val status: String = "PENDING",
+    val resolvedByEmail: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaTeamNotification(
+    @DocumentId val id: String = "",
+    val type: String = "SUPERUSER_DIRECT",
+    val priority: String = "INFO",
+    val targetMode: String = "USER",
+    val targetEmail: String = "",
+    val senderEmail: String = "",
+    val senderName: String = "",
+    val senderUid: String = "",
+    val title: String = "",
+    val body: String = "",
+    val actionUrl: String = "",
+    val requiredVersionCode: Int = 0,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class SuperuserInboxNotice(
     @DocumentId val id: String = "",
     val type: String = "NEW_REQUEST",

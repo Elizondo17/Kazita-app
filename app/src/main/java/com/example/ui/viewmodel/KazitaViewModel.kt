@@ -16,7 +16,9 @@ import com.example.data.model.CartLineItem
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaHierarchyRequest
 import com.example.data.model.KazitaRole
+import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
@@ -70,6 +72,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _solicitudes = MutableStateFlow(initialSnapshot.solicitudes)
     val solicitudes: StateFlow<List<AccessSolicitud>> = _solicitudes.asStateFlow()
+
+    private val _hierarchyRequests = MutableStateFlow<List<KazitaHierarchyRequest>>(emptyList())
+    val hierarchyRequests: StateFlow<List<KazitaHierarchyRequest>> = _hierarchyRequests.asStateFlow()
+
+    private val _teamNotifications = MutableStateFlow<List<KazitaTeamNotification>>(emptyList())
+    val teamNotifications: StateFlow<List<KazitaTeamNotification>> = _teamNotifications.asStateFlow()
 
     private val _storeTargetedSolicitudes = MutableStateFlow<List<AccessSolicitud>>(emptyList())
 
@@ -818,6 +826,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
             // 1. App announcements (Phase 4) for everyone
             launch {
+                cloudRepo.observeTeamNotificationsForUser(email, isSuperuser)
+                    .catch { }
+                    .collect { list -> _teamNotifications.value = list }
+            }
+            launch {
                 cloudRepo.observeAnnouncements()
                     .catch { }
                     .collect { list ->
@@ -828,6 +841,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
             // 2. Superuser-only inbox, solicitudes, and platform audit logs
             if (isSuperuser) {
+                launch {
+                    cloudRepo.observeAllHierarchyRequests()
+                        .catch { }
+                        .collect { list -> _hierarchyRequests.value = list }
+                }
                 launch {
                     cloudRepo.observeAllSolicitudes()
                         .catch { }
@@ -1190,6 +1208,80 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Solicitud aprobada: '$cleanName' (${newStore.storeCode}) creada para $cleanEmail."
         }
         return true
+    }
+
+    // Modo Como-On dentro de Kazita, sin CF pagas: hierarchy_requests + team_notifications.
+    fun submitHierarchyRequest(
+        requestType: String,
+        targetEmail: String,
+        targetUsername: String,
+        suggestedDays: Int = 30,
+        maxDevices: Int = 1,
+        notes: String = ""
+    ) {
+        val user = _sessionUser.value
+        if (user == null || !user.isCloudAuthenticated) {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.submitHierarchyRequest(
+                requestType = requestType,
+                parentEmailRaw = KazitaSampleData.SUPERUSER_EMAIL,
+                parentName = KazitaSampleData.SUPERUSER_EMAIL,
+                targetEmailRaw = targetEmail,
+                targetUsername = targetUsername,
+                suggestedDays = suggestedDays,
+                maxDevices = maxDevices,
+                notes = notes
+            )
+            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud enviada. El Superusuario la revisará."
+        }
+    }
+
+    fun approveHierarchyRequest(requestId: String) {
+        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede habilitar."; return }
+        viewModelScope.launch {
+            val req = _hierarchyRequests.value.firstOrNull { it.id == requestId }
+            val res = cloudRepo.approveHierarchyRequest(requestId)
+            if (res.isSuccess && req != null) {
+                // Kazita no usa authorized_users; habilitar = crear store/membership en flujo Kazita existente.
+                cloudRepo.publishTeamNotification(
+                    type = "SUPERUSER_DIRECT",
+                    priority = "IMPORTANT",
+                    targetMode = "USER",
+                    targetEmailRaw = req.targetEmail,
+                    title = "Solicitud aprobada",
+                    body = "Tu acceso fue habilitado por el Superusuario.",
+                    senderNameOverride = "Kazita"
+                )
+            }
+            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud aprobada."
+        }
+    }
+
+    fun rejectHierarchyRequest(requestId: String) {
+        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede rechazar."; return }
+        viewModelScope.launch {
+            val res = cloudRepo.rejectHierarchyRequest(requestId)
+            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud marcada como rechazada."
+        }
+    }
+
+    fun publishSuperuserTeamNotification(targetEmail: String, title: String, body: String) {
+        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario."; return }
+        viewModelScope.launch {
+            val res = cloudRepo.publishTeamNotification(
+                type = "SUPERUSER_DIRECT",
+                priority = "IMPORTANT",
+                targetMode = if (targetEmail.isBlank()) "ALL" else "USER",
+                targetEmailRaw = targetEmail,
+                title = title,
+                body = body,
+                senderNameOverride = "Kazita"
+            )
+            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Aviso enviado dentro de la app."
+        }
     }
 
     fun rejectSolicitud(solicitudId: String, reason: String = "Solicitud rechazada por administración.") {

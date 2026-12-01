@@ -14,11 +14,13 @@ import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.CartLineItem
 import com.example.data.model.GENERAL_POOL_SELLER_ID
+import com.example.data.model.KazitaHierarchyRequest
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreCodeLookup
@@ -52,6 +54,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -797,6 +800,204 @@ class KazitaFirestoreRepository(context: Context) {
             handleFirestoreError(e, OperationType.WRITE, solRef.path)
             Result.failure(e)
         }
+    }
+
+    // ==================== COMO-ON MODE IN KAZITA: hierarchy_requests + team_notifications ====================
+
+    fun observeAllHierarchyRequests(): Flow<List<KazitaHierarchyRequest>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("hierarchy_requests")
+                .snapshots()
+                .map { snap -> snap.toObjects(KazitaHierarchyRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).sortedByDescending { it.createdAtMs } }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "hierarchy_requests", uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMyHierarchyRequests(managerEmailRaw: String): Flow<List<KazitaHierarchyRequest>> = flow {
+        val uid = requireUserId()
+        val managerEmail = managerEmailRaw.trim().lowercase()
+        emitAll(
+            db.collection("hierarchy_requests")
+                .whereEqualTo("requestedByEmail", managerEmail)
+                .snapshots()
+                .map { snap -> snap.toObjects(KazitaHierarchyRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).sortedByDescending { it.createdAtMs } }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, "hierarchy_requests", uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun submitHierarchyRequest(
+        requestType: String,
+        parentEmailRaw: String,
+        parentName: String,
+        targetEmailRaw: String,
+        targetUsername: String,
+        suggestedDays: Int,
+        maxDevices: Int,
+        notes: String
+    ): Result<KazitaHierarchyRequest> {
+        val currentUser = currentFirebaseUser() ?: return Result.failure(IllegalStateException("Inicia sesión con Google primero."))
+        val requesterEmail = currentUser.email?.trim()?.lowercase().orEmpty()
+        val requestedParentEmail = parentEmailRaw.trim().lowercase().ifBlank { requesterEmail }
+        val cleanTargetEmail = targetEmailRaw.trim().lowercase()
+        if (requesterEmail.isBlank()) return Result.failure(IllegalStateException("Tu cuenta Google no devolvió correo."))
+        if (!cleanTargetEmail.contains("@") || cleanTargetEmail.length < 5) return Result.failure(IllegalArgumentException("Ingresa un correo de Google válido."))
+        if (cleanTargetEmail == requestedParentEmail) return Result.failure(IllegalArgumentException("Un usuario no puede asignarse debajo de sí mismo."))
+        val safeType = if (requestType == "LINK_EXISTING_USER") "LINK_EXISTING_USER" else "NEW_SUB_USER"
+        val reqId = "req_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val nowMs = System.currentTimeMillis()
+        val docRef = db.collection("hierarchy_requests").document(reqId)
+        val payload = mapOf(
+            "id" to reqId,
+            "requestType" to safeType,
+            "requestedParentEmail" to requestedParentEmail.take(120),
+            "requestedParentName" to parentName.trim().take(80),
+            "targetEmail" to cleanTargetEmail.take(120),
+            "targetUsername" to targetUsername.trim().ifBlank { cleanTargetEmail.substringBefore("@") }.take(80),
+            "suggestedDays" to suggestedDays.coerceIn(1, 3650),
+            "maxDevices" to maxDevices.coerceIn(1, 5),
+            "notes" to notes.trim().take(300),
+            "requestedByUid" to currentUser.uid.take(128),
+            "requestedByEmail" to requesterEmail.take(120),
+            "status" to "PENDING",
+            "resolvedByEmail" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            requireUserId()
+            docRef.set(payload).await()
+            Result.success(
+                KazitaHierarchyRequest(
+                    id = reqId,
+                    requestType = safeType,
+                    requestedParentEmail = requestedParentEmail.take(120),
+                    requestedParentName = parentName.trim().take(80),
+                    targetEmail = cleanTargetEmail.take(120),
+                    targetUsername = targetUsername.trim().ifBlank { cleanTargetEmail.substringBefore("@") }.take(80),
+                    suggestedDays = suggestedDays.coerceIn(1, 3650),
+                    maxDevices = maxDevices.coerceIn(1, 5),
+                    notes = notes.trim().take(300),
+                    requestedByUid = currentUser.uid.take(128),
+                    requestedByEmail = requesterEmail.take(120),
+                    status = "PENDING",
+                    resolvedByEmail = "",
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /** Kazita adaptation of Como-On approveHierarchyRequestAndEnable: no authorized_users; enable = Kazita stores/members/owner_claims elsewhere. */
+    suspend fun approveHierarchyRequest(requestId: String): Result<Unit> {
+        val reqRef = db.collection("hierarchy_requests").document(requestId)
+        return try {
+            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
+            reqRef.update(
+                mapOf(
+                    "status" to "APPROVED",
+                    "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, reqRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectHierarchyRequest(requestId: String): Result<Unit> {
+        val reqRef = db.collection("hierarchy_requests").document(requestId)
+        return try {
+            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
+            reqRef.update(
+                mapOf(
+                    "status" to "REJECTED",
+                    "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, reqRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishTeamNotification(
+        type: String,
+        priority: String,
+        targetMode: String,
+        targetEmailRaw: String,
+        title: String,
+        body: String,
+        actionUrl: String = "",
+        requiredVersionCode: Int = 0,
+        senderNameOverride: String = ""
+    ): Result<Unit> {
+        val currentFbUser = currentFirebaseUser() ?: return Result.failure(IllegalStateException("Inicia sesión con Google antes de enviar avisos."))
+        val senderEmail = currentFbUser.email?.trim()?.lowercase().orEmpty()
+        val cleanTargetEmail = if (targetMode == "USER") targetEmailRaw.trim().lowercase() else ""
+        val notifId = "ntf_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val docRef = db.collection("team_notifications").document(notifId)
+        val payload = mapOf(
+            "id" to notifId,
+            "type" to type,
+            "priority" to priority,
+            "targetMode" to targetMode,
+            "targetEmail" to cleanTargetEmail,
+            "senderEmail" to senderEmail,
+            "senderName" to senderNameOverride.trim().ifBlank { currentFbUser.displayName?.trim().orEmpty() }.ifBlank { senderEmail.substringBefore("@") }.take(80),
+            "senderUid" to currentFbUser.uid.take(128),
+            "title" to title.trim().take(120),
+            "body" to body.trim().take(1000),
+            "actionUrl" to actionUrl.trim().take(500),
+            "requiredVersionCode" to requiredVersionCode.coerceIn(0, 100000),
+            "createdAtMs" to System.currentTimeMillis(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            requireUserId()
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeTeamNotificationsForUser(viewerEmailRaw: String, isSuperuser: Boolean): Flow<List<KazitaTeamNotification>> = flow {
+        val uid = requireUserId()
+        val cleanEmail = viewerEmailRaw.trim().lowercase()
+        emitAll(
+            db.collection("team_notifications").snapshots().map { snap ->
+                snap.toObjects(KazitaTeamNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { it.targetMode == "ALL" || it.targetEmail == cleanEmail || it.senderEmail == cleanEmail || (isSuperuser && it.senderEmail == KazitaSampleData.SUPERUSER_EMAIL) }
+                    .sortedByDescending { it.createdAtMs }
+            }.catch { error ->
+                logFlowError(error, OperationType.LIST, "team_notifications", uid)
+                throw error
+            }
+        )
     }
 
     suspend fun rejectSolicitud(solicitudId: String, reason: String): Result<Unit> {

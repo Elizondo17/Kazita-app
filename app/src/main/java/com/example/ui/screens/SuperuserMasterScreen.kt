@@ -119,6 +119,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var showCreateStoreDialog by remember { mutableStateOf(false) }
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
+    val hierarchyRequests by viewModel.hierarchyRequests.collectAsState()
+    val teamNotifications by viewModel.teamNotifications.collectAsState()
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
 
     val pendingSolsCount = solicitudes.count { it.status == SolicitudStatus.PENDIENTE }
