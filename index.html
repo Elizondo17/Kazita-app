@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kazita: descarga la app para Android</title>
+<meta name="description" content="Kazita te ayuda a llevar tu tienda: inventario, ventas y ganancias, con acceso para tu equipo según su rol.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#EDF3F1; --ink:#12231F; --muted:#4C625C; --line:#C9D8D3;
+  --brand:#0F766E; --on-brand:#FFFFFF; --tag:#F2B544; --card:#FFFFFF;
+  color-scheme:light dark;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0E1917; --ink:#E6F1EE; --muted:#9DB5AE; --line:#24403A; --brand:#2BB3A3; --on-brand:#06201C; --card:#13241F;}
+}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.6 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:560px;margin:0 auto;padding:48px 22px 64px}
+h1{margin:0;font-weight:800;font-size:clamp(64px,22vw,112px);line-height:.92;letter-spacing:-.045em}
+.lead{margin:20px 0 0;font-size:20px;line-height:1.45;max-width:30ch}
+.get{position:relative;display:flex;align-items:center;justify-content:center;gap:10px;margin:32px 0 10px;padding:18px 24px 18px 48px;background:var(--brand);color:var(--on-brand);font:inherit;font-weight:800;font-size:20px;text-decoration:none;border-radius:16px;border:0;width:100%}
+.get::before{content:"";position:absolute;left:18px;top:50%;width:14px;height:14px;margin-top:-7px;border-radius:50%;background:var(--tag);box-shadow:inset 0 0 0 3px var(--bg)}
+.get:focus-visible,.share:focus-visible,summary:focus-visible{outline:3px solid var(--tag);outline-offset:3px}
+.meta{margin:0;color:var(--muted);font-size:15px}
+.share{margin-top:18px;padding:10px 0;background:none;border:0;border-bottom:2px solid var(--brand);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
+h2{margin:56px 0 12px;font-size:26px;font-weight:800;letter-spacing:-.02em;line-height:1.15}
+dl{margin:0}
+dt{margin-top:18px;font-weight:800}
+dd{margin:2px 0 0;color:var(--muted)}
+dl>div{padding-top:2px;border-top:1px solid var(--line)}
+ol{margin:0;padding-left:22px}
+li{margin:10px 0;padding-left:4px}
+li::marker{font-weight:800;color:var(--brand)}
+.note{margin-top:18px;padding:14px 16px;background:var(--card);border-left:4px solid var(--tag);border-radius:8px;font-size:15px;color:var(--muted)}
+details{margin-top:48px;color:var(--muted);font-size:14px}
+summary{cursor:pointer;font-weight:600}
+code{display:block;margin-top:8px;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+footer{margin-top:40px;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Kazita</h1>
+  <p class="lead">Lleva tu tienda en el celular: inventario, ventas y ganancias, con acceso para todo tu equipo.</p>
+
+  <a class="get" href="__RELEASE_APK_URL__" download="Kazita.apk">Descargar Kazita para Android</a>
+  <p class="meta">Versión __APP_VERSION_NAME__ (compilación __APP_VERSION_CODE__). Tamaño __APK_SIZE_MB__. Gratis.</p>
+  <button class="share" id="share" type="button">Compartir esta página</button>
+
+  <h2>Qué puedes hacer</h2>
+  <dl>
+    <div><dt>Controlar tu inventario</dt><dd>Sabe qué tienes en stock y qué se está acabando.</dd></div>
+    <div><dt>Registrar ventas y ganancias</dt><dd>Anota cada venta y revisa cuánto está ganando tu tienda.</dd></div>
+    <div><dt>Trabajar en equipo</dt><dd>Dueños, administradores y vendedores. Cada persona ve solo lo que le corresponde.</dd></div>
+    <div><dt>Ocultar valores sensibles</dt><dd>Desde Configuración puedes ocultar ganancias y stock cuando alguien más mira tu pantalla.</dd></div>
+    <div><dt>Entrar con tu correo de Google</dt><dd>Si es tu primera vez, tu solicitud se revisa antes de activar tu acceso.</dd></div>
+  </dl>
+
+  <h2>Cómo instalarla</h2>
+  <ol>
+    <li>Pulsa Descargar y guarda el archivo Kazita.apk.</li>
+    <li>Ábrelo. Si Android lo pide, permite instalar apps desde este navegador.</li>
+    <li>Si aparece el aviso de Play Protect, pulsa Analizar o Instalar de todas formas.</li>
+    <li>Abre Kazita y toca Continuar con Google.</li>
+  </ol>
+  <p class="note">Kazita se instala directo desde esta página, no desde Google Play, por eso Android muestra esos avisos. Si ya tenías una versión anterior firmada distinto, desinstálala primero.</p>
+
+  <details>
+    <summary>Verificar la descarga</summary>
+    <code>SHA-256: __APK_SHA256__</code>
+  </details>
+
+  <footer>Kazita, versión __APP_VERSION_NAME__.</footer>
+</main>
+<script>
+document.getElementById("share").addEventListener("click", async function () {
+  var data = { title: "Kazita", text: "Descarga Kazita para Android:", url: location.href };
+  try {
+    if (navigator.share) { await navigator.share(data); }
+    else { await navigator.clipboard.writeText(location.href); this.textContent = "Enlace copiado"; }
+  } catch (e) {}
+});
+</script>
+</body>
+</html>
