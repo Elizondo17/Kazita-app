@@ -203,8 +203,28 @@ jobs:
           path: _site_dist
 
       - name: Configurar y publicar GitHub Pages
-        continue-on-error: true
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Esperar antes del primer reintento
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 15
+
+      - name: Reintentar publicación de GitHub Pages (1)
+        id: deployment_retry_1
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Esperar antes del último reintento
+        if: steps.deployment_retry_1.outcome == 'failure'
+        run: sleep 45
+
+      - name: Reintentar publicación de GitHub Pages (2)
+        id: deployment_retry_2
+        if: steps.deployment_retry_1.outcome == 'failure'
+        continue-on-error: true
         uses: actions/deploy-pages@v4
 
       - name: Limpiar archivos de firma y configuración
