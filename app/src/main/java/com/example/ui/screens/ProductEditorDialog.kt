@@ -360,7 +360,7 @@ fun ProductEditorDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Permitir encargo sin stock", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Solo dueño o administrador • Muestra 'Por encargo' al agotarse", color = brand.textMuted, fontSize = 11.sp)
+                                    Text("Solo dueño • Muestra 'Por encargo' al agotarse", color = brand.textMuted, fontSize = 11.sp)
                                 }
                                 Switch(
                                     checked = allowPreOrder,

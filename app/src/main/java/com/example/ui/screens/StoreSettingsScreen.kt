@@ -108,6 +108,7 @@ fun StoreSettingsScreen(
 
     val currentStore = store ?: return
     val isAdmin = session?.role?.isStoreManager == true
+    val isSuperuser = session?.role == com.example.data.model.KazitaRole.SUPERUSER
     val canManageOwnersAndAdmins = session?.role?.canManageOwnersAndAdmins == true
     val myMemberProfile = members.firstOrNull {
         it.email.equals(session?.email, ignoreCase = true) || it.id == session?.activeMemberId
@@ -155,7 +156,8 @@ fun StoreSettingsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(brand.background),
+            .background(brand.background)
+            .testTag("settings_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -355,6 +357,11 @@ fun StoreSettingsScreen(
             items(pendingStoreSolicitudes, key = { it.id }) { sol ->
                 StoreSolicitudReviewCard(
                     solicitud = sol,
+                    allowedRoles = if (isSuperuser) {
+                        StoreMemberRole.entries
+                    } else {
+                        listOf(StoreMemberRole.ADMIN, StoreMemberRole.SELLER)
+                    },
                     onApprove = { role -> viewModel.approveStoreSolicitudByOwner(sol, role) },
                     onReject = { viewModel.rejectStoreSolicitudByOwner(sol.id) }
                 )
@@ -738,6 +745,25 @@ fun StoreSettingsScreen(
                 border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val canAddOwner = isSuperuser && ownersCount < currentStore.maxOwners
+                val canAddAdmin = (isSuperuser || canManageOwnersAndAdmins) && adminsCount < currentStore.maxAdmins
+                val canAddSeller = isAdmin && sellersCount < currentStore.maxSellers
+                val canAddAny = when {
+                    isSuperuser -> canAddOwner || canAddAdmin || canAddSeller
+                    canManageOwnersAndAdmins -> canAddAdmin || canAddSeller
+                    else -> canAddSeller
+                }
+                val cupoMensaje = when {
+                    !isAdmin -> null
+                    canAddAny -> null
+                    !canManageOwnersAndAdmins ->
+                        "Cupo de vendedores lleno ($sellersCount de ${currentStore.maxSellers}). Contacta al Superusuario para aumentar el límite."
+                    isSuperuser ->
+                        "Cupo de equipo completo ($ownersCount de ${currentStore.maxOwners} dueños, $adminsCount de ${currentStore.maxAdmins} admins, $sellersCount de ${currentStore.maxSellers} vendedores)."
+                    else ->
+                        "Cupo lleno ($adminsCount de ${currentStore.maxAdmins} admins, $sellersCount de ${currentStore.maxSellers} vendedores). Contacta al Superusuario para aumentar el límite."
+                }
+
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -755,32 +781,19 @@ fun StoreSettingsScreen(
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = if (isAdmin) {
-                                    "Dueños: $ownersCount/${currentStore.maxOwners} • Admins: $adminsCount/${currentStore.maxAdmins} • Vend.: $sellersCount/${currentStore.maxSellers}"
-                                } else {
-                                    "Solo ves tu propio perfil asignado en ${currentStore.name}"
+                                text = when {
+                                    !isAdmin -> "Solo ves tu propio perfil asignado en ${currentStore.name}"
+                                    isSuperuser -> "Dueños: $ownersCount de ${currentStore.maxOwners} • Admins: $adminsCount de ${currentStore.maxAdmins} • Vend.: $sellersCount de ${currentStore.maxSellers}"
+                                    canManageOwnersAndAdmins -> "Admins: $adminsCount de ${currentStore.maxAdmins} • Vendedores: $sellersCount de ${currentStore.maxSellers}"
+                                    else -> "Vendedores: $sellersCount de ${currentStore.maxSellers}"
                                 },
                                 color = brand.textSecondary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("team_quota_summary_text")
                             )
                         }
                         if (isAdmin) {
-                            val canAddAdmin = adminsCount < currentStore.maxAdmins
-                            val canAddOwner = ownersCount < currentStore.maxOwners
-                            val canAddSeller = sellersCount < currentStore.maxSellers
-                            val canAddAny = if (canManageOwnersAndAdmins) {
-                                canAddAdmin || canAddOwner
-                            } else {
-                                canAddSeller
-                            }
-                            val cupoMensaje = if (!canManageOwnersAndAdmins && !canAddSeller) {
-                                "Cupo de vendedores alcanzado ($sellersCount/${currentStore.maxSellers}). Contacta al Superusuario para aumentar el límite."
-                            } else if (canManageOwnersAndAdmins && !canAddAny) {
-                                "Cupo de administradores y dueños alcanzado. Contacta al Superusuario para aumentar el límite."
-                            } else if (canManageOwnersAndAdmins && !canAddAdmin && !canAddOwner) {
-                                "Cupo de equipo alcanzado. Contacta al Superusuario para aumentar el límite."
-                            } else null
                             Button(
                                 onClick = {
                                     if (canAddAny) {
@@ -790,7 +803,8 @@ fun StoreSettingsScreen(
                                 },
                                 enabled = canAddAny,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (canAddAny) brand.primary else brand.surfaceVariant
+                                    containerColor = brand.primary,
+                                    disabledContainerColor = brand.surfaceVariant
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -801,23 +815,28 @@ fun StoreSettingsScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Agregar", color = if (canAddAny) brand.onPrimary else brand.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
-                            cupoMensaje?.let {
-                                Text(
-                                    text = it,
-                                    color = brand.errorRed,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
                         }
+                    }
+                    cupoMensaje?.let {
+                        Text(
+                            text = it,
+                            color = brand.errorRed,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("team_quota_full_message")
+                        )
                     }
                 }
             }
         }
 
         items(members, key = { it.id }) { member ->
-            val canModifyMember = isAdmin && (canManageOwnersAndAdmins || member.role == StoreMemberRole.SELLER)
+            val canModifyMember = when {
+                isSuperuser -> true
+                canManageOwnersAndAdmins -> member.role != StoreMemberRole.OWNER
+                isAdmin -> member.role == StoreMemberRole.SELLER
+                else -> false
+            }
             val isPrimaryOwner = member.email.equals(currentStore.ownerEmail, ignoreCase = true)
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -976,10 +995,23 @@ fun StoreSettingsScreen(
     }
 
     if (showMemberDialog) {
-        val allowedRoles = if (canManageOwnersAndAdmins) {
-            StoreMemberRole.entries
+        val ownersCount = members.count { it.active && it.role == StoreMemberRole.OWNER }
+        val adminsCount = members.count { it.active && it.role == StoreMemberRole.ADMIN }
+        val sellersCount = members.count { it.active && it.role == StoreMemberRole.SELLER }
+        val allowedRoles = if (editingMember != null) {
+            when {
+                isSuperuser -> StoreMemberRole.entries
+                canManageOwnersAndAdmins -> listOf(StoreMemberRole.ADMIN, StoreMemberRole.SELLER)
+                else -> listOf(StoreMemberRole.SELLER)
+            }
         } else {
-            listOf(StoreMemberRole.SELLER)
+            buildList {
+                if (isSuperuser && ownersCount < currentStore.maxOwners) add(StoreMemberRole.OWNER)
+                if ((isSuperuser || canManageOwnersAndAdmins) && adminsCount < currentStore.maxAdmins) add(StoreMemberRole.ADMIN)
+                if (isAdmin && sellersCount < currentStore.maxSellers) add(StoreMemberRole.SELLER)
+            }.ifEmpty {
+                listOf(StoreMemberRole.SELLER)
+            }
         }
         TeamMemberDialog(
             initial = editingMember,

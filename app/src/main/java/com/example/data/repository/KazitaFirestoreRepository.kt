@@ -323,11 +323,18 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    suspend fun hasSuperuserDocument(uid: String): Boolean {
+        if (!isFirebaseAvailable() || uid.isBlank() || currentFirebaseUser() == null) return false
+        return runCatching {
+            db.collection("superusers").document(uid).get().await().exists()
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchAuthorizedStoresOnce(isSuperuser: Boolean, userEmail: String): List<StoreSummary> {
         if (!isFirebaseAvailable() || currentFirebaseUser() == null) return emptyList()
         val normalizedEmail = userEmail.trim().lowercase()
         return runCatching {
-            val query = if (isSuperuser && normalizedEmail == KazitaSampleData.SUPERUSER_EMAIL) {
+            val query = if (isSuperuser) {
                 db.collection("stores")
             } else {
                 db.collection("stores").whereArrayContains("memberEmails", normalizedEmail)
@@ -340,7 +347,7 @@ class KazitaFirestoreRepository(context: Context) {
         val uid = requireUserId()
         val normalizedEmail = userEmail.trim().lowercase()
         val path = "stores"
-        val query = if (isSuperuser && normalizedEmail == KazitaSampleData.SUPERUSER_EMAIL) {
+        val query = if (isSuperuser) {
             db.collection("stores")
         } else {
             db.collection("stores").whereArrayContains("memberEmails", normalizedEmail)
@@ -660,213 +667,120 @@ class KazitaFirestoreRepository(context: Context) {
         }.getOrDefault(false)
     }
 
-    suspend fun approveHierarchyRequestAndEnable(
-        requestId: String,
-        storeId: String,
-        userUid: String,
-        userEmail: String,
-        userDisplayName: String,
-        roleRaw: String = "SELLER"
+    suspend fun createStoreForApprovedSolicitud(
+        solicitud: AccessSolicitud,
+        store: StoreSummary,
+        initialOwner: StoreMember
     ): Result<Unit> {
-        val reqRef = db.collection("hierarchy_requests").document(requestId)
-        val memberRef = db.collection("stores").document(storeId).collection("members").document(userUid)
-        val notifRef = db.collection("team_notifications").document("ntf_${UUID.randomUUID().toString().replace("-", "").take(16)}")
-        val adminUser = currentFirebaseUser()
-        val adminEmail = adminUser?.email?.trim()?.lowercase().orEmpty()
-        val adminUid = adminUser?.uid.orEmpty()
+        val currentFbUser = currentFirebaseUser()
+            ?: return Result.failure(IllegalStateException("Inicia sesión con Google de Superusuario."))
+        val actorEmail = currentFbUser.email?.trim()?.lowercase().orEmpty()
+        val storeRef = db.collection("stores").document(store.id)
+        val ownerEmail = store.ownerEmail.trim().lowercase()
+        val ownerMemberRef = storeRef.collection("members").document(initialOwner.id)
+        val claimRef = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail))
+        val storeCode = store.effectiveStoreCode()
+        val codeRef = db.collection("store_codes").document(storeCode)
+        val solRef = db.collection("solicitudes").document(solicitud.id)
+        val notifId = "ntf_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val notifRef = db.collection("team_notifications").document(notifId)
+        val sellerCode = initialOwner.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
         val nowMs = System.currentTimeMillis()
+        val batchWritePaths = listOf(storeRef.path, ownerMemberRef.path, codeRef.path, claimRef.path, solRef.path, notifRef.path)
 
-        // Leer la solicitud antes de aprobar: fallar si no está pendiente (evitar doble aprobación)
-        val reqSnap = reqRef.get().await()
-        if (!reqSnap.exists()) {
-            return Result.failure(IllegalStateException("La solicitud $requestId no existe."))
-        }
-        val status = reqSnap.getString("status") ?: ""
-        if (status != "PENDING") {
-            return Result.failure(IllegalStateException("La solicitud $requestId ya fue procesada (estado: $status)."))
-        }
-
-        val batch = db.batch()
-        batch.set(
-            reqRef,
-            mapOf(
-                "status" to "APPROVED",
-                "approvedBy" to adminUid,
-                "approvedByEmail" to adminEmail,
-                "approvedAtMs" to nowMs,
-                "updatedAt" to FieldValue.serverTimestamp()
-            ),
-            SetOptions.merge()
-        )
-        batch.set(
-            memberRef,
-            mapOf(
-                "storeId" to storeId,
-                "uid" to userUid,
-                "name" to userDisplayName.trim().take(60),
-                "email" to userEmail.trim().lowercase().take(120),
-                "roleRaw" to roleRaw,
-                "enabled" to true,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        )
-        val cleanTargetEmail = userEmail.trim().lowercase()
-        batch.set(
-            notifRef,
-            mapOf(
-                "id" to notifRef.id,
-                "type" to "SUPERUSER_DIRECT",
-                "priority" to "IMPORTANT",
-                "targetMode" to "USER",
-                "targetEmail" to cleanTargetEmail,
-                "senderEmail" to adminEmail,
-                "senderName" to (adminUser?.displayName?.trim() ?: adminEmail.substringBefore("@")).take(80),
-                "senderUid" to adminUid.take(128),
-                "title" to "Solicitud aprobada",
-                "body" to "Tu acceso a Kazita ha sido aprobado como $roleRaw.",
-                "actionUrl" to "",
-                "requiredVersionCode" to 0,
-                "createdAtMs" to nowMs,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        )
         return try {
             requireUserId()
+            val claimSnap = claimRef.get().await()
+            if (claimSnap.exists() && claimSnap.getString("storeId") != store.id) {
+                return Result.failure(
+                    IllegalStateException("El correo $ownerEmail ya pertenece a otra tienda. Colección=owner_claims documento=${claimRef.path}.")
+                )
+            }
+            val normalizedStore = store.copy(storeCode = storeCode)
+            val batch = db.batch()
+            batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
+            batch.set(
+                ownerMemberRef,
+                mapOf(
+                    "storeId" to normalizedStore.id,
+                    "uid" to initialOwner.uid.take(128),
+                    "name" to initialOwner.name.trim().ifBlank { ownerEmail.substringBefore("@") }.take(60),
+                    "email" to ownerEmail.take(120),
+                    "roleRaw" to StoreMemberRole.OWNER.name,
+                    "whatsappPhone" to initialOwner.whatsappPhone.trim().take(30),
+                    "sellerCode" to sellerCode,
+                    "catalogCode" to initialOwner.catalogCode.ifBlank { sellerCode }.trim().take(30),
+                    "active" to true,
+                    "enabled" to true,
+                    "todaySalesTotal" to 0.0,
+                    "todayFixedProfitTotal" to 0.0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                codeRef,
+                mapOf(
+                    "storeCode" to storeCode,
+                    "storeId" to normalizedStore.id,
+                    "storeName" to normalizedStore.name.trim().take(60),
+                    "ownerEmails" to normalizedStore.resolvedOwnerEmails(),
+                    "active" to normalizedStore.active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                claimRef,
+                mapOf(
+                    "email" to ownerEmail,
+                    "storeId" to normalizedStore.id,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                solRef,
+                mapOf(
+                    "estado" to "aprobada",
+                    "assignedStoreId" to normalizedStore.id,
+                    "motivoRechazo" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                notifRef,
+                mapOf(
+                    "id" to notifId,
+                    "type" to "SUPERUSER_DIRECT",
+                    "priority" to "IMPORTANT",
+                    "targetMode" to "USER",
+                    "targetEmail" to ownerEmail,
+                    "senderEmail" to actorEmail,
+                    "senderName" to "Kazita",
+                    "senderUid" to currentFbUser.uid.take(128),
+                    "title" to "Tienda habilitada en Kazita",
+                    "body" to "Tu tienda ${normalizedStore.name} (${storeCode}) ya fue aprobada.",
+                    "actionUrl" to "",
+                    "requiredVersionCode" to 0,
+                    "read" to false,
+                    "createdAtMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, reqRef.path)
-            Result.failure(e)
+            val json = handleFirestoreError(e, OperationType.WRITE, batchWritePaths.joinToString(";"))
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
-    }
-
-    suspend fun addSellerWithQuota(
-        storeId: String,
-        memberId: String,
-        userUid: String,
-        userEmail: String,
-        userDisplayName: String
-    ): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
-        val memberRef = storeRef.collection("members").document(memberId)
-        return db.runTransaction { transaction ->
-            val storeSnap = transaction.get(storeRef)
-            if (!storeSnap.exists()) {
-                throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
-            }
-            val currentSellers = storeSnap.getLong("currentSellersCount") ?: 0L
-            val maxSellers = storeSnap.getLong("maxSellers") ?: 0L
-            if (currentSellers >= maxSellers) {
-                throw FirebaseFirestoreException("Cupo de vendedores alcanzado para la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
-            }
-            transaction.set(
-                memberRef,
-                mapOf(
-                    "storeId" to storeId,
-                    "uid" to userUid,
-                    "name" to userDisplayName.trim().take(60),
-                    "email" to userEmail.trim().lowercase().take(120),
-                    "roleRaw" to "SELLER",
-                    "enabled" to true,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            )
-            transaction.update(storeRef, mapOf("currentSellersCount" to FieldValue.increment(1L)))
-            null
-        }.let { Result.success(Unit) }
-    }
-
-    suspend fun addAdminWithQuota(
-        storeId: String,
-        memberId: String,
-        userUid: String,
-        userEmail: String,
-        userDisplayName: String
-    ): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
-        val memberRef = storeRef.collection("members").document(memberId)
-        return db.runTransaction { transaction ->
-            val storeSnap = transaction.get(storeRef)
-            if (!storeSnap.exists()) {
-                throw FirebaseFirestoreException("La tienda $storeId no existe.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
-            }
-            val currentAdmins = storeSnap.getLong("currentAdminsCount") ?: 0L
-            val maxAdmins = storeSnap.getLong("maxAdmins") ?: 0L
-            if (currentAdmins >= maxAdmins) {
-                throw FirebaseFirestoreException("Cupo de administradores alcanzado para la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED)
-            }
-            transaction.set(
-                memberRef,
-                mapOf(
-                    "storeId" to storeId,
-                    "uid" to userUid,
-                    "name" to userDisplayName.trim().take(60),
-                    "email" to userEmail.trim().lowercase().take(120),
-                    "roleRaw" to "ADMIN",
-                    "enabled" to true,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            )
-            transaction.update(storeRef, mapOf("currentAdminsCount" to FieldValue.increment(1L)))
-            null
-        }.let { Result.success(Unit) }
-    }
-
-    suspend fun removeSellerWithQuota(
-        storeId: String,
-        memberId: String,
-        userUid: String
-    ): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
-        val memberRef = storeRef.collection("members").document(memberId)
-        return db.runTransaction { transaction ->
-            val memberSnap = transaction.get(memberRef)
-            if (!memberSnap.exists()) {
-                throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
-            }
-            val role = memberSnap.getString("roleRaw") ?: ""
-            if (role != "SELLER") {
-                throw FirebaseFirestoreException("El miembro $memberId no es vendedor (rol: $role).", com.google.firebase.firestore.FirebaseFirestoreException.Code.INVALID_ARGUMENT)
-            }
-            transaction.delete(memberRef)
-            transaction.update(storeRef, mapOf("currentSellersCount" to FieldValue.increment(-1L)))
-            null
-        }.let { Result.success(Unit) }
-    }
-
-    suspend fun removeAdminWithQuota(
-        storeId: String,
-        memberId: String,
-        userUid: String
-    ): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
-        val memberRef = storeRef.collection("members").document(memberId)
-        return db.runTransaction { transaction ->
-            val memberSnap = transaction.get(memberRef)
-            if (!memberSnap.exists()) {
-                throw FirebaseFirestoreException("El miembro $memberId no existe en la tienda $storeId.", com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND)
-            }
-            val role = memberSnap.getString("roleRaw") ?: ""
-            if (role != "ADMIN") {
-                throw FirebaseFirestoreException("El miembro $memberId no es administrador (rol: $role).", com.google.firebase.firestore.FirebaseFirestoreException.Code.INVALID_ARGUMENT)
-            }
-            transaction.delete(memberRef)
-            transaction.update(storeRef, mapOf("currentAdminsCount" to FieldValue.increment(-1L)))
-            null
-        }.let { Result.success(Unit) }
     }
 
     suspend fun rejectHierarchyRequest(requestId: String): Result<Unit> {
         val reqRef = db.collection("hierarchy_requests").document(requestId)
         return try {
-            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
+            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google.")
             reqRef.update(
                 mapOf(
                     "status" to "REJECTED",
@@ -907,20 +821,20 @@ class KazitaFirestoreRepository(context: Context) {
                 }
             }
             val batch = db.batch()
-            batch.update(
-                storeRef,
-                mapOf(
-                    "ownerEmails" to updatedStore.ownerEmails,
-                    "adminEmails" to updatedStore.adminEmails,
-                    "sellerEmails" to updatedStore.sellerEmails,
-                    "memberEmails" to updatedStore.memberEmails,
-                    "currentOwnersCount" to updatedStore.currentOwnersCount,
-                    "currentAdminsCount" to updatedStore.currentAdminsCount,
-                    "currentSellersCount" to updatedStore.currentSellersCount,
-                    "updatedAtMs" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val storeUpdateMap = mutableMapOf<String, Any>(
+                "adminEmails" to updatedStore.adminEmails,
+                "sellerEmails" to updatedStore.sellerEmails,
+                "memberEmails" to updatedStore.memberEmails,
+                "currentAdminsCount" to updatedStore.currentAdminsCount,
+                "currentSellersCount" to updatedStore.currentSellersCount,
+                "updatedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (ownerClaimOp != OwnerClaimOp.NONE || newMember.role == StoreMemberRole.OWNER) {
+                storeUpdateMap["ownerEmails"] = updatedStore.ownerEmails
+                storeUpdateMap["currentOwnersCount"] = updatedStore.currentOwnersCount
+            }
+            batch.update(storeRef, storeUpdateMap)
             batch.set(
                 memberRef,
                 mapOf(
@@ -928,11 +842,12 @@ class KazitaFirestoreRepository(context: Context) {
                     "uid" to newMember.uid.take(128),
                     "name" to newMember.name.trim().take(60),
                     "email" to cleanEmail.take(120),
-                    "roleRaw" to newMember.roleRaw,
+                    "roleRaw" to newMember.role.name,
                     "whatsappPhone" to newMember.whatsappPhone.trim().take(30),
                     "sellerCode" to sellerCode.take(16),
                     "catalogCode" to newMember.catalogCode.ifBlank { sellerCode }.trim().take(30),
                     "active" to newMember.active,
+                    "enabled" to newMember.enabled,
                     "todaySalesTotal" to 0.0,
                     "todayFixedProfitTotal" to 0.0,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -1036,6 +951,8 @@ class KazitaFirestoreRepository(context: Context) {
             "targetStoreId" to targetStoreId.trim().take(100),
             "status" to "PENDING",
             "resolvedByEmail" to "",
+            "approvedBy" to "",
+            "approvedAtMs" to 0L,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -1070,23 +987,195 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    /** Kazita adaptation of Como-On approveHierarchyRequestAndEnable: no authorized_users; enable = Kazita stores/members/owner_claims elsewhere. */
-    suspend fun approveHierarchyRequest(requestId: String): Result<Unit> {
+    suspend fun approveHierarchyRequestAndEnable(
+        requestId: String,
+        storeId: String = "",
+        roleRaw: String = StoreMemberRole.SELLER.name,
+        memberName: String = "",
+        whatsappPhone: String = ""
+    ): Result<StoreMember> {
         val reqRef = db.collection("hierarchy_requests").document(requestId)
         return try {
-            val adminUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google de Superusuario.")
-            reqRef.update(
+            val actorUser = currentFirebaseUser() ?: throw IllegalStateException("Inicia sesión con Google primero.")
+            val actorEmail = actorUser.email?.trim()?.lowercase().orEmpty()
+            val reqSnap = reqRef.get().await()
+            if (!reqSnap.exists()) {
+                return Result.failure(IllegalStateException("Solicitud no encontrada ($requestId)."))
+            }
+            val currentStatus = reqSnap.getString("status").orEmpty()
+            if (currentStatus != "PENDING") {
+                return Result.failure(IllegalStateException("La solicitud no está en estado PENDING (estado actual: $currentStatus)."))
+            }
+
+            val resolvedRole = StoreMemberRole.fromRaw(roleRaw)
+            val resolvedStoreId = storeId.trim().ifBlank { reqSnap.getString("targetStoreId").orEmpty().trim() }
+            if (resolvedStoreId.isBlank()) {
+                return Result.failure(IllegalStateException("La solicitud no tiene tienda destino asignada."))
+            }
+            val targetEmail = reqSnap.getString("targetEmail").orEmpty().trim().lowercase()
+            val resolvedName = memberName.trim()
+                .ifBlank { reqSnap.getString("targetUsername").orEmpty().trim() }
+                .ifBlank { targetEmail.substringBefore("@") }
+                .take(60)
+            val storeRef = db.collection("stores").document(resolvedStoreId)
+            val storeSnap = storeRef.get().await()
+            if (!storeSnap.exists()) {
+                return Result.failure(IllegalStateException("La tienda destino $resolvedStoreId no existe."))
+            }
+
+            @Suppress("UNCHECKED_CAST")
+            val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }.toMutableList()
+            @Suppress("UNCHECKED_CAST")
+            val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }.toMutableList()
+            @Suppress("UNCHECKED_CAST")
+            val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }.toMutableList()
+            @Suppress("UNCHECKED_CAST")
+            val memberEmails = ((storeSnap.get("memberEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }.toMutableList()
+
+            val currentOwners = (storeSnap.getLong("currentOwnersCount") ?: ownerEmails.size.toLong()).toInt()
+            val currentAdmins = (storeSnap.getLong("currentAdminsCount") ?: adminEmails.size.toLong()).toInt()
+            val currentSellers = (storeSnap.getLong("currentSellersCount") ?: sellerEmails.size.toLong()).toInt()
+            val maxOwners = (storeSnap.getLong("maxOwners") ?: 2L).toInt()
+            val maxAdmins = (storeSnap.getLong("maxAdmins") ?: 2L).toInt()
+            val maxSellers = (storeSnap.getLong("maxSellers") ?: 5L).toInt()
+
+            var nextOwners = currentOwners
+            var nextAdmins = currentAdmins
+            var nextSellers = currentSellers
+            when (resolvedRole) {
+                StoreMemberRole.OWNER -> {
+                    if (targetEmail !in ownerEmails) {
+                        if (currentOwners >= maxOwners) {
+                            return Result.failure(IllegalStateException("Cupo de Dueños lleno ($currentOwners de $maxOwners)."))
+                        }
+                        ownerEmails.add(targetEmail)
+                        nextOwners = currentOwners + 1
+                    }
+                }
+                StoreMemberRole.ADMIN -> {
+                    if (targetEmail !in adminEmails) {
+                        if (currentAdmins >= maxAdmins) {
+                            return Result.failure(IllegalStateException("Cupo de Administradores lleno ($currentAdmins de $maxAdmins)."))
+                        }
+                        adminEmails.add(targetEmail)
+                        nextAdmins = currentAdmins + 1
+                    }
+                }
+                StoreMemberRole.SELLER -> {
+                    if (targetEmail !in sellerEmails) {
+                        if (currentSellers >= maxSellers) {
+                            return Result.failure(IllegalStateException("Cupo de Vendedores lleno ($currentSellers de $maxSellers)."))
+                        }
+                        sellerEmails.add(targetEmail)
+                        nextSellers = currentSellers + 1
+                    }
+                }
+            }
+            if (targetEmail.isNotBlank() && targetEmail !in memberEmails) {
+                memberEmails.add(targetEmail)
+            }
+
+            val cleanReqSuffix = requestId.replace(Regex("[^a-zA-Z0-9_-]"), "").takeLast(24).ifBlank { UUID.randomUUID().toString().take(8) }
+            val memberId = "mem_hr_$cleanReqSuffix"
+            val memberRef = storeRef.collection("members").document(memberId)
+            val sellerCode = generateRandomCode(7)
+            val notifId = "ntf_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val notifRef = db.collection("team_notifications").document(notifId)
+            val nowMs = System.currentTimeMillis()
+
+            val createdMember = StoreMember(
+                id = memberId,
+                storeId = resolvedStoreId,
+                uid = "",
+                name = resolvedName,
+                email = targetEmail,
+                roleRaw = resolvedRole.name,
+                whatsappPhone = whatsappPhone.trim().take(30),
+                sellerCode = sellerCode,
+                catalogCode = sellerCode,
+                active = true,
+                enabled = true
+            )
+
+            val batch = db.batch()
+            // (a) Marcar solicitud como APPROVED
+            batch.update(
+                reqRef,
                 mapOf(
                     "status" to "APPROVED",
-                    "resolvedByEmail" to adminUser.email?.trim()?.lowercase().orEmpty(),
+                    "resolvedByEmail" to actorEmail,
+                    "approvedBy" to actorUser.uid.take(128),
+                    "approvedAtMs" to nowMs,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            Result.success(Unit)
+            )
+            // (b) Crear member con su rol en MAYÚSCULAS y enabled=true (+ actualizar contadores de tienda)
+            val storeUpdates = mutableMapOf<String, Any>(
+                "memberEmails" to memberEmails,
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            when (resolvedRole) {
+                StoreMemberRole.OWNER -> {
+                    storeUpdates["ownerEmails"] = ownerEmails
+                    storeUpdates["currentOwnersCount"] = nextOwners
+                }
+                StoreMemberRole.ADMIN -> {
+                    storeUpdates["adminEmails"] = adminEmails
+                    storeUpdates["currentAdminsCount"] = nextAdmins
+                }
+                StoreMemberRole.SELLER -> {
+                    storeUpdates["sellerEmails"] = sellerEmails
+                    storeUpdates["currentSellersCount"] = nextSellers
+                }
+            }
+            batch.update(storeRef, storeUpdates)
+            batch.set(
+                memberRef,
+                mapOf(
+                    "storeId" to resolvedStoreId,
+                    "uid" to "",
+                    "name" to createdMember.name,
+                    "email" to createdMember.email,
+                    "roleRaw" to resolvedRole.name,
+                    "whatsappPhone" to createdMember.whatsappPhone,
+                    "sellerCode" to sellerCode,
+                    "catalogCode" to sellerCode,
+                    "active" to true,
+                    "enabled" to true,
+                    "todaySalesTotal" to 0.0,
+                    "todayFixedProfitTotal" to 0.0,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            // (c) Crear documento en team_notifications
+            batch.set(
+                notifRef,
+                mapOf(
+                    "id" to notifId,
+                    "type" to "SUPERUSER_DIRECT",
+                    "priority" to "IMPORTANT",
+                    "targetMode" to "USER",
+                    "targetEmail" to targetEmail,
+                    "senderEmail" to actorEmail,
+                    "senderName" to "Kazita",
+                    "senderUid" to actorUser.uid.take(128),
+                    "title" to "Solicitud aprobada",
+                    "body" to "Tu acceso como ${resolvedRole.label} fue habilitado en Kazita.",
+                    "actionUrl" to "",
+                    "requiredVersionCode" to 0,
+                    "read" to false,
+                    "createdAtMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(createdMember)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, reqRef.path)
+            handleFirestoreError(e, OperationType.WRITE, reqRef.path)
             Result.failure(e)
         }
     }
@@ -1120,6 +1209,7 @@ class KazitaFirestoreRepository(context: Context) {
             "body" to body.trim().take(1000),
             "actionUrl" to actionUrl.trim().take(500),
             "requiredVersionCode" to requiredVersionCode.coerceIn(0, 100000),
+            "read" to false,
             "createdAtMs" to System.currentTimeMillis(),
             "createdAt" to FieldValue.serverTimestamp()
         )
@@ -1335,26 +1425,6 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun setOnlyActiveProduct(storeId: String, keepProductId: String): Result<Unit> {
-        val productsRef = db.collection("stores").document(storeId).collection("products")
-        val snap = productsRef.get().await()
-        val batch = db.batch()
-        var touched = false
-        snap.documents.forEach { doc ->
-            val keep = doc.id == keepProductId
-            batch.update(
-                doc.reference,
-                if (keep) mapOf("active" to true) else mapOf("active" to false)
-            )
-            touched = true
-        }
-        if (!touched) {
-            return Result.success(Unit)
-        }
-        batch.commit().await()
-        return Result.success(Unit)
-    }
-
     suspend fun updateStoreBrandSettings(
         storeId: String,
         name: String,
@@ -1424,17 +1494,20 @@ class KazitaFirestoreRepository(context: Context) {
 
             val batch = db.batch()
             val storeUpdatePayload: Map<String, Any> = if (callerIsOwner) {
-                mapOf(
-                    "ownerEmails" to updatedStore.ownerEmails,
+                val base = mutableMapOf<String, Any>(
                     "adminEmails" to updatedStore.adminEmails,
                     "sellerEmails" to updatedStore.sellerEmails,
                     "memberEmails" to updatedStore.memberEmails,
-                    "currentOwnersCount" to updatedStore.currentOwnersCount,
                     "currentAdminsCount" to updatedStore.currentAdminsCount,
                     "currentSellersCount" to updatedStore.currentSellersCount,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (ownerClaimOp != OwnerClaimOp.NONE || member.role == StoreMemberRole.OWNER) {
+                    base["ownerEmails"] = updatedStore.ownerEmails
+                    base["currentOwnersCount"] = updatedStore.currentOwnersCount
+                }
+                base
             } else {
                 mapOf(
                     "sellerEmails" to updatedStore.sellerEmails,
@@ -1455,11 +1528,12 @@ class KazitaFirestoreRepository(context: Context) {
                         "uid" to member.uid.take(128),
                         "name" to member.name.trim().take(60),
                         "email" to cleanEmail.take(120),
-                        "roleRaw" to member.roleRaw,
+                        "roleRaw" to member.role.name,
                         "whatsappPhone" to member.whatsappPhone.trim().take(30),
                         "sellerCode" to effectiveSellerCode,
                         "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
                         "active" to member.active,
+                        "enabled" to member.enabled,
                         "todaySalesTotal" to member.todaySalesTotal,
                         "todayFixedProfitTotal" to member.todayFixedProfitTotal,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -1471,11 +1545,12 @@ class KazitaFirestoreRepository(context: Context) {
                     mapOf(
                         "uid" to member.uid.take(128),
                         "name" to member.name.trim().take(60),
-                        "roleRaw" to member.roleRaw,
+                        "roleRaw" to member.role.name,
                         "whatsappPhone" to member.whatsappPhone.trim().take(30),
                         "sellerCode" to effectiveSellerCode,
                         "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
                         "active" to member.active,
+                        "enabled" to member.enabled,
                         "todaySalesTotal" to member.todaySalesTotal,
                         "todayFixedProfitTotal" to member.todayFixedProfitTotal,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1510,6 +1585,189 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    suspend fun addAdminWithQuota(storeId: String, member: StoreMember): Result<StoreMember> =
+        addMemberWithQuotaTransaction(storeId = storeId, member = member, expectedRole = StoreMemberRole.ADMIN)
+
+    suspend fun addSellerWithQuota(storeId: String, member: StoreMember): Result<StoreMember> =
+        addMemberWithQuotaTransaction(storeId = storeId, member = member, expectedRole = StoreMemberRole.SELLER)
+
+    suspend fun removeAdminWithQuota(storeId: String, memberId: String): Result<Unit> =
+        removeMemberWithQuotaTransaction(storeId = storeId, memberId = memberId, expectedRole = StoreMemberRole.ADMIN)
+
+    suspend fun removeSellerWithQuota(storeId: String, memberId: String): Result<Unit> =
+        removeMemberWithQuotaTransaction(storeId = storeId, memberId = memberId, expectedRole = StoreMemberRole.SELLER)
+
+    private suspend fun addMemberWithQuotaTransaction(
+        storeId: String,
+        member: StoreMember,
+        expectedRole: StoreMemberRole
+    ): Result<StoreMember> {
+        val storeRef = db.collection("stores").document(storeId)
+        val cleanEmail = member.email.trim().lowercase()
+        val effectiveSellerCode = member.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
+        val memberId = member.id.ifBlank { "mem_${UUID.randomUUID().toString().take(8)}" }
+        val memberRef = storeRef.collection("members").document(memberId)
+
+        return try {
+            requireUserId()
+            val savedMember = db.runTransaction { tx ->
+                val storeSnap = tx.get(storeRef)
+                if (!storeSnap.exists()) {
+                    throw IllegalStateException("La tienda $storeId no existe.")
+                }
+
+                val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
+                val maxField = if (expectedRole == StoreMemberRole.ADMIN) "maxAdmins" else "maxSellers"
+                val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
+
+                val currentCount = (storeSnap.getLong(countField) ?: 0L).toInt()
+                val maxQuota = (storeSnap.getLong(maxField) ?: 0L).toInt()
+                if (currentCount >= maxQuota) {
+                    throw IllegalStateException("Cupo de ${expectedRole.label} lleno ($currentCount de $maxQuota).")
+                }
+
+                @Suppress("UNCHECKED_CAST")
+                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                @Suppress("UNCHECKED_CAST")
+                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                @Suppress("UNCHECKED_CAST")
+                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+
+                val currentRoleEmails = if (expectedRole == StoreMemberRole.ADMIN) adminEmails else sellerEmails
+                if (cleanEmail in ownerEmails || cleanEmail in adminEmails || cleanEmail in sellerEmails) {
+                    throw IllegalStateException("El correo $cleanEmail ya forma parte del equipo de la tienda.")
+                }
+
+                val nextRoleEmails = currentRoleEmails + cleanEmail
+                val nextOwners = ownerEmails
+                val nextAdmins = if (expectedRole == StoreMemberRole.ADMIN) nextRoleEmails else adminEmails
+                val nextSellers = if (expectedRole == StoreMemberRole.SELLER) nextRoleEmails else sellerEmails
+                val nextMembers = (nextOwners + nextAdmins + nextSellers).distinct()
+                val nowMs = System.currentTimeMillis()
+
+                val normalizedMember = member.copy(
+                    id = memberId,
+                    storeId = storeId,
+                    email = cleanEmail.take(120),
+                    name = member.name.trim().take(60),
+                    roleRaw = expectedRole.name,
+                    whatsappPhone = member.whatsappPhone.trim().take(30),
+                    sellerCode = effectiveSellerCode,
+                    catalogCode = member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
+                    active = true,
+                    enabled = true
+                )
+
+                tx.set(
+                    memberRef,
+                    mapOf(
+                        "storeId" to storeId,
+                        "uid" to normalizedMember.uid.take(128),
+                        "name" to normalizedMember.name,
+                        "email" to normalizedMember.email,
+                        "roleRaw" to expectedRole.name,
+                        "whatsappPhone" to normalizedMember.whatsappPhone,
+                        "sellerCode" to effectiveSellerCode,
+                        "catalogCode" to normalizedMember.catalogCode,
+                        "active" to true,
+                        "enabled" to true,
+                        "todaySalesTotal" to normalizedMember.todaySalesTotal,
+                        "todayFixedProfitTotal" to normalizedMember.todayFixedProfitTotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    storeRef,
+                    mapOf(
+                        countField to (currentCount + 1),
+                        listField to nextRoleEmails,
+                        "memberEmails" to nextMembers,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                normalizedMember
+            }.await()
+            Result.success(savedMember)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, memberRef.path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun removeMemberWithQuotaTransaction(
+        storeId: String,
+        memberId: String,
+        expectedRole: StoreMemberRole
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val memberRef = storeRef.collection("members").document(memberId)
+
+        return try {
+            requireUserId()
+            db.runTransaction { tx ->
+                val storeSnap = tx.get(storeRef)
+                val memberSnap = tx.get(memberRef)
+                if (!storeSnap.exists()) {
+                    throw IllegalStateException("La tienda $storeId no existe.")
+                }
+                if (!memberSnap.exists()) {
+                    throw IllegalStateException("Integrante no encontrado ($memberId).")
+                }
+                val actualRoleRaw = memberSnap.getString("roleRaw").orEmpty()
+                if (actualRoleRaw != expectedRole.name) {
+                    throw IllegalStateException("El rol del integrante ($actualRoleRaw) no coincide con ${expectedRole.name}.")
+                }
+
+                val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
+                val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
+
+                val currentCount = (storeSnap.getLong(countField) ?: 0L).toInt()
+                val isActive = memberSnap.getBoolean("active") ?: true
+                val cleanEmail = memberSnap.getString("email")?.trim()?.lowercase().orEmpty()
+
+                @Suppress("UNCHECKED_CAST")
+                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                @Suppress("UNCHECKED_CAST")
+                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                @Suppress("UNCHECKED_CAST")
+                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+
+                val currentRoleEmails = if (expectedRole == StoreMemberRole.ADMIN) adminEmails else sellerEmails
+                val wasInList = cleanEmail in currentRoleEmails
+                val nextRoleEmails = currentRoleEmails.filterNot { it == cleanEmail }
+                val nextCount = if (isActive || wasInList) (currentCount - 1).coerceAtLeast(0) else currentCount
+
+                val nextOwners = ownerEmails
+                val nextAdmins = if (expectedRole == StoreMemberRole.ADMIN) nextRoleEmails else adminEmails
+                val nextSellers = if (expectedRole == StoreMemberRole.SELLER) nextRoleEmails else sellerEmails
+                val nextMembers = (nextOwners + nextAdmins + nextSellers).distinct()
+                val nowMs = System.currentTimeMillis()
+
+                tx.delete(memberRef)
+                tx.update(
+                    storeRef,
+                    mapOf(
+                        countField to nextCount,
+                        listField to nextRoleEmails,
+                        "memberEmails" to nextMembers,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, memberRef.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveMember(storeId: String, member: StoreMember, isNew: Boolean): Result<Unit> {
         val docRef = db.collection("stores").document(storeId).collection("members").document(member.id)
         val docPath = docRef.path
@@ -1523,11 +1781,12 @@ class KazitaFirestoreRepository(context: Context) {
                         "uid" to member.uid.take(128),
                         "name" to member.name.trim().take(60),
                         "email" to member.email.trim().lowercase().take(120),
-                        "roleRaw" to member.roleRaw,
+                        "roleRaw" to member.role.name,
                         "whatsappPhone" to member.whatsappPhone.trim().take(30),
                         "sellerCode" to effectiveSellerCode,
                         "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
                         "active" to member.active,
+                        "enabled" to member.enabled,
                         "todaySalesTotal" to member.todaySalesTotal,
                         "todayFixedProfitTotal" to member.todayFixedProfitTotal,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -1539,11 +1798,12 @@ class KazitaFirestoreRepository(context: Context) {
                     mapOf(
                         "uid" to member.uid.take(128),
                         "name" to member.name.trim().take(60),
-                        "roleRaw" to member.roleRaw,
+                        "roleRaw" to member.role.name,
                         "whatsappPhone" to member.whatsappPhone.trim().take(30),
                         "sellerCode" to effectiveSellerCode,
                         "catalogCode" to member.catalogCode.ifBlank { effectiveSellerCode }.trim().take(30),
                         "active" to member.active,
+                        "enabled" to member.enabled,
                         "todaySalesTotal" to member.todaySalesTotal,
                         "todayFixedProfitTotal" to member.todayFixedProfitTotal,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -2044,6 +2304,48 @@ class KazitaFirestoreRepository(context: Context) {
                 ?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             null
+        }
+    }
+
+    fun observePublicBaseUrl(): Flow<String?> = flow {
+        requireUserId()
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+            .document(KazitaSampleData.APP_CONFIG_DOC)
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    snap.getString(KazitaSampleData.PUBLIC_BASE_URL_FIELD)
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                }
+                .catch { emit(null) }
+        )
+    }
+
+    suspend fun savePublicBaseUrl(rawUrl: String): Result<String> {
+        val normalized = rawUrl.trim().let {
+            if (it.startsWith("https://", ignoreCase = true)) it else "https://${it.removePrefix("http://")}"
+        }.let { if (it.endsWith("/")) it else "$it/" }
+        if (normalized.length !in 10..500) {
+            return Result.failure(IllegalArgumentException("URL pública inválida."))
+        }
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+            .document(KazitaSampleData.APP_CONFIG_DOC)
+        return try {
+            requireUserId()
+            docRef.set(
+                mapOf(
+                    KazitaSampleData.PUBLIC_BASE_URL_FIELD to normalized,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 

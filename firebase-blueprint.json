@@ -127,6 +127,7 @@
         "sellerCode": { "type": "string" },
         "catalogCode": { "type": "string" },
         "active": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
         "todaySalesTotal": { "type": "number" },
         "todayFixedProfitTotal": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -142,6 +143,7 @@
         "sellerCode",
         "catalogCode",
         "active",
+        "enabled",
         "todaySalesTotal",
         "todayFixedProfitTotal",
         "createdAt",
@@ -165,6 +167,7 @@
         "fixedSellerProfit": { "type": "number" },
         "visible": { "type": "boolean" },
         "allowPreOrderWithoutStock": { "type": "boolean" },
+        "preOrderDepositAmount": { "type": "number" },
         "lowStockAlertSent": { "type": "boolean" },
         "active": { "type": "boolean" },
         "updatedAtMs": { "type": "integer" },
@@ -438,6 +441,107 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Remote global hosting base URL configuration (app_config/kazita) updatable without recompiling.",
+      "type": "object",
+      "properties": {
+        "publicBaseUrl": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicBaseUrl", "updatedAtMs", "updatedAt"]
+    },
+    "Superuser": {
+      "title": "Superuser",
+      "description": "Server-managed superuser authorization marker document keyed by Firebase UID (superusers/{uid}).",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" }
+      }
+    },
+    "KazitaHierarchyRequest": {
+      "title": "KazitaHierarchyRequest",
+      "description": "Hierarchy access request resolved atomically via approveHierarchyRequestAndEnable.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["NEW_SUB_USER", "LINK_EXISTING_USER"] },
+        "requestedParentEmail": { "type": "string" },
+        "requestedParentName": { "type": "string" },
+        "targetEmail": { "type": "string" },
+        "targetUsername": { "type": "string" },
+        "targetStoreId": { "type": "string" },
+        "suggestedDays": { "type": "integer" },
+        "maxDevices": { "type": "integer" },
+        "notes": { "type": "string" },
+        "requestedByUid": { "type": "string" },
+        "requestedByEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "resolvedByEmail": { "type": "string" },
+        "approvedBy": { "type": "string" },
+        "approvedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "requestType",
+        "requestedParentEmail",
+        "requestedParentName",
+        "targetEmail",
+        "targetUsername",
+        "targetStoreId",
+        "suggestedDays",
+        "maxDevices",
+        "notes",
+        "requestedByUid",
+        "requestedByEmail",
+        "status",
+        "resolvedByEmail",
+        "approvedBy",
+        "approvedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KazitaTeamNotification": {
+      "title": "KazitaTeamNotification",
+      "description": "In-app notification delivered to a user or global broadcast, updatable only on read flag.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "priority": { "type": "string" },
+        "targetMode": { "type": "string", "enum": ["ALL", "USER"] },
+        "targetEmail": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "actionUrl": { "type": "string" },
+        "requiredVersionCode": { "type": "integer" },
+        "read": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "type",
+        "priority",
+        "targetMode",
+        "targetEmail",
+        "senderEmail",
+        "senderName",
+        "senderUid",
+        "title",
+        "body",
+        "read",
+        "createdAtMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -500,6 +604,22 @@
     "/app_announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/AppAnnouncement" },
       "description": "Superuser announcements and mandatory/recommended update policies"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Publicly readable remote base URL config writable only by Superuser"
+    },
+    "/superusers/{uid}": {
+      "schema": { "$ref": "#/entities/Superuser" },
+      "description": "Server-only superuser privilege docs readable only by self"
+    },
+    "/hierarchy_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/KazitaHierarchyRequest" },
+      "description": "Hierarchy membership requests reviewed by Superuser or store managers"
+    },
+    "/team_notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/KazitaTeamNotification" },
+      "description": "Team notifications readable by sender/targetEmail and updatable only on read"
     }
   }
 }

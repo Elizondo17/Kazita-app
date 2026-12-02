@@ -131,6 +131,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _themeMode = MutableStateFlow(localStore.loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _publicBaseUrl = MutableStateFlow(KazitaSampleData.effectiveHostingBaseUrl())
+    val publicBaseUrl: StateFlow<String> = _publicBaseUrl.asStateFlow()
+
     private val _cloudAuthLoading = MutableStateFlow(false)
     val cloudAuthLoading: StateFlow<Boolean> = _cloudAuthLoading.asStateFlow()
 
@@ -149,6 +152,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private var storeSubcollectionsJob: Job? = null
     private var observedSubcollectionKey: String? = null
     private var hasSeededOwnStoreInCloud: Boolean = false
+    private val autoSeededMemberKeys = mutableSetOf<String>()
 
     val activeStore: StateFlow<StoreSummary?> = combine(_stores, _sessionUser) { list, user ->
         if (user == null || user.isPendingAccessReview || user.isRejectedAccess || user.activeStoreId.isBlank()) null
@@ -504,10 +508,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         email: String,
         displayName: String,
         uid: String,
-        isCloudAuthenticated: Boolean
+        isCloudAuthenticated: Boolean,
+        forceSuperuser: Boolean = false
     ): KazitaSessionUser {
         val cleanEmail = email.trim().lowercase()
-        if (cleanEmail == KazitaSampleData.SUPERUSER_EMAIL) {
+        if (forceSuperuser || cleanEmail == KazitaSampleData.SUPERUSER_EMAIL) {
             val ownMember = _members.value.firstOrNull {
                 it.storeId == KazitaSampleData.SUPERUSER_STORE_ID && it.email.equals(cleanEmail, ignoreCase = true)
             }
@@ -697,7 +702,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun attachCloudSession(uid: String, emailRaw: String, displayName: String) {
         val email = emailRaw.trim().lowercase()
-        val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL
+        val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL || cloudRepo.hasSuperuserDocument(uid)
         _clockTickMs.value = System.currentTimeMillis()
 
         // Fetch authoritative stores from Firestore first so an invited/approved user lands directly in their store
@@ -713,7 +718,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val resolved = resolveSessionForEmail(email, displayName, uid, isCloudAuthenticated = true)
+        val resolved = resolveSessionForEmail(email, displayName, uid, isCloudAuthenticated = true, forceSuperuser = isSuperuser)
         if (!isSuperuser && (resolved.isPendingAccessReview || resolved.isRejectedAccess)) {
             val solRes = cloudRepo.ensureOrGetMySolicitud(email, displayName, uid)
             solRes.getOrNull()?.let { sol ->
@@ -820,8 +825,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         cloudListenersJob = viewModelScope.launch {
             // 0. Enlace público remoto (app_config) sin recompilar la app
             launch {
-                val remote = runCatching { cloudRepo.fetchPublicBaseUrl() }.getOrNull()
-                KazitaSampleData.updateRemoteHostingBaseUrl(remote)
+                val initialRemote = runCatching { cloudRepo.fetchPublicBaseUrl() }.getOrNull()
+                if (initialRemote != null) {
+                    KazitaSampleData.updateRemoteHostingBaseUrl(initialRemote)
+                    _publicBaseUrl.value = KazitaSampleData.effectiveHostingBaseUrl()
+                }
+                cloudRepo.observePublicBaseUrl()
+                    .catch { }
+                    .collect { remote ->
+                        KazitaSampleData.updateRemoteHostingBaseUrl(remote)
+                        _publicBaseUrl.value = KazitaSampleData.effectiveHostingBaseUrl()
+                    }
             }
 
             // 1. App announcements (Phase 4) for everyone
@@ -992,9 +1006,49 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 cloudRepo.observeMembers(storeId, isSellerOnly, email)
                     .catch { }
                     .collect { items ->
+                        val cleanEmail = email.trim().lowercase()
+                        val currentUser = _sessionUser.value
+                        val activeStoreObj = _stores.value.firstOrNull { it.id == storeId }
+                        val seedKey = "$storeId|$cleanEmail"
+                        if (currentUser != null &&
+                            currentUser.isCloudAuthenticated &&
+                            activeStoreObj != null &&
+                            !activeStoreObj.isPlanBlockedAt() &&
+                            items.none { it.email.equals(cleanEmail, ignoreCase = true) } &&
+                            seedKey !in autoSeededMemberKeys
+                        ) {
+                            autoSeededMemberKeys.add(seedKey)
+                            val memberRole = when {
+                                activeStoreObj.ownerEmail.equals(cleanEmail, ignoreCase = true) ||
+                                    activeStoreObj.ownerEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.OWNER
+                                activeStoreObj.adminEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.ADMIN
+                                activeStoreObj.sellerEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.SELLER
+                                else -> null
+                            }
+                            if (memberRole != null) {
+                                val rawName = currentUser.displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
+                                val safeName = (if (rawName.length >= 2) rawName else "$rawName Kz").take(60)
+                                val sellerCode = generateRandomCode(7)
+                                val safeUidSuffix = currentUser.uid.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(24)
+                                val ownMember = StoreMember(
+                                    id = "mem_${safeUidSuffix.ifBlank { UUID.randomUUID().toString().take(8) }}",
+                                    storeId = storeId,
+                                    uid = currentUser.uid,
+                                    name = safeName,
+                                    email = cleanEmail,
+                                    roleRaw = memberRole.name,
+                                    whatsappPhone = "",
+                                    sellerCode = sellerCode,
+                                    catalogCode = sellerCode,
+                                    active = true
+                                )
+                                launch {
+                                    cloudRepo.saveMember(storeId, ownMember, isNew = true)
+                                }
+                            }
+                        }
                         _members.value = _members.value.filterNot { it.storeId == storeId } + items
                         persistLocal()
-                        val currentUser = _sessionUser.value
                         if (currentUser != null && currentUser.isCloudAuthenticated && currentUser.role != KazitaRole.SUPERUSER) {
                             val nextUser = resolveSessionForEmail(email, currentUser.displayName, currentUser.uid, true)
                             if (nextUser != currentUser) {
@@ -1044,6 +1098,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         cloudListenersJob?.cancel()
         storeSubcollectionsJob?.cancel()
         observedSubcollectionKey = null
+        autoSeededMemberKeys.clear()
         val wasCloud = _sessionUser.value?.isCloudAuthenticated == true
         _sessionUser.value = null
         _mySolicitud.value = null
@@ -1179,20 +1234,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch {
-                // 1. Crear el documento de la tienda en Firestore
-                val resStore = cloudRepo.createStore(newStore)
-                if (resStore.isFailure) {
-                    _actionFeedback.value = resStore.exceptionOrNull()?.message ?: "Error al crear tienda."
-                    return@launch
-                }
-                // 2. Aprobar la jerarquía y habilitar al miembro en una transacción (batch)
-                val res = cloudRepo.approveHierarchyRequestAndEnable(
-                    requestId = solicitud.id,
-                    storeId = storeId,
-                    userUid = solicitud.uid,
-                    userEmail = solicitud.correo,
-                    userDisplayName = ownerName,
-                    roleRaw = "OWNER"
+                val res = cloudRepo.createStoreForApprovedSolicitud(
+                    solicitud = solicitud,
+                    store = newStore.copy(createdAtMs = 0L, updatedAtMs = 0L),
+                    initialOwner = initialOwner
                 )
                 if (res.isSuccess) {
                     _stores.value = listOf(newStore) + _stores.value
@@ -1200,11 +1245,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _solicitudes.value = _solicitudes.value.map {
                         if (it.id == solicitud.id) it.copy(estado = SolicitudStatus.APROBADA.raw, assignedStoreId = storeId) else it
                     }
+                    _superuserInbox.value = _superuserInbox.value.map {
+                        if (it.relatedId == solicitud.id) it.copy(read = true) else it
+                    }
                     emitPlatformAudit("SOLICITUDE_APPROVED", storeId, "Tienda '$cleanName' (${newStore.storeCode}) aprobada para $cleanEmail.")
                     persistLocal()
                     _actionFeedback.value = "Solicitud aprobada: '$cleanName' (${newStore.storeCode}) creada para $cleanEmail."
                 } else {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al habilitar miembro."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al aprobar solicitud en Firestore."
                 }
             }
         } else {
@@ -1223,128 +1271,54 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
-    // Modo Como-On dentro de Kazita: aprueba hierarchy_requests/{id} y habilita member + notificación en batch.
-    fun approveHierarchyRequest(requestId: String) {
-        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) { _actionFeedback.value = "Solo el Superusuario puede habilitar."; return }
+    fun approveHierarchyRequest(
+        requestId: String,
+        assignedRole: StoreMemberRole = StoreMemberRole.SELLER
+    ) {
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Inicia sesión con Google primero."
+            return
+        }
+        val req = _hierarchyRequests.value.firstOrNull { it.id == requestId } ?: run {
+            _actionFeedback.value = "Solicitud no encontrada."
+            return
+        }
+        val isSuperuser = user.role == KazitaRole.SUPERUSER
+        val isStoreOwner = user.role == KazitaRole.OWNER && user.activeStoreId == req.targetStoreId
+        val isStoreAdmin = user.role == KazitaRole.ADMIN && user.activeStoreId == req.targetStoreId
+        val allowed = when {
+            isSuperuser -> true
+            isStoreOwner -> assignedRole != StoreMemberRole.OWNER
+            isStoreAdmin -> assignedRole == StoreMemberRole.SELLER
+            else -> false
+        }
+        if (!allowed) {
+            _actionFeedback.value = "No tienes permiso para aprobar este rol en la solicitud."
+            return
+        }
         viewModelScope.launch {
-            val req = _hierarchyRequests.value.firstOrNull { it.id == requestId }
-            if (req == null) { _actionFeedback.value = "Solicitud no encontrada."; return@launch }
             val res = cloudRepo.approveHierarchyRequestAndEnable(
                 requestId = requestId,
-                storeId = req.targetStoreId.takeIf { it.isNotBlank() }.orEmpty(),
-                userUid = req.requestedByUid,
-                userEmail = req.requestedByEmail,
-                userDisplayName = req.targetUsername,
-                roleRaw = "SELLER"
+                storeId = req.targetStoreId,
+                roleRaw = assignedRole.name,
+                memberName = req.targetUsername
             )
             if (res.isSuccess) {
-                cloudRepo.publishTeamNotification(
-                    type = "SUPERUSER_DIRECT",
-                    priority = "IMPORTANT",
-                    targetMode = "USER",
-                    targetEmailRaw = req.targetEmail,
-                    title = "Solicitud aprobada",
-                    body = "Tu acceso fue habilitado por el Superusuario.",
-                    senderNameOverride = "Kazita"
-                )
+                val createdMember = res.getOrNull()
                 _hierarchyRequests.value = _hierarchyRequests.value.map {
-                    if (it.id == requestId) it.copy(status = "APPROVED", approvedBy = _sessionUser.value?.uid.orEmpty(), approvedAtMs = System.currentTimeMillis()) else it
+                    if (it.id == requestId) it.copy(status = "APPROVED", approvedBy = user.uid, approvedAtMs = System.currentTimeMillis()) else it
                 }
-            }
-            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Solicitud aprobada."
-        }
-    }
-
-    // Agrega un vendedor a una tienda respetando el cupo maxSellers (transacción Firestore).
-    fun addSeller(storeId: String, memberId: String, userUid: String, userEmail: String, userDisplayName: String) {
-        val user = _sessionUser.value
-        if (user == null || !user.isCloudAuthenticated) {
-            _actionFeedback.value = "Inicia sesión con Google primero."
-            return
-        }
-        viewModelScope.launch {
-            val res = cloudRepo.addSellerWithQuota(
-                storeId = storeId,
-                memberId = memberId,
-                userUid = userUid,
-                userEmail = userEmail,
-                userDisplayName = userDisplayName
-            )
-            if (res.isSuccess) {
-                _actionFeedback.value = "Vendedor agregado correctamente."
+                if (createdMember != null) {
+                    val nextMembers = _members.value.filterNot { it.id == createdMember.id } + createdMember
+                    _members.value = nextMembers
+                    _stores.value = _stores.value.map { st ->
+                        if (st.id == createdMember.storeId) rebuildStoreMemberLists(st, nextMembers.filter { it.storeId == st.id }) else st
+                    }
+                }
+                persistLocal()
+                _actionFeedback.value = "Solicitud aprobada y miembro habilitado (${assignedRole.label})."
             } else {
-                val msg = res.exceptionOrNull()?.message ?: "Error al agregar vendedor."
-                _actionFeedback.value = if (msg.contains("Cupo de vendedores alcanzado")) {
-                    "Cupo de vendedores alcanzado para esta tienda. Contacta al Superusuario para aumentar el límite."
-                } else msg
-            }
-        }
-    }
-
-    // Elimina un vendedor de una tienda y decrementa el contador de vendedores.
-    fun removeSeller(storeId: String, memberId: String, userUid: String) {
-        val user = _sessionUser.value
-        if (user == null || !user.isCloudAuthenticated) {
-            _actionFeedback.value = "Inicia sesión con Google primero."
-            return
-        }
-        viewModelScope.launch {
-            val res = cloudRepo.removeSellerWithQuota(
-                storeId = storeId,
-                memberId = memberId,
-                userUid = userUid
-            )
-            if (res.isSuccess) {
-                _actionFeedback.value = "Vendedor eliminado correctamente."
-            } else {
-                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar vendedor."
-            }
-        }
-    }
-
-    // Agrega un administrador a una tienda respetando el cupo maxAdmins (transacción Firestore).
-    fun addAdmin(storeId: String, memberId: String, userUid: String, userEmail: String, userDisplayName: String) {
-        val user = _sessionUser.value
-        if (user == null || !user.isCloudAuthenticated) {
-            _actionFeedback.value = "Inicia sesión con Google primero."
-            return
-        }
-        viewModelScope.launch {
-            val res = cloudRepo.addAdminWithQuota(
-                storeId = storeId,
-                memberId = memberId,
-                userUid = userUid,
-                userEmail = userEmail,
-                userDisplayName = userDisplayName
-            )
-            if (res.isSuccess) {
-                _actionFeedback.value = "Administrador agregado correctamente."
-            } else {
-                val msg = res.exceptionOrNull()?.message ?: "Error al agregar administrador."
-                _actionFeedback.value = if (msg.contains("Cupo de administradores alcanzado")) {
-                    "Cupo de administradores alcanzado para esta tienda. Contacta al Superusuario para aumentar el límite."
-                } else msg
-            }
-        }
-    }
-
-    // Elimina un administrador de una tienda y decrementa el contador de administradores.
-    fun removeAdmin(storeId: String, memberId: String, userUid: String) {
-        val user = _sessionUser.value
-        if (user == null || !user.isCloudAuthenticated) {
-            _actionFeedback.value = "Inicia sesión con Google primero."
-            return
-        }
-        viewModelScope.launch {
-            val res = cloudRepo.removeAdminWithQuota(
-                storeId = storeId,
-                memberId = memberId,
-                userUid = userUid
-            )
-            if (res.isSuccess) {
-                _actionFeedback.value = "Administrador eliminado correctamente."
-            } else {
-                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar administrador."
+                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al aprobar solicitud."
             }
         }
     }
@@ -1628,7 +1602,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             minimumVersionCode = minimumVersionCode.coerceAtLeast(0),
             title = cleanTitle,
             message = cleanMsg.ifBlank { "Nueva actualización disponible en Kazita." },
-            downloadUrl = downloadUrl.trim().ifBlank { KazitaSampleData.DEFAULT_DOWNLOAD_URL },
+            downloadUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() },
             publishedAtMs = System.currentTimeMillis()
         )
         _announcements.value = listOf(announcement) + _announcements.value.filterNot { it.id == announcement.id }
@@ -1641,6 +1615,36 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 val res = cloudRepo.publishAnnouncement(announcement)
                 if (res.isFailure) {
                     _actionFeedback.value = "Error publicando aviso: ${res.exceptionOrNull()?.message}"
+                }
+            }
+        }
+    }
+
+    fun savePublicBaseUrl(rawUrl: String) {
+        if (_sessionUser.value?.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el Superusuario puede cambiar el enlace público de Kazita."
+            return
+        }
+        val trimmed = rawUrl.trim()
+        if (trimmed.length < 8 || !trimmed.contains(".")) {
+            _actionFeedback.value = "Ingresa una URL válida (ej: https://elizondo17.github.io/Kazita-app/)."
+            return
+        }
+        val normalized = trimmed
+            .let { if (it.startsWith("https://", ignoreCase = true)) it else "https://${it.removePrefix("http://")}" }
+            .let { if (it.endsWith("/")) it else "$it/" }
+
+        KazitaSampleData.updateRemoteHostingBaseUrl(normalized)
+        _publicBaseUrl.value = KazitaSampleData.effectiveHostingBaseUrl()
+        emitPlatformAudit("PUBLIC_URL_UPDATED", KazitaSampleData.APP_CONFIG_DOC, "Enlace público actualizado a $normalized")
+        persistLocal()
+        _actionFeedback.value = "Enlace público actualizado: $normalized"
+
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePublicBaseUrl(normalized)
+                if (res.isFailure) {
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando app_config/kazita."
                 }
             }
         }
@@ -1679,9 +1683,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
-        if (!callerIsOwner) {
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
+        val callerIsOwnerOrSuper = user.role == KazitaRole.OWNER || callerIsSuper
+        if (!callerIsOwnerOrSuper) {
             _actionFeedback.value = "Solo el dueño de la tienda puede aprobar solicitudes de ingreso."
+            return false
+        }
+        if (assignedRole == StoreMemberRole.OWNER && !callerIsSuper) {
+            _actionFeedback.value = "Solo el Superusuario puede habilitar otro Dueño."
             return false
         }
         val cleanEmail = solicitud.correo.trim().lowercase()
@@ -1708,7 +1717,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             roleRaw = assignedRole.name,
             sellerCode = sellerCode,
             catalogCode = sellerCode,
-            active = true
+            active = true,
+            enabled = true
         )
 
         val candidateMembers = if (existingMember == null) {
@@ -1854,19 +1864,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             "Catálogo público web desactivado."
         }
-        if (enabled) {
-            // Al crear el catálogo público: solo un producto queda activo por defecto.
-            val catalogCandidates = _products.value.filter { it.storeId == store.id && it.visible && it.active }
-            val catalogChosen = catalogCandidates.maxByOrNull { it.updatedAtMs }
-            if (catalogChosen != null) {
-                viewModelScope.launch {
-                    val resCatalog = cloudRepo.setOnlyActiveProduct(store.id, catalogChosen.id)
-                    if (resCatalog.isFailure) {
-                        _actionFeedback.value = resCatalog.exceptionOrNull()?.message ?: "No se pudo sincronizar el catálogo público."
-                    }
-                }
-            }
-        }
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
                 val res = cloudRepo.updateStorePublicCatalogEnabled(store.id, enabled)
@@ -1918,24 +1915,54 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     // ==================== TEAM MANAGEMENT (PHASE 3 & 6B) ====================
 
-    fun addOrUpdateStoreMember(
-        existingId: String?,
+    fun addAdminWithQuota(
+        name: String,
+        email: String,
+        whatsappPhone: String = "",
+        catalogCode: String = ""
+    ): Boolean = addRoleMemberWithQuota(
+        name = name,
+        email = email,
+        role = StoreMemberRole.ADMIN,
+        whatsappPhone = whatsappPhone,
+        catalogCode = catalogCode
+    )
+
+    fun addSellerWithQuota(
+        name: String,
+        email: String,
+        whatsappPhone: String = "",
+        catalogCode: String = ""
+    ): Boolean = addRoleMemberWithQuota(
+        name = name,
+        email = email,
+        role = StoreMemberRole.SELLER,
+        whatsappPhone = whatsappPhone,
+        catalogCode = catalogCode
+    )
+
+    private fun addRoleMemberWithQuota(
         name: String,
         email: String,
         role: StoreMemberRole,
         whatsappPhone: String,
-        catalogCode: String = ""
+        catalogCode: String
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
+        val callerIsOwner = user.role == KazitaRole.OWNER || callerIsSuper
 
         if (!user.role.isStoreManager) {
             _actionFeedback.value = "Solo dueños o administradores pueden gestionar integrantes."
             return false
         }
-        if (!callerIsOwner && role != StoreMemberRole.SELLER) {
-            _actionFeedback.value = "Un administrador solo puede agregar o editar vendedores."
+        if (role == StoreMemberRole.ADMIN && !callerIsOwner) {
+            _actionFeedback.value = "Un administrador solo puede agregar o eliminar vendedores."
+            return false
+        }
+        if (role == StoreMemberRole.OWNER && !callerIsSuper) {
+            _actionFeedback.value = "Solo el Superusuario puede habilitar otro Dueño."
             return false
         }
 
@@ -1948,39 +1975,269 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val currentStoreMembers = _members.value.filter { it.storeId == store.id }
-        val existingMember = existingId?.let { id -> currentStoreMembers.firstOrNull { it.id == id } }
-        if (existingMember != null && !callerIsOwner && existingMember.role != StoreMemberRole.SELLER) {
-            _actionFeedback.value = "Un administrador no puede modificar dueños u otros administradores."
+        if (currentStoreMembers.any { it.email.equals(cleanEmail, ignoreCase = true) }) {
+            _actionFeedback.value = "El correo $cleanEmail ya forma parte del equipo de la tienda."
             return false
         }
 
-        if (role == StoreMemberRole.OWNER && emailOwnsAnotherStoreLocally(cleanEmail, excludeStoreId = store.id)) {
-            _actionFeedback.value = "$cleanEmail ya es dueño de otra tienda. Un dueño solo pertenece a una tienda."
+        val activeAdmins = currentStoreMembers.count { it.active && it.role == StoreMemberRole.ADMIN }
+        val activeSellers = currentStoreMembers.count { it.active && it.role == StoreMemberRole.SELLER }
+        if (role == StoreMemberRole.ADMIN && activeAdmins >= store.maxAdmins) {
+            _actionFeedback.value = "Cupo de Administradores lleno ($activeAdmins de ${store.maxAdmins})."
+            return false
+        }
+        if (role == StoreMemberRole.SELLER && activeSellers >= store.maxSellers) {
+            _actionFeedback.value = "Cupo de Vendedores lleno ($activeSellers de ${store.maxSellers})."
             return false
         }
 
-        val memberId = existingId ?: "mem_${UUID.randomUUID().toString().take(8)}"
-        val resolvedSellerCode = when {
-            existingMember != null -> existingMember.effectiveSellerCode().ifBlank { generateRandomCode(7) }
-            catalogCode.trim().length in 6..12 -> catalogCode.trim().uppercase()
-            else -> generateRandomCode(7)
-        }
-        val updatedMember = (existingMember ?: StoreMember(id = memberId, storeId = store.id)).copy(
+        val resolvedSellerCode = if (catalogCode.trim().length in 6..12) catalogCode.trim().uppercase() else generateRandomCode(7)
+        val newMember = StoreMember(
+            id = "mem_${UUID.randomUUID().toString().take(8)}",
+            storeId = store.id,
             name = cleanName,
             email = cleanEmail,
             roleRaw = role.name,
             whatsappPhone = cleanPhone,
             sellerCode = resolvedSellerCode,
             catalogCode = resolvedSellerCode,
-            active = existingMember?.active ?: true
+            active = true,
+            enabled = true
         )
+        val rebuiltStore = rebuildStoreMemberLists(store, currentStoreMembers + newMember)
 
-        val candidateMembers = if (existingMember == null) {
-            currentStoreMembers + updatedMember
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = when (role) {
+                    StoreMemberRole.ADMIN -> cloudRepo.addAdminWithQuota(store.id, newMember)
+                    StoreMemberRole.SELLER -> cloudRepo.addSellerWithQuota(store.id, newMember)
+                    StoreMemberRole.OWNER -> Result.failure(IllegalStateException("Rol inválido para cupo."))
+                }
+                if (res.isSuccess) {
+                    val savedMember = res.getOrNull() ?: newMember
+                    val nextMembers = _members.value + savedMember
+                    _members.value = nextMembers
+                    _stores.value = _stores.value.map {
+                        if (it.id == store.id) rebuildStoreMemberLists(it, nextMembers.filter { m -> m.storeId == store.id }) else it
+                    }
+                    emitStoreAudit(store.id, "MEMBER_ADDED", savedMember.id, "${role.label} '$cleanName' (${savedMember.sellerCode}).")
+                    persistLocal()
+                    _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${savedMember.sellerCode})."
+                } else {
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar integrante en la nube."
+                }
+            }
         } else {
-            currentStoreMembers.map { if (it.id == memberId) updatedMember else it }
+            _members.value = _members.value + newMember
+            _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+            emitStoreAudit(store.id, "MEMBER_ADDED", newMember.id, "${role.label} '$cleanName' (${newMember.sellerCode}).")
+            persistLocal()
+            _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${newMember.sellerCode})."
+        }
+        return true
+    }
+
+    fun removeAdminWithQuota(memberId: String): Boolean =
+        removeRoleMemberWithQuota(memberId = memberId, expectedRole = StoreMemberRole.ADMIN)
+
+    fun removeSellerWithQuota(memberId: String): Boolean =
+        removeRoleMemberWithQuota(memberId = memberId, expectedRole = StoreMemberRole.SELLER)
+
+    private fun removeRoleMemberWithQuota(
+        memberId: String,
+        expectedRole: StoreMemberRole
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
+        val callerIsOwner = user.role == KazitaRole.OWNER || callerIsSuper
+        val target = _members.value.firstOrNull { it.id == memberId && it.storeId == store.id } ?: return false
+
+        if (target.role != expectedRole) {
+            _actionFeedback.value = "${target.name} no tiene rol ${expectedRole.label}."
+            return false
+        }
+        if (target.email.equals(store.ownerEmail, ignoreCase = true)) {
+            _actionFeedback.value = "No puedes quitar al dueño principal de la tienda."
+            return false
+        }
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden quitar integrantes."
+            return false
+        }
+        if (expectedRole == StoreMemberRole.ADMIN && !callerIsOwner) {
+            _actionFeedback.value = "Un administrador solo puede quitar vendedores."
+            return false
         }
 
+        val storeMembersAfter = _members.value.filter { it.storeId == store.id && it.id != memberId }
+        val rebuiltStore = rebuildStoreMemberLists(store, storeMembersAfter)
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = when (expectedRole) {
+                    StoreMemberRole.ADMIN -> cloudRepo.removeAdminWithQuota(store.id, memberId)
+                    StoreMemberRole.SELLER -> cloudRepo.removeSellerWithQuota(store.id, memberId)
+                    StoreMemberRole.OWNER -> Result.failure(IllegalStateException("No permitido."))
+                }
+                if (res.isSuccess) {
+                    _members.value = _members.value.filterNot { it.id == memberId }
+                    _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                    val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
+                    emitStoreAudit(
+                        store.id,
+                        "MEMBER_REMOVED",
+                        memberId,
+                        "${target.name} quitado de la tienda ($movedCount encargos al grupo general)."
+                    )
+                    persistLocal()
+                    _actionFeedback.value = "${target.name} quitado de la tienda.${if (movedCount > 0) " $movedCount encargo(s) pasaron al grupo general." else ""}"
+                } else {
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al quitar integrante."
+                }
+            }
+        } else {
+            _members.value = _members.value.filterNot { it.id == memberId }
+            _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+            val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
+            emitStoreAudit(
+                store.id,
+                "MEMBER_REMOVED",
+                memberId,
+                "${target.name} quitado de la tienda ($movedCount encargos al grupo general)."
+            )
+            persistLocal()
+            _actionFeedback.value = "${target.name} quitado de la tienda.${if (movedCount > 0) " $movedCount encargo(s) pasaron al grupo general." else ""}"
+        }
+        return true
+    }
+
+    fun addOrUpdateStoreMember(
+        existingId: String?,
+        name: String,
+        email: String,
+        role: StoreMemberRole,
+        whatsappPhone: String,
+        catalogCode: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
+        val callerIsOwner = user.role == KazitaRole.OWNER || callerIsSuper
+
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden gestionar integrantes."
+            return false
+        }
+        if (!callerIsOwner && role != StoreMemberRole.SELLER) {
+            _actionFeedback.value = "Un administrador solo puede agregar o editar vendedores."
+            return false
+        }
+        if (role == StoreMemberRole.OWNER && !callerIsSuper) {
+            _actionFeedback.value = "Solo el Superusuario puede habilitar o modificar Dueños."
+            return false
+        }
+
+        if (existingId == null) {
+            return when (role) {
+                StoreMemberRole.ADMIN -> addAdminWithQuota(name, email, whatsappPhone, catalogCode)
+                StoreMemberRole.SELLER -> addSellerWithQuota(name, email, whatsappPhone, catalogCode)
+                StoreMemberRole.OWNER -> {
+                    // Solo Superusuario puede agregar otro OWNER en la tienda
+                    val cleanName = name.trim()
+                    val cleanEmail = email.trim().lowercase()
+                    val cleanPhone = whatsappPhone.trim()
+                    if (cleanName.length < 2 || !cleanEmail.contains("@") || (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone))) {
+                        _actionFeedback.value = "Completa nombre, correo Google y WhatsApp válido."
+                        return false
+                    }
+                    if (emailOwnsAnotherStoreLocally(cleanEmail, excludeStoreId = store.id)) {
+                        _actionFeedback.value = "$cleanEmail ya es dueño de otra tienda. Un dueño solo pertenece a una tienda."
+                        return false
+                    }
+                    val currentStoreMembers = _members.value.filter { it.storeId == store.id }
+                    val sellerCode = if (catalogCode.trim().length in 6..12) catalogCode.trim().uppercase() else generateRandomCode(7)
+                    val newOwner = StoreMember(
+                        id = "mem_${UUID.randomUUID().toString().take(8)}",
+                        storeId = store.id,
+                        name = cleanName,
+                        email = cleanEmail,
+                        roleRaw = StoreMemberRole.OWNER.name,
+                        whatsappPhone = cleanPhone,
+                        sellerCode = sellerCode,
+                        catalogCode = sellerCode,
+                        active = true,
+                        enabled = true
+                    )
+                    val rebuiltStore = rebuildStoreMemberLists(store, currentStoreMembers + newOwner)
+                    if (rebuiltStore.currentOwnersCount > store.maxOwners) {
+                        _actionFeedback.value = "Cupo de Dueños lleno (${store.maxOwners})."
+                        return false
+                    }
+                    if (user.isCloudAuthenticated) {
+                        viewModelScope.launch {
+                            val res = cloudRepo.commitTeamMemberAtomic(
+                                updatedStore = rebuiltStore,
+                                member = newOwner,
+                                isNewMember = true,
+                                deleteMember = false,
+                                callerIsOwner = true,
+                                ownerClaimOp = OwnerClaimOp.CLAIM
+                            )
+                            if (res.isSuccess) {
+                                _members.value = _members.value + newOwner
+                                _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                                emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
+                                persistLocal()
+                                _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
+                            } else {
+                                _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar dueño en la nube."
+                            }
+                        }
+                    } else {
+                        _members.value = _members.value + newOwner
+                        _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                        emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
+                        persistLocal()
+                        _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
+                    }
+                    true
+                }
+            }
+        }
+
+        val cleanName = name.trim()
+        val cleanEmail = email.trim().lowercase()
+        val cleanPhone = whatsappPhone.trim()
+        if (cleanName.length < 2 || !cleanEmail.contains("@") || (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone))) {
+            _actionFeedback.value = "Completa nombre, correo Google y WhatsApp válido."
+            return false
+        }
+
+        val currentStoreMembers = _members.value.filter { it.storeId == store.id }
+        val existingMember = currentStoreMembers.firstOrNull { it.id == existingId }
+        if (existingMember != null && !callerIsOwner && existingMember.role != StoreMemberRole.SELLER) {
+            _actionFeedback.value = "Un administrador no puede modificar dueños u otros administradores."
+            return false
+        }
+        if (existingMember?.role == StoreMemberRole.OWNER && !callerIsSuper) {
+            _actionFeedback.value = "Solo el Superusuario puede modificar a un Dueño."
+            return false
+        }
+
+        val resolvedSellerCode = existingMember?.effectiveSellerCode()?.takeIf { it.isNotBlank() } ?: generateRandomCode(7)
+        val updatedMember = (existingMember ?: StoreMember(id = existingId, storeId = store.id)).copy(
+            name = cleanName,
+            email = cleanEmail,
+            roleRaw = role.name,
+            whatsappPhone = cleanPhone,
+            sellerCode = resolvedSellerCode,
+            catalogCode = resolvedSellerCode,
+            active = existingMember?.active ?: true,
+            enabled = existingMember?.enabled ?: true
+        )
+
+        val candidateMembers = currentStoreMembers.map { if (it.id == existingId) updatedMember else it }
         val rebuiltStore = rebuildStoreMemberLists(store, candidateMembers)
         if (rebuiltStore.currentOwnersCount > store.maxOwners) {
             _actionFeedback.value = "Cupo de Dueños lleno (${store.maxOwners})."
@@ -2005,18 +2262,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             else -> OwnerClaimOp.NONE
         }
 
-        val allNextMembers = if (existingMember == null) {
-            _members.value + updatedMember
-        } else {
-            _members.value.map { if (it.id == memberId) updatedMember else it }
-        }
+        val allNextMembers = _members.value.map { if (it.id == existingId) updatedMember else it }
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch {
                 val res = cloudRepo.commitTeamMemberAtomic(
                     updatedStore = rebuiltStore,
                     member = updatedMember,
-                    isNewMember = existingMember == null,
+                    isNewMember = false,
                     deleteMember = false,
                     callerIsOwner = callerIsOwner,
                     ownerClaimOp = claimOp
@@ -2026,16 +2279,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
                     emitStoreAudit(
                         store.id,
-                        if (existingMember == null) "MEMBER_ADDED" else "MEMBER_UPDATED",
+                        "MEMBER_UPDATED",
                         updatedMember.id,
                         "${role.label} '$cleanName' (${updatedMember.sellerCode})."
                     )
                     persistLocal()
-                    _actionFeedback.value = if (existingMember == null) {
-                        "${role.label} '$cleanName' agregado (código ${updatedMember.sellerCode})."
-                    } else {
-                        "Datos de '$cleanName' actualizados."
-                    }
+                    _actionFeedback.value = "Datos de '$cleanName' actualizados."
                 } else {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar integrante en la nube."
                 }
@@ -2045,16 +2294,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
             emitStoreAudit(
                 store.id,
-                if (existingMember == null) "MEMBER_ADDED" else "MEMBER_UPDATED",
+                "MEMBER_UPDATED",
                 updatedMember.id,
                 "${role.label} '$cleanName' (${updatedMember.sellerCode})."
             )
             persistLocal()
-            _actionFeedback.value = if (existingMember == null) {
-                "${role.label} '$cleanName' agregado (código ${updatedMember.sellerCode})."
-            } else {
-                "Datos de '$cleanName' actualizados."
-            }
+            _actionFeedback.value = "Datos de '$cleanName' actualizados."
         }
         return true
     }
@@ -2087,11 +2332,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleMemberActive(memberId: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
+        val callerIsOwner = user.role == KazitaRole.OWNER || callerIsSuper
         val target = _members.value.firstOrNull { it.id == memberId && it.storeId == store.id } ?: return false
 
         if (target.email.equals(store.ownerEmail, ignoreCase = true)) {
             _actionFeedback.value = "No puedes desactivar al dueño principal de la tienda."
+            return false
+        }
+        if (target.role == StoreMemberRole.OWNER && !callerIsSuper) {
+            _actionFeedback.value = "Solo el Superusuario puede activar o desactivar a un Dueño."
             return false
         }
         if (!callerIsOwner && target.role != StoreMemberRole.SELLER) {
@@ -2099,7 +2349,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
 
-        val updatedMember = target.copy(active = !target.active)
+        val nextActive = !target.active
+        val updatedMember = target.copy(active = nextActive, enabled = nextActive)
         if (updatedMember.active && updatedMember.role == StoreMemberRole.OWNER && emailOwnsAnotherStoreLocally(updatedMember.email, store.id)) {
             _actionFeedback.value = "${updatedMember.email} ya es dueño de otra tienda."
             return false
@@ -2182,62 +2433,55 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun removeStoreMember(memberId: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val callerIsSuper = user.role == KazitaRole.SUPERUSER
         val target = _members.value.firstOrNull { it.id == memberId && it.storeId == store.id } ?: return false
 
         if (target.email.equals(store.ownerEmail, ignoreCase = true)) {
             _actionFeedback.value = "No puedes quitar al dueño principal de la tienda."
             return false
         }
-        if (!callerIsOwner && target.role != StoreMemberRole.SELLER) {
-            _actionFeedback.value = "Un administrador solo puede quitar vendedores."
-            return false
-        }
-
-        val storeMembersAfter = _members.value.filter { it.storeId == store.id && it.id != memberId }
-        val rebuiltStore = rebuildStoreMemberLists(store, storeMembersAfter)
-        val claimOp = if (target.role == StoreMemberRole.OWNER) OwnerClaimOp.RELEASE else OwnerClaimOp.NONE
-
-        if (user.isCloudAuthenticated) {
-            viewModelScope.launch {
-                val res = cloudRepo.commitTeamMemberAtomic(
-                    updatedStore = rebuiltStore,
-                    member = target,
-                    isNewMember = false,
-                    deleteMember = true,
-                    callerIsOwner = callerIsOwner,
-                    ownerClaimOp = claimOp
-                )
-                if (res.isSuccess) {
+        return when (target.role) {
+            StoreMemberRole.ADMIN -> removeAdminWithQuota(memberId)
+            StoreMemberRole.SELLER -> removeSellerWithQuota(memberId)
+            StoreMemberRole.OWNER -> {
+                if (!callerIsSuper) {
+                    _actionFeedback.value = "Solo el Superusuario puede quitar otro Dueño."
+                    return false
+                }
+                val storeMembersAfter = _members.value.filter { it.storeId == store.id && it.id != memberId }
+                val rebuiltStore = rebuildStoreMemberLists(store, storeMembersAfter)
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.commitTeamMemberAtomic(
+                            updatedStore = rebuiltStore,
+                            member = target,
+                            isNewMember = false,
+                            deleteMember = true,
+                            callerIsOwner = true,
+                            ownerClaimOp = OwnerClaimOp.RELEASE
+                        )
+                        if (res.isSuccess) {
+                            _members.value = _members.value.filterNot { it.id == memberId }
+                            _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                            val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
+                            emitStoreAudit(store.id, "MEMBER_REMOVED", memberId, "${target.name} quitado de la tienda ($movedCount encargos al grupo general).")
+                            persistLocal()
+                            _actionFeedback.value = "${target.name} quitado de la tienda."
+                        } else {
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al quitar integrante."
+                        }
+                    }
+                } else {
                     _members.value = _members.value.filterNot { it.id == memberId }
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
                     val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
-                    emitStoreAudit(
-                        store.id,
-                        "MEMBER_REMOVED",
-                        memberId,
-                        "${target.name} quitado de la tienda ($movedCount encargos al grupo general)."
-                    )
+                    emitStoreAudit(store.id, "MEMBER_REMOVED", memberId, "${target.name} quitado de la tienda ($movedCount encargos al grupo general).")
                     persistLocal()
-                    _actionFeedback.value = "${target.name} quitado de la tienda.${if (movedCount > 0) " $movedCount encargo(s) al grupo general." else ""}"
-                } else {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al quitar integrante."
+                    _actionFeedback.value = "${target.name} quitado de la tienda."
                 }
+                true
             }
-        } else {
-            _members.value = _members.value.filterNot { it.id == memberId }
-            _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-            val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
-            emitStoreAudit(
-                store.id,
-                "MEMBER_REMOVED",
-                memberId,
-                "${target.name} quitado de la tienda ($movedCount encargos al grupo general)."
-            )
-            persistLocal()
-            _actionFeedback.value = "${target.name} quitado de la tienda.${if (movedCount > 0) " $movedCount encargo(s) al grupo general." else ""}"
         }
-        return true
     }
 
     private fun movePendingPreOrdersToGeneralPool(storeId: String, removedMember: StoreMember, actorEmail: String): Int {
@@ -2420,8 +2664,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleProductAllowPreOrder(productId: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN && user.role != KazitaRole.SUPERUSER) {
-            _actionFeedback.value = "Solo el dueño o administrador puede activar o desactivar encargos sin stock."
+        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el dueño de la tienda puede activar o desactivar encargos sin stock."
             return false
         }
         val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id } ?: return false

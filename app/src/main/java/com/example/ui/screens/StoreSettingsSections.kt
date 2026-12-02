@@ -135,7 +135,7 @@ fun OwnerPublicCatalogCard(
     onTogglePublicCatalog: (Boolean) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    val publicUrl = "${KazitaSampleData.PUBLIC_CATALOG_BASE_URL}?tienda=${store.effectiveStoreCode()}"
+    val publicUrl = "${KazitaSampleData.effectivePublicCatalogBaseUrl()}?tienda=${store.effectiveStoreCode()}"
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -197,11 +197,14 @@ fun OwnerPublicCatalogCard(
 @Composable
 fun StoreSolicitudReviewCard(
     solicitud: AccessSolicitud,
+    allowedRoles: List<StoreMemberRole> = listOf(StoreMemberRole.ADMIN, StoreMemberRole.SELLER),
     onApprove: (StoreMemberRole) -> Unit,
     onReject: () -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var selectedRole by remember(solicitud.id) { mutableStateOf(StoreMemberRole.SELLER) }
+    var selectedRole by remember(solicitud.id) {
+        mutableStateOf(allowedRoles.lastOrNull() ?: StoreMemberRole.SELLER)
+    }
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -225,7 +228,7 @@ fun StoreSolicitudReviewCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                StoreMemberRole.entries.forEach { roleOpt ->
+                allowedRoles.forEach { roleOpt ->
                     FilterChip(
                         selected = selectedRole == roleOpt,
                         onClick = { selectedRole = roleOpt },

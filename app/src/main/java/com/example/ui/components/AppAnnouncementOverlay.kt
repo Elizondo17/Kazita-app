@@ -147,7 +147,7 @@ fun MandatoryUpdateBlockingScreen(
                     onClick = {
                         openDownloadUrl(
                             context = context,
-                            rawUrl = announcement.downloadUrl.ifBlank { KazitaSampleData.DEFAULT_DOWNLOAD_URL }
+                            rawUrl = announcement.downloadUrl.ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
                         )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
@@ -206,7 +206,7 @@ fun AnnouncementGateDialogOverlay(
                 confirmButton = {
                     Button(
                         onClick = {
-                            openDownloadUrl(context, ann.downloadUrl.ifBlank { KazitaSampleData.DEFAULT_DOWNLOAD_URL })
+                            openDownloadUrl(context, ann.downloadUrl.ifBlank { KazitaSampleData.effectiveHostingBaseUrl() })
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
                         modifier = Modifier

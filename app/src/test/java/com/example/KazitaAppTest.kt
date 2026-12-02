@@ -276,7 +276,7 @@ class KazitaAppTest {
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertTrue(viewModel.reassignPreOrder("po_1", "mem_lucas"))
-        assertTrue(viewModel.reassignClient("cli_1", "mem_camila"))
+        assertTrue(viewModel.reassignClient("cli_sofia_1", "mem_camila"))
         ShadowLooper.idleMainLooper()
         val reassignedPo = viewModel.activeStorePreOrders.value.first { it.id == "po_1" }
         assertEquals("mem_lucas", reassignedPo.sellerId)
@@ -559,5 +559,90 @@ class KazitaAppTest {
         assertTrue(viewModel.activeStoreSales.value.isEmpty())
         assertFalse(viewModel.updateOwnWhatsappPhone("+5491144449999"))
         assertFalse(viewModel.saveProduct(null, "Bloqueado", "General", 5, 1, 1000.0, 500.0, 100.0))
+    }
+
+    @Test
+    fun quotaTransactions_addRemoveAdminAndSellerEnforceLimitsAndOwnerBoundaries() {
+        // Owner can add ADMIN and SELLER up to quota and cannot add OWNER
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(
+            viewModel.addOrUpdateStoreMember(
+                existingId = null,
+                name = "Segundo Dueño Prohibido",
+                email = "codueno.prohibido@gmail.com",
+                role = StoreMemberRole.OWNER,
+                whatsappPhone = "+5491155557777"
+            )
+        )
+
+        // Moda Sur starts with 1 ADMIN of maxAdmins=2 -> addAdminWithQuota succeeds once, then second is blocked
+        assertTrue(
+            viewModel.addAdminWithQuota(
+                name = "Segundo Admin",
+                email = "admin2.modasur@gmail.com",
+                whatsappPhone = "+5491166668888"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(2, viewModel.activeStore.value!!.currentAdminsCount)
+        assertFalse(
+            viewModel.addAdminWithQuota(
+                name = "Tercer Admin",
+                email = "admin3.modasur@gmail.com",
+                whatsappPhone = "+5491166669999"
+            )
+        )
+
+        val addedAdmin = viewModel.activeStoreMembers.value.first { it.email == "admin2.modasur@gmail.com" }
+        assertTrue(addedAdmin.enabled)
+
+        // Seller can be added & removed via addSellerWithQuota / removeSellerWithQuota
+        assertTrue(
+            viewModel.addSellerWithQuota(
+                name = "Nueva Vendedora",
+                email = "nueva.vend.ms@gmail.com",
+                whatsappPhone = "+5491166667777"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val addedSeller = viewModel.activeStoreMembers.value.first { it.email == "nueva.vend.ms@gmail.com" }
+        assertEquals(2, viewModel.activeStore.value!!.currentSellersCount)
+
+        // Admin CANNOT remove Admin, ONLY Seller
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.removeAdminWithQuota(addedAdmin.id))
+        assertTrue(viewModel.removeSellerWithQuota(addedSeller.id))
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, viewModel.activeStore.value!!.currentSellersCount)
+
+        // Owner CAN remove Admin via removeAdminWithQuota and frees slot back to 1
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.removeAdminWithQuota(addedAdmin.id))
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, viewModel.activeStore.value!!.currentAdminsCount)
+    }
+
+    @Test
+    fun hierarchyRequest_guardsCloudAuthAndRolePermissions() {
+        // Unauthenticated / prototype session blocks submitHierarchyRequest cleanly
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        viewModel.submitHierarchyRequest(
+            requestType = "NEW_SUB_USER",
+            targetEmail = "postulante.seller@gmail.com",
+            targetUsername = "Postulante Seller",
+            targetStoreId = KazitaSampleData.MODA_SUR_STORE_ID
+        )
+        assertTrue(viewModel.actionFeedback.value?.contains("Google") == true)
+
+        // Store Owner calling approveHierarchyRequest for non-existent / OWNER role hits guard cleanly
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        viewModel.approveHierarchyRequest("req_missing", StoreMemberRole.OWNER)
+        assertEquals("Solicitud no encontrada.", viewModel.actionFeedback.value)
     }
 }

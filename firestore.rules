@@ -13,24 +13,9 @@ service cloud.firestore {
     }
 
     function isSuper() {
-      return exists(/databases/$(database)/documents/superusers/$(request.auth.uid)) ||
-             (isSignedIn() && authEmail() == 'leonelizondo16@gmail.com');
-    }
-
-    function role(storeId) {
-      return get(/databases/$(database)/documents/stores/$(storeId)/members/$(request.auth.uid)).data.roleRaw;
-    }
-
-    function isOwner(storeId) {
-      return role(storeId) == 'OWNER';
-    }
-
-    function isAdmin(storeId) {
-      return role(storeId) in ['OWNER', 'ADMIN'];
-    }
-
-    function isMember(storeId) {
-      return role(storeId) in ['OWNER', 'ADMIN', 'SELLER'];
+      return (request.auth != null &&
+              exists(/databases/$(database)/documents/superusers/$(request.auth.uid))) ||
+             isBootstrapSuperuser();
     }
 
     function isBootstrapSuperuser() {
@@ -59,16 +44,7 @@ service cloud.firestore {
     }
 
     function isValidStoreSummary(data) {
-      return data.keys().hasAll([
-               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active', 'publicCatalogEnabled',
-               'maxOwners', 'maxAdmins', 'maxSellers',
-               'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
-               'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
-               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
-               'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
+      return data.keys().size() == 31 &&
              data.keys().hasOnly([
                'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active', 'publicCatalogEnabled',
                'maxOwners', 'maxAdmins', 'maxSellers',
@@ -217,15 +193,11 @@ service cloud.firestore {
     }
 
     function isValidStoreMemberDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
-               'sellerCode', 'catalogCode', 'active', 'todaySalesTotal', 'todayFixedProfitTotal',
-               'createdAt', 'updatedAt'
-             ]) &&
+      return data.keys().size() == 14 &&
              data.keys().hasOnly([
                'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
-               'sellerCode', 'catalogCode', 'active', 'todaySalesTotal', 'todayFixedProfitTotal',
-               'createdAt', 'updatedAt'
+               'sellerCode', 'catalogCode', 'active', 'enabled',
+               'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.uid is string && data.uid.size() <= 128 &&
@@ -236,6 +208,7 @@ service cloud.firestore {
              data.sellerCode is string && data.sellerCode.size() >= 4 && data.sellerCode.size() <= 16 &&
              data.catalogCode is string && data.catalogCode.size() <= 30 &&
              data.active is bool &&
+             data.enabled is bool &&
              data.todaySalesTotal is number && data.todaySalesTotal >= 0 &&
              data.todayFixedProfitTotal is number && data.todayFixedProfitTotal >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -244,10 +217,20 @@ service cloud.firestore {
 
     function memberMatchesStoreQuotaState(data, storeId) {
       let s = storeAfterDoc(storeId);
-      return !data.active ||
-             (data.roleRaw == 'OWNER' && data.email in s.ownerEmails && s.currentOwnersCount <= s.maxOwners) ||
-             (data.roleRaw == 'ADMIN' && data.email in s.adminEmails && s.currentAdminsCount <= s.maxAdmins) ||
-             (data.roleRaw == 'SELLER' && data.email in s.sellerEmails && s.currentSellersCount <= s.maxSellers);
+      return s.currentOwnersCount >= 1 && s.currentOwnersCount <= s.maxOwners &&
+             s.currentAdminsCount >= 0 && s.currentAdminsCount <= s.maxAdmins &&
+             s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers &&
+             (!data.active ||
+              (data.roleRaw == 'OWNER' && data.email in s.ownerEmails) ||
+              (data.roleRaw == 'ADMIN' && data.email in s.adminEmails) ||
+              (data.roleRaw == 'SELLER' && data.email in s.sellerEmails));
+    }
+
+    function storeQuotaBoundsAfterValid(storeId) {
+      let s = storeAfterDoc(storeId);
+      return s.currentOwnersCount >= 1 && s.currentOwnersCount <= s.maxOwners &&
+             s.currentAdminsCount >= 0 && s.currentAdminsCount <= s.maxAdmins &&
+             s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers;
     }
 
     function isValidProductDoc(data, storeId) {
@@ -260,8 +243,8 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
                'stock', 'minStock', 'salePrice', 'unitCost', 'fixedSellerProfit',
-               'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent',
-               'active', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
+               'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -273,6 +256,7 @@ service cloud.firestore {
              data.salePrice is number && data.salePrice >= 0 &&
              data.unitCost is number && data.unitCost >= 0 &&
              data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
+             (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
              data.lowStockAlertSent is bool &&
@@ -497,14 +481,14 @@ service cloud.firestore {
 
     // ==================== VERIFIED USERS ====================
     match /users/{uid} {
-      allow get: if isBootstrapSuperuser() || (isSignedIn() && request.auth.uid == uid);
-      allow list: if isBootstrapSuperuser();
+      allow get: if isSuper() || (isSignedIn() && request.auth.uid == uid);
+      allow list: if isSuper();
       allow create, update: if isSignedIn() &&
                                request.auth.uid == uid &&
                                request.resource.data.email == authEmail() &&
                                isValidUserAccessDoc(request.resource.data, uid) &&
                                (
-                                 (isBootstrapSuperuser() && request.resource.data.roleRaw == 'SUPERUSER') ||
+                                 (isSuper() && request.resource.data.roleRaw == 'SUPERUSER') ||
                                  (request.resource.data.storeId == '' && request.resource.data.active == false) ||
                                  (request.resource.data.storeId != '' &&
                                   isActiveStore(request.resource.data.storeId) &&
@@ -514,7 +498,7 @@ service cloud.firestore {
                                     (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(request.resource.data.storeId), authEmail()))
                                   ))
                                );
-      allow delete: if isBootstrapSuperuser();
+      allow delete: if isSuper();
     }
 
     // ==================== STORE CODES LOOKUP (FASE 5) ====================
@@ -523,10 +507,10 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isValidStoreCodeLookup(request.resource.data, code) &&
                                (
-                                 isBootstrapSuperuser() ||
+                                 isSuper() ||
                                  isStoreOwnerInData(storeAfterDoc(request.resource.data.storeId), authEmail())
                                );
-      allow delete: if isBootstrapSuperuser();
+      allow delete: if isSuper();
     }
 
     // ==================== PUBLIC CATALOG (READ-ONLY FOR VISITORS, CLOUD-SYNCED) ====================
@@ -556,77 +540,146 @@ service cloud.firestore {
 
     // ==================== STORES ====================
     match /stores/{storeId} {
-      allow read: if isSuper() || isMember(storeId);
-      allow create, delete: if isSuper();
-      allow update: if isSuper()
-        || (isOwner(storeId)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'name', 'publicCatalogEnabled', 'logoPresetId', 'customLogoUri',
-              'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
-              'pinCode', 'currentAdminsCount', 'currentSellersCount',
-              'updatedAtMs', 'updatedAt'
-            ])
-            && request.resource.data.currentAdminsCount >= 0
-            && request.resource.data.currentAdminsCount <= resource.data.maxAdmins
-            && request.resource.data.currentSellersCount >= 0
-            && request.resource.data.currentSellersCount <= resource.data.maxSellers
-            && (
-              (request.resource.data.currentAdminsCount == resource.data.currentAdminsCount + 1
-               || request.resource.data.currentAdminsCount == resource.data.currentAdminsCount - 1
-               || request.resource.data.currentAdminsCount == resource.data.currentAdminsCount)
-              && (request.resource.data.currentSellersCount == resource.data.currentSellersCount + 1
-                  || request.resource.data.currentSellersCount == resource.data.currentSellersCount - 1
-                  || request.resource.data.currentSellersCount == resource.data.currentSellersCount)
-            ))
-        || (isAdmin(storeId)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentSellersCount'])
-            && request.resource.data.currentSellersCount >= 0
-            && request.resource.data.currentSellersCount <= resource.data.maxSellers
-            && (request.resource.data.currentSellersCount == resource.data.currentSellersCount + 1
-                || request.resource.data.currentSellersCount == resource.data.currentSellersCount - 1));
+      allow get, list: if isSuper() ||
+                          (isSignedIn() && authEmail() in resource.data.memberEmails);
+      allow create: if isValidId(storeId) &&
+                       isSuper() &&
+                       isValidStoreSummary(request.resource.data);
+      allow delete: if isValidId(storeId) && isSuper();
+      allow update: if isSignedIn() &&
+                       isValidId(storeId) &&
+                       isValidStoreSummary(request.resource.data) &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       (
+                         isSuper() ||
+                         (isStoreNotExpiredData(resource.data) &&
+                          isStoreOwnerInData(resource.data, authEmail()) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'name', 'publicCatalogEnabled', 'logoPresetId', 'customLogoUri',
+                            'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
+                            'pinCode', 'adminEmails', 'sellerEmails', 'memberEmails',
+                            'currentAdminsCount', 'currentSellersCount',
+                            'updatedAtMs', 'updatedAt'
+                          ]) &&
+                          (request.resource.data.currentAdminsCount - resource.data.currentAdminsCount) in [-1, 0, 1] &&
+                          (request.resource.data.currentSellersCount - resource.data.currentSellersCount) in [-1, 0, 1]) ||
+                         (isStoreNotExpiredData(resource.data) &&
+                          isStoreAdminOnlyInData(resource.data, authEmail()) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'name', 'logoPresetId', 'customLogoUri',
+                            'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
+                            'pinCode', 'sellerEmails', 'memberEmails', 'currentSellersCount',
+                            'updatedAtMs', 'updatedAt'
+                          ]) &&
+                          (request.resource.data.currentSellersCount - resource.data.currentSellersCount) in [-1, 0, 1])
+                       );
 
       match /members/{memberId} {
-        allow read: if isSuper() || isMember(storeId);
-        allow create: if isSuper()
-          || (isOwner(storeId)
-              && request.resource.data.roleRaw in ['ADMIN', 'SELLER']
-              && (
-                (request.resource.data.roleRaw == 'ADMIN'
-                 && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentAdminsCount
-                    <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxAdmins)
-                || (request.resource.data.roleRaw == 'SELLER'
-                 && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentSellersCount
-                    <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxSellers)
-              ))
-          || (isAdmin(storeId)
-              && request.resource.data.roleRaw == 'SELLER'
-              && getAfter(/databases/$(database)/documents/stores/$(storeId)).data.currentSellersCount
-                 <= getAfter(/databases/$(database)/documents/stores/$(storeId)).data.maxSellers);
-        allow update, delete: if isSuper() || isOwner(storeId)
-          || (isAdmin(storeId) && resource.data.roleRaw == 'SELLER');
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
+                            (isActiveStoreSellerOnly(storeId) &&
+                             (resource.data.email == authEmail() || resource.data.uid == request.auth.uid));
+        allow create: if isValidId(memberId) &&
+                         isValidStoreMemberDoc(request.resource.data, storeId) &&
+                         memberMatchesStoreQuotaState(request.resource.data, storeId) &&
+                         (
+                           isSuper() ||
+                           (isActiveStoreOwner(storeId) &&
+                            request.resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
+                           (isActiveStoreAdminOnly(storeId) &&
+                            request.resource.data.roleRaw == 'SELLER') ||
+                           (isSignedIn() &&
+                            isActiveStore(storeId) &&
+                            request.resource.data.email == authEmail() &&
+                            request.resource.data.uid == request.auth.uid &&
+                            (
+                              (request.resource.data.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(storeId), authEmail())) ||
+                              (request.resource.data.roleRaw == 'ADMIN' && isStoreAdminOnlyInData(storeDoc(storeId), authEmail())) ||
+                              (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(storeId), authEmail()))
+                            ))
+                         );
+        allow update: if isValidId(memberId) &&
+                         isValidStoreMemberDoc(request.resource.data, storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.email == resource.data.email &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         memberMatchesStoreQuotaState(request.resource.data, storeId) &&
+                         (
+                           isSuper() ||
+                           (isActiveStoreOwner(storeId) &&
+                            resource.data.roleRaw in ['ADMIN', 'SELLER'] &&
+                            request.resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
+                           (isActiveStoreAdminOnly(storeId) &&
+                            resource.data.roleRaw == 'SELLER' &&
+                            request.resource.data.roleRaw == 'SELLER' &&
+                            request.resource.data.sellerCode == resource.data.sellerCode &&
+                            request.resource.data.catalogCode == resource.data.catalogCode) ||
+                           (isActiveStoreMember(storeId) &&
+                            resource.data.email == authEmail() &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['uid', 'whatsappPhone', 'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAt']))
+                         );
+        allow delete: if isValidId(memberId) &&
+                         storeQuotaBoundsAfterValid(storeId) &&
+                         (
+                           isSuper() ||
+                           (isActiveStoreOwner(storeId) &&
+                            resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
+                           (isActiveStoreAdminOnly(storeId) &&
+                            resource.data.roleRaw == 'SELLER')
+                         );
       }
 
       match /products/{productId} {
-        allow read: if isSuper() || isMember(storeId);
-        allow write: if isSuper() || isAdmin(storeId);
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
+                            (isActiveStoreSellerOnly(storeId) && resource.data.visible == true);
+        allow create: if isValidId(productId) &&
+                         isValidProductDoc(request.resource.data, storeId) &&
+                         (
+                           isSuper() ||
+                           isActiveStoreOwner(storeId) ||
+                           (isActiveStoreAdminOnly(storeId) && request.resource.data.allowPreOrderWithoutStock == false)
+                         );
+        allow update: if isValidId(productId) &&
+                         isValidProductDoc(request.resource.data, storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         (
+                           isSuper() ||
+                           isActiveStoreOwner(storeId) ||
+                           (isActiveStoreAdminOnly(storeId) &&
+                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock) ||
+                           (isActiveStoreSellerOnly(storeId) &&
+                            resource.data.visible == true &&
+                            request.resource.data.diff(resource.data).affectedKeys()
+                              .hasOnly(['stock', 'lowStockAlertSent', 'updatedAtMs', 'updatedAt']) &&
+                            request.resource.data.stock >= 0 &&
+                            request.resource.data.stock <= resource.data.stock)
+                         );
+        allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
       }
 
       match /sales/{saleId} {
-        allow get, list: if isActiveStoreManager(storeId) ||
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
                             (isActiveStoreSellerOnly(storeId) && resource.data.sellerEmail == authEmail());
         allow create: if isValidId(saleId) &&
                          isValidSaleDoc(request.resource.data, storeId) &&
-                         (isActiveStoreManager(storeId) ||
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) && request.resource.data.sellerEmail == authEmail()));
         allow update, delete: if false;
       }
 
       match /pre_orders/{preOrderId} {
-        allow get, list: if isActiveStoreManager(storeId) ||
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
                             (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfPreOrder(resource.data));
         allow create: if isValidId(preOrderId) &&
                          isValidPreOrderDoc(request.resource.data, storeId) &&
-                         (isActiveStoreManager(storeId) ||
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
                            request.resource.data.vendedorId == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
@@ -634,22 +687,25 @@ service cloud.firestore {
                          isValidPreOrderDoc(request.resource.data, storeId) &&
                          request.resource.data.storeId == resource.data.storeId &&
                          request.resource.data.createdAt == resource.data.createdAt &&
-                         (isActiveStoreManager(storeId) ||
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
                            isSellerOwnerOfPreOrder(resource.data) &&
                            request.resource.data.vendedorId == resource.data.vendedorId &&
                            request.resource.data.sellerEmail == resource.data.sellerEmail &&
                            request.resource.data.sellerId == resource.data.sellerId));
-        allow delete: if isValidId(preOrderId) && isActiveStoreManager(storeId);
+        allow delete: if isValidId(preOrderId) && (isSuper() || isActiveStoreManager(storeId));
       }
 
       match /clients/{clientId} {
         // Regla estricta: vendedor solo lee y edita clientes donde vendedorId == su uid (o email legado); dueño/admin ven toda la tienda.
-        allow get, list: if isActiveStoreManager(storeId) ||
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
                             (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfClient(resource.data));
         allow create: if isValidId(clientId) &&
                          isValidClientDoc(request.resource.data, storeId) &&
-                         (isActiveStoreManager(storeId) ||
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
                            request.resource.data.vendedorId == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
@@ -657,19 +713,20 @@ service cloud.firestore {
                          isValidClientDoc(request.resource.data, storeId) &&
                          request.resource.data.storeId == resource.data.storeId &&
                          request.resource.data.createdAt == resource.data.createdAt &&
-                         (isActiveStoreManager(storeId) ||
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
                            isSellerOwnerOfClient(resource.data) &&
                            request.resource.data.vendedorId == resource.data.vendedorId &&
                            request.resource.data.sellerEmail == resource.data.sellerEmail &&
                            request.resource.data.sellerId == resource.data.sellerId));
-        allow delete: if isValidId(clientId) && isActiveStoreManager(storeId);
+        allow delete: if isValidId(clientId) && (isSuper() || isActiveStoreManager(storeId));
       }
 
       match /audit_logs/{logId} {
-        allow get, list: if isActiveStoreManager(storeId);
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
         allow create: if isValidId(logId) &&
-                         isActiveStoreManager(storeId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
                          request.resource.data.actorUid == request.auth.uid &&
                          request.resource.data.actorEmail == authEmail() &&
                          isValidAuditLogDoc(request.resource.data, storeId);
@@ -679,9 +736,9 @@ service cloud.firestore {
 
     // ==================== PLATFORM AUDIT LOGS ====================
     match /platform_audit_logs/{logId} {
-      allow get, list: if isBootstrapSuperuser();
+      allow get, list: if isSuper();
       allow create: if isValidId(logId) &&
-                       isBootstrapSuperuser() &&
+                       isSuper() &&
                        request.resource.data.actorUid == request.auth.uid &&
                        request.resource.data.actorEmail == authEmail() &&
                        isValidAuditLogDoc(request.resource.data, 'PLATFORM');
@@ -690,26 +747,26 @@ service cloud.firestore {
 
     // ==================== SUPERUSUARIOS ====================
     match /superusers/{uid} {
-      allow read: if request.auth.uid == uid;
+      allow read: if request.auth != null && request.auth.uid == uid;
       allow write: if false;
     }
 
     // ==================== ONE-STORE-PER-OWNER SERVER LOCK ====================
     match /owner_claims/{claimId} {
-      allow get: if isBootstrapSuperuser() ||
+      allow get: if isSuper() ||
                     (isSignedIn() && (resource == null || resource.data.email == authEmail() || isActiveStoreOwner(resource.data.storeId)));
-      allow list: if isBootstrapSuperuser();
+      allow list: if isSuper();
       allow create: if isValidClaimId(claimId) &&
                        isValidOwnerClaim(request.resource.data) &&
                        (
-                         isBootstrapSuperuser() ||
+                         isSuper() ||
                          (isActiveStoreOwnerAfter(request.resource.data.storeId) &&
                           request.resource.data.email in storeAfterDoc(request.resource.data.storeId).ownerEmails)
                        );
       allow update: if false;
       allow delete: if isValidClaimId(claimId) &&
                        (
-                         isBootstrapSuperuser() ||
+                         isSuper() ||
                          (isActiveStoreOwner(resource.data.storeId) &&
                           resource.data.email != storeDoc(resource.data.storeId).ownerEmail)
                        );
@@ -718,7 +775,7 @@ service cloud.firestore {
     // ==================== FASE 1 & 5: SOLICITUDES ====================
     match /solicitudes/{solicitudId} {
       // No get() inside allow list: targetOwnerEmails on solicitud authorizes targeted Store Owners cleanly.
-      allow get, list: if isBootstrapSuperuser() ||
+      allow get, list: if isSuper() ||
                           (isSignedIn() &&
                            (resource.data.correo == authEmail() ||
                             authEmail() in resource.data.targetOwnerEmails));
@@ -737,7 +794,7 @@ service cloud.firestore {
                        request.resource.data.uid == resource.data.uid &&
                        request.resource.data.createdAt == resource.data.createdAt &&
                        (
-                         (isBootstrapSuperuser() &&
+                         (isSuper() &&
                           request.resource.data.diff(resource.data).affectedKeys()
                             .hasOnly(['estado', 'assignedStoreId', 'motivoRechazo', 'updatedAt'])) ||
                          (resource.data.targetStoreId != '' &&
@@ -753,7 +810,7 @@ service cloud.firestore {
                             .hasOnly(['codigoTienda', 'targetStoreId', 'targetOwnerEmails', 'nombre', 'updatedAt']))
                        );
 
-      allow delete: if isValidId(solicitudId) && isBootstrapSuperuser();
+      allow delete: if isValidId(solicitudId) && isSuper();
     }
 
     // ==================== COMO-ON MODE IN KAZITA: hierarchy_requests + team_notifications ====================
@@ -793,14 +850,24 @@ service cloud.firestore {
     }
 
     match /hierarchy_requests/{requestId} {
-      allow create: if isValidHierarchyRequestId(requestId)
-                    && isValidHierarchyRequest(request.resource.data, requestId)
-                    && request.resource.data.status == 'PENDING'
-                    && request.resource.data.requestedByUid == request.auth.uid;
-      allow read: if isSuper() || request.auth.uid == resource.data.requestedByUid;
-      allow update: if isSuper()
-                    || (isOwner(resource.data.targetStoreId)
-                        || isAdmin(resource.data.targetStoreId));
+      allow create: if isSignedIn() &&
+                       isValidHierarchyRequestId(requestId) &&
+                       isValidHierarchyRequest(request.resource.data, requestId) &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.resource.data.requestedByUid == request.auth.uid &&
+                       request.resource.data.requestedByEmail == authEmail();
+      allow read: if isSuper() ||
+                     (isSignedIn() && request.auth.uid == resource.data.requestedByUid) ||
+                     (resource.data.targetStoreId != '' && isActiveStoreManager(resource.data.targetStoreId));
+      allow update: if isSignedIn() &&
+                       isValidHierarchyRequestId(requestId) &&
+                       isValidHierarchyRequest(request.resource.data, requestId) &&
+                       resource.data.status == 'PENDING' &&
+                       request.resource.data.status in ['APPROVED', 'REJECTED'] &&
+                       (
+                         isSuper() ||
+                         (resource.data.targetStoreId != '' && isActiveStoreManager(resource.data.targetStoreId))
+                       );
     }
 
     function isValidNotificationId(notifId) {
@@ -829,55 +896,79 @@ service cloud.firestore {
     }
 
     match /team_notifications/{notifId} {
-      allow create: if isValidNotificationId(notifId)
-                    && isValidTeamNotification(request.resource.data, notifId)
-                    && request.auth != null;
-      allow read: if request.auth.uid == resource.data.senderUid
-                  || resource.data.targetEmail == authEmail();
-      allow update: if isValidNotificationId(notifId)
-                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
-                    && (request.auth.uid == resource.data.senderUid
-                        || resource.data.targetEmail == authEmail());
+      allow create: if isSignedIn() &&
+                       isValidNotificationId(notifId) &&
+                       isValidTeamNotification(request.resource.data, notifId) &&
+                       request.resource.data.senderUid == request.auth.uid &&
+                       request.resource.data.senderEmail == authEmail() &&
+                       (
+                         isSuper() ||
+                         (request.resource.data.targetMode == 'USER' &&
+                          !(request.resource.data.type in ['APP_UPDATE', 'SUPERUSER_GLOBAL']))
+                       );
+      allow read: if isSuper() ||
+                     (isSignedIn() &&
+                      (
+                        request.auth.uid == resource.data.senderUid ||
+                        resource.data.targetEmail == authEmail() ||
+                        resource.data.targetMode == 'ALL'
+                      ));
+      allow update: if isSignedIn() &&
+                       isValidNotificationId(notifId) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+                       request.resource.data.read is bool &&
+                       (isSuper() ||
+                        request.auth.uid == resource.data.senderUid ||
+                        resource.data.targetEmail == authEmail());
     }
 
     // ==================== FASE 1/2: BANDEJA SUPERUSUARIO ====================
     match /superuser_inbox/{noticeId} {
-      allow get, list, delete: if isBootstrapSuperuser();
-      allow create: if isBootstrapSuperuser() && isValidSuperuserInbox(request.resource.data);
-      allow update: if isBootstrapSuperuser() &&
+      allow get, list, delete: if isSuper();
+      allow create: if isSuper() && isValidSuperuserInbox(request.resource.data);
+      allow update: if isSuper() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
                        request.resource.data.read is bool;
     }
 
     // ==================== FCM TOKENS ====================
     match /user_fcm_tokens/{uid} {
-      allow get: if isBootstrapSuperuser() || (isSignedIn() && request.auth.uid == uid);
-      allow list: if isBootstrapSuperuser();
+      allow get: if isSuper() || (isSignedIn() && request.auth.uid == uid);
+      allow list: if isSuper();
       allow create, update: if isSignedIn() &&
                                request.auth.uid == uid &&
                                request.resource.data.uid == request.auth.uid &&
                                request.resource.data.email == authEmail() &&
                                isValidFcmToken(request.resource.data);
-      allow delete: if isBootstrapSuperuser() || (isSignedIn() && request.auth.uid == uid);
+      allow delete: if isSuper() || (isSignedIn() && request.auth.uid == uid);
     }
 
     // ==================== CONFIGURACIÓN GLOBAL (enlace público sin recompilar) ====================
     // Lectura pública para poder actualizar el enlace sin recompilar la app; escritura solo superusuario.
     match /app_config/{configId} {
       allow get, list: if true;
-      allow create, update: if isBootstrapSuperuser() &&
+      allow create, update: if isSuper() &&
+                               configId == 'kazita' &&
+                               request.resource.data.keys().hasAll(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
+                               request.resource.data.keys().hasOnly(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
                                request.resource.data.publicBaseUrl is string &&
-                               request.resource.data.publicBaseUrl.size() <= 500;
-      allow delete: if isBootstrapSuperuser();
+                               request.resource.data.publicBaseUrl.size() >= 10 &&
+                               request.resource.data.publicBaseUrl.size() <= 500 &&
+                               request.resource.data.publicBaseUrl.matches('^https://.*') &&
+                               request.resource.data.updatedAtMs is int &&
+                               request.resource.data.updatedAtMs >= 0 &&
+                               request.resource.data.updatedAt is timestamp &&
+                               request.resource.data.updatedAt <= request.time;
+      allow delete: if isSuper();
     }
 
     // ==================== FASE 4: AVISOS Y VERSIONES ====================
     match /app_announcements/{announcementId} {
       allow get, list: if isSignedIn();
-      allow create, update: if isBootstrapSuperuser() &&
+      allow create, update: if isSuper() &&
                                isValidId(announcementId) &&
                                isValidAnnouncement(request.resource.data);
-      allow delete: if isBootstrapSuperuser();
+      allow delete: if isSuper();
     }
   }
 }

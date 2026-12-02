@@ -113,14 +113,13 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val platformAuditLogs by viewModel.platformAuditLogs.collectAsState()
     val pendingBadge by viewModel.pendingSolicitudesCount.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
+    val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
 
     var selectedTab by remember { mutableStateOf(SuperuserTab.STORES) }
     var solicitudFilter by remember { mutableStateOf<SolicitudStatus?>(null) }
     var showCreateStoreDialog by remember { mutableStateOf(false) }
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
-    val hierarchyRequests by viewModel.hierarchyRequests.collectAsState()
-    val teamNotifications by viewModel.teamNotifications.collectAsState()
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
 
     val pendingSolsCount = solicitudes.count { it.status == SolicitudStatus.PENDIENTE }
@@ -291,7 +290,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                 ) {
                                     Icon(Icons.Default.Shield, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
                                     Text(
-                                        text = "Privacidad Total: sobre tiendas ajenas solo gestionas estado, vencimiento y cupos de dueños/admins/vendedores.",
+                                        text = "Control Maestro: define por tienda la vigencia (días/vencimiento) y los cupos máximos de Admins y Vendedores.",
                                         color = brand.textSecondary,
                                         fontSize = 11.5.sp,
                                         lineHeight = 16.sp
@@ -410,6 +409,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                 SuperuserTab.UPDATES -> {
                     SuperuserAnnouncementConfigSection(
                         stores = stores,
+                        publicBaseUrl = publicBaseUrl,
+                        onSavePublicBaseUrl = { url -> viewModel.savePublicBaseUrl(url) },
                         current = announcements.firstOrNull { it.id == "current" } ?: announcements.firstOrNull(),
                         onPublish = { active, level, scope, targetStoreId, recName, recCode, minName, minCode, title, msg, url ->
                             viewModel.publishAppAnnouncement(
@@ -932,10 +933,13 @@ private fun SuperuserInboxSection(
 @Composable
 private fun SuperuserAnnouncementConfigSection(
     stores: List<StoreSummary>,
+    publicBaseUrl: String,
+    onSavePublicBaseUrl: (String) -> Unit,
     current: com.example.data.model.AppAnnouncementConfig?,
     onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
+    var editablePublicUrl by remember(publicBaseUrl) { mutableStateOf(publicBaseUrl) }
     var active by remember(current?.active) { mutableStateOf(current?.active ?: true) }
     var level by remember(current?.levelRaw) { mutableStateOf(current?.level ?: AnnouncementLevel.INFORMATIVO) }
     var scope by remember(current?.targetScope) { mutableStateOf(current?.scope ?: AnnouncementScope.ALL) }
@@ -948,13 +952,58 @@ private fun SuperuserAnnouncementConfigSection(
     var minVerCode by remember(current?.minimumVersionCode) { mutableStateOf((current?.minimumVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
     var title by remember(current?.title) { mutableStateOf(current?.title ?: "") }
     var message by remember(current?.message) { mutableStateOf(current?.message ?: "") }
-    var downloadUrl by remember(current?.downloadUrl) { mutableStateOf(current?.downloadUrl ?: KazitaSampleData.DEFAULT_DOWNLOAD_URL) }
+    var downloadUrl by remember(current?.downloadUrl, publicBaseUrl) { mutableStateOf(current?.downloadUrl ?: publicBaseUrl) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Enlace Oficial de Descarga (Sin Recompilar)",
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = "Se guarda en app_config/kazita y actualiza el botón Compartir Kazita y los catálogos públicos al instante.",
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp
+                    )
+                    OutlinedTextField(
+                        value = editablePublicUrl,
+                        onValueChange = { editablePublicUrl = it },
+                        label = { Text("URL pública base") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("public_base_url_input")
+                    )
+                    Button(
+                        onClick = { onSavePublicBaseUrl(editablePublicUrl) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("save_public_base_url_button")
+                    ) {
+                        Text("Guardar Enlace Global", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),

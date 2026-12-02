@@ -379,7 +379,7 @@ fun LiveCatalogScreen(
                             StockBadgeChip(
                                 stock = prod.stock,
                                 minStock = prod.minStock,
-                                hideNumbers = false
+                                hideNumbers = isSensitiveHidden
                             )
                             if (prod.detectedColors.isNotEmpty()) {
                                 ProductColorChipsRow(colors = prod.detectedColors)

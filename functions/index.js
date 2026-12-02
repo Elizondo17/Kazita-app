@@ -255,17 +255,83 @@ exports.notifySolicitudCreated = onDocumentCreated(
     const solicitudId = String(event.params.solicitudId || event.id || "").trim();
     const correo = String(solicitud.correo || "").trim().toLowerCase();
     const nombre = String(solicitud.nombre || correo || "Solicitante").trim();
-    const codigoTienda = String(solicitud.codigoTienda || "").trim();
-    const targetStoreId = String(solicitud.targetStoreId || "").trim();
+    const codigoTienda = String(solicitud.codigoTienda || "").trim().toUpperCase();
+    let targetStoreId = String(solicitud.targetStoreId || "").trim();
+    let targetOwnerEmails = Array.isArray(solicitud.targetOwnerEmails)
+      ? solicitud.targetOwnerEmails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+      : [];
+    let targetStoreName = "";
 
+    // Resolver tienda si vino codigoTienda aunque targetStoreId esté vacío
+    if ((!targetStoreId || targetOwnerEmails.length === 0) && codigoTienda) {
+      const codeDoc = await db.collection("store_codes").doc(codigoTienda).get();
+      if (codeDoc.exists && codeDoc.data().active === true) {
+        targetStoreId = String(codeDoc.data().storeId || "");
+        targetStoreName = String(codeDoc.data().storeName || "");
+        targetOwnerEmails = Array.isArray(codeDoc.data().ownerEmails)
+          ? codeDoc.data().ownerEmails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+          : [];
+      } else {
+        const storesByCode = await db.collection("stores").where("storeCode", "==", codigoTienda).limit(1).get();
+        if (!storesByCode.empty) {
+          const stDoc = storesByCode.docs[0];
+          const st = stDoc.data() || {};
+          if (st.active === true) {
+            targetStoreId = stDoc.id;
+            targetStoreName = String(st.name || "");
+            targetOwnerEmails = [
+              ...(Array.isArray(st.ownerEmails) ? st.ownerEmails : []),
+              st.ownerEmail,
+            ].map((e) => String(e || "").trim().toLowerCase()).filter(Boolean);
+          }
+        }
+      }
+      if (targetStoreId && targetOwnerEmails.length > 0 && event.data?.ref) {
+        await event.data.ref.update({
+          targetStoreId,
+          targetOwnerEmails: [...new Set(targetOwnerEmails)],
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+
+    const fcmData = {
+      type: targetStoreId ? "STORE_ACCESS_REQUEST" : "NEW_REQUEST",
+      solicitudId,
+      storeId: targetStoreId,
+    };
+
+    // Si está dirigida a una tienda específica, notificar ÚNICAMENTE al dueño de esa tienda (no al superusuario).
+    if (targetStoreId) {
+      try {
+        const storeSnap = await db.collection("stores").doc(targetStoreId).get();
+        if (storeSnap.exists) {
+          const store = storeSnap.data() || {};
+          const owners = [
+            ...(Array.isArray(store.ownerEmails) ? store.ownerEmails : []),
+            store.ownerEmail,
+            ...targetOwnerEmails,
+          ]
+            .map((e) => String(e || "").trim().toLowerCase())
+            .filter(Boolean);
+          const uniqueOwners = [...new Set(owners)];
+          const ownerTitle = `Nueva solicitud para ${String(store.name || targetStoreName || "tu tienda").slice(0, 80)}`;
+          const ownerBody = `${nombre} (${correo}) pidió acceso${codigoTienda ? ` con código "${codigoTienda}"` : ""}. Apruébala en Configuración > Equipo.`;
+          const ownerTokens = await getTokensByEmails(db, uniqueOwners);
+          await sendFcmMulticast(ownerTokens, ownerTitle, ownerBody, "kazita_requests", fcmData);
+          return;
+        }
+      } catch (err) {
+        console.error("Error avisando dueños de tienda targetStoreId:", targetStoreId, err);
+      }
+    }
+
+    // Sin tienda asociada -> avisar al superusuario en superuser_inbox y push FCM.
     const title = "Nueva solicitud de acceso en Kazita";
-    const body = targetStoreId
-      ? `${nombre} (${correo}) pidió acceso${codigoTienda ? ` con código "${codigoTienda}"` : ""} para la tienda ${targetStoreId}.`
-      : codigoTienda
-        ? `${nombre} (${correo}) pidió acceso con código "${codigoTienda}".`
-        : `${nombre} (${correo}) pidió acceso para abrir tienda.`;
+    const body = codigoTienda
+      ? `${nombre} (${correo}) pidió acceso con código "${codigoTienda}".`
+      : `${nombre} (${correo}) pidió acceso para abrir tienda.`;
 
-    // isValidSuperuserInbox exacto: type,title,body,relatedId,relatedEmail,read,createdAtMs,createdAt.
     const noticeId = `req_${sanitizeDocId(solicitudId).slice(0, 48)}_${crypto.createHash("sha256").update(solicitudId).digest("hex").slice(0, 24)}`;
     const inboxDoc = {
       type: "NEW_REQUEST",
@@ -285,44 +351,11 @@ exports.notifySolicitudCreated = onDocumentCreated(
       throw err;
     }
 
-    const fcmData = {
-      type: "NEW_REQUEST",
-      solicitudId,
-      storeId: targetStoreId,
-    };
-
-    // Push al superusuario usando su token en user_fcm_tokens/{uid} (email == SUPERUSER_EMAIL).
     try {
       const superTokens = await getTokensByEmails(db, [SUPERUSER_EMAIL]);
       await sendFcmMulticast(superTokens, title, body, "kazita_requests", fcmData);
     } catch (err) {
       console.error("Error enviando push FCM al superusuario:", err);
-    }
-
-    // Si trae targetStoreId, avisar también a los dueños de esa tienda.
-    if (targetStoreId) {
-      try {
-        const storeSnap = await db.collection("stores").doc(targetStoreId).get();
-        if (storeSnap.exists) {
-          const store = storeSnap.data() || {};
-          const owners = [
-            ...(Array.isArray(store.ownerEmails) ? store.ownerEmails : []),
-            store.ownerEmail,
-          ]
-            .map((e) => String(e || "").trim().toLowerCase())
-            .filter(Boolean);
-          const ownerTokens = await getTokensByEmails(db, [...new Set(owners)]);
-          await sendFcmMulticast(
-            ownerTokens,
-            `Nueva solicitud para ${String(store.name || "tu tienda").slice(0, 80)}`,
-            body,
-            "kazita_requests",
-            fcmData
-          );
-        }
-      } catch (err) {
-        console.error("Error avisando dueños de tienda targetStoreId:", targetStoreId, err);
-      }
     }
   }
 );

@@ -89,6 +89,7 @@ function buildMemberDoc(storeId, overrides = {}) {
     sellerCode: "CAMI789",
     catalogCode: "CAMI789",
     active: true,
+    enabled: true,
     todaySalesTotal: 0,
     todayFixedProfitTotal: 0,
     createdAt: now,
@@ -285,12 +286,12 @@ test("Phase 1 & 5: Solicitudes, targeted store Owner routing, Superuser Inbox, a
   await assertFails(intruderDb.collection("solicitudes").doc("sol_uid_applicant").get());
   await assertFails(intruderDb.collection("superuser_inbox").get());
 
-  // Superuser is STILL blocked from reading third-party store subcollections
+  // Superuser (via bootstrap or superusers/{uid}) tiene acceso completo en stores y subcolecciones
   await assertSucceeds(superDb.collection("stores").get());
-  await assertFails(superDb.collection("stores").doc(storeId).collection("products").get());
-  await assertFails(superDb.collection("stores").doc(storeId).collection("members").get());
-  await assertFails(superDb.collection("stores").doc(storeId).collection("sales").get());
-  await assertFails(superDb.collection("stores").doc(storeId).collection("clients").get());
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("products").get());
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("members").get());
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("sales").get());
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("clients").get());
 });
 
 test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, publicCatalogEnabled, allowPreOrderWithoutStock, visible, clients, and audit_logs", async () => {
@@ -557,3 +558,408 @@ test("Phase 4: App announcements can be read by signed-in users and written ONLY
   await assertSucceeds(superDb.collection("app_announcements").doc("current").set(announcementPayload));
   await assertSucceeds(ownerDb.collection("app_announcements").doc("current").get());
 });
+
+test("Superuser atomic batch creates store + store_code + owner_claim + approves solicitud, and approved Owner self-seeds initial member doc", async () => {
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const applicantDb = testEnv.authenticatedContext("uid-applicant", { email: APPLICANT_EMAIL, email_verified: true }).firestore();
+
+  const solRef = applicantDb.collection("solicitudes").doc("sol_uid_applicant");
+  const now = pastDate(2000);
+  await assertSucceeds(
+    solRef.set({
+      correo: APPLICANT_EMAIL,
+      nombre: "Emprendedor Nuevo",
+      uid: "uid-applicant",
+      codigoTienda: "",
+      targetStoreId: "",
+      targetOwnerEmails: [],
+      estado: "pendiente",
+      assignedStoreId: "",
+      motivoRechazo: "",
+      fechaMs: Date.now() - 2000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const newStoreId = "store_atomic_1";
+  const newStoreCode = "AT9M2K";
+  const claimId = emailToClaimId(APPLICANT_EMAIL);
+  const batch = superDb.batch();
+  batch.set(
+    superDb.collection("stores").doc(newStoreId),
+    buildStoreDoc({
+      name: "Emprendimiento Atomic",
+      storeCode: newStoreCode,
+      ownerEmail: APPLICANT_EMAIL,
+      ownerName: "Emprendedor Nuevo",
+      ownerUid: "uid-applicant",
+      publicCatalogEnabled: false,
+      currentAdminsCount: 0,
+      currentSellersCount: 0,
+      ownerEmails: [APPLICANT_EMAIL],
+      adminEmails: [],
+      sellerEmails: [],
+      memberEmails: [APPLICANT_EMAIL],
+    })
+  );
+  batch.set(superDb.collection("store_codes").doc(newStoreCode), {
+    storeCode: newStoreCode,
+    storeId: newStoreId,
+    storeName: "Emprendimiento Atomic",
+    ownerEmails: [APPLICANT_EMAIL],
+    active: true,
+    updatedAt: pastDate(1000),
+  });
+  batch.set(superDb.collection("owner_claims").doc(claimId), {
+    email: APPLICANT_EMAIL,
+    storeId: newStoreId,
+    createdAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  });
+  batch.update(superDb.collection("solicitudes").doc("sol_uid_applicant"), {
+    estado: "aprobada",
+    assignedStoreId: newStoreId,
+    motivoRechazo: "",
+    updatedAt: pastDate(500),
+  });
+
+  await assertSucceeds(batch.commit());
+
+  // Superuser (isSuper) CAN pre-create store member docs on stores it provisions
+  await assertSucceeds(
+    superDb.collection("stores").doc(newStoreId).collection("members").doc("mem_owner_by_super").set(
+      buildMemberDoc(newStoreId, { uid: "uid-applicant", email: APPLICANT_EMAIL, roleRaw: "OWNER", enabled: true })
+    )
+  );
+
+  // Newly approved Owner CAN self-seed their own initial StoreMember doc (uid & email must match auth)
+  await assertSucceeds(
+    applicantDb.collection("stores").doc(newStoreId).collection("members").doc("mem_uid_applicant").set(
+      buildMemberDoc(newStoreId, {
+        uid: "uid-applicant",
+        name: "Emprendedor Nuevo",
+        email: APPLICANT_EMAIL,
+        roleRaw: "OWNER",
+        whatsappPhone: "",
+        sellerCode: "EMP7890",
+        catalogCode: "EMP7890",
+      })
+    )
+  );
+
+  // Escalation blocked: non-owner cannot self-seed as OWNER into another store
+  const intruderDb = testEnv.authenticatedContext("uid-intruder", { email: INTRUDER_EMAIL, email_verified: true }).firestore();
+  await assertFails(
+    intruderDb.collection("stores").doc(newStoreId).collection("members").doc("mem_intruder").set(
+      buildMemberDoc(newStoreId, { uid: "uid-intruder", email: INTRUDER_EMAIL, roleRaw: "OWNER" })
+    )
+  );
+});
+
+test("Products preOrderDepositAmount & Seller decrement, plus app_config/kazita publicBaseUrl rules", async () => {
+  const storeId = "store_deposit_test";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const visitorDb = testEnv.unauthenticatedContext().firestore();
+
+  // Owner creates product with preOrderDepositAmount
+  const prodRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1");
+  await assertSucceeds(
+    prodRef.set(
+      buildProductDoc(storeId, {
+        stock: 5,
+        allowPreOrderWithoutStock: true,
+        preOrderDepositAmount: 15000,
+      })
+    )
+  );
+
+  // Seller decrements stock (sale) cleanly, but CANNOT increase stock or mutate price/deposit
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
+      stock: 4,
+      lowStockAlertSent: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
+      stock: 99,
+      lowStockAlertSent: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
+      preOrderDepositAmount: 1,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // app_config/kazita: Superuser-only write with https:// validation, public read
+  const configPayload = {
+    publicBaseUrl: "https://elizondo17.github.io/Kazita-app/",
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(200),
+  };
+  await assertFails(ownerDb.collection("app_config").doc("kazita").set(configPayload));
+  await assertFails(superDb.collection("app_config").doc("other_doc").set(configPayload));
+  await assertFails(
+    superDb.collection("app_config").doc("kazita").set({
+      ...configPayload,
+      publicBaseUrl: "http://insecure.example.com/",
+    })
+  );
+  await assertSucceeds(superDb.collection("app_config").doc("kazita").set(configPayload));
+  await assertSucceeds(visitorDb.collection("app_config").doc("kazita").get());
+  await assertSucceeds(ownerDb.collection("app_config").doc("kazita").get());
+});
+
+test("Superusers doc read-only self-check grants isSuper() and blocks client writes", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("superusers").doc("uid-super-doc").set({
+      email: "delegado.super@gmail.com",
+      active: true,
+    });
+  });
+
+  const superDocDb = testEnv
+    .authenticatedContext("uid-super-doc", { email: "delegado.super@gmail.com", email_verified: true })
+    .firestore();
+  const otherDb = testEnv
+    .authenticatedContext("uid-other", { email: "otro@gmail.com", email_verified: true })
+    .firestore();
+
+  await assertSucceeds(superDocDb.collection("superusers").doc("uid-super-doc").get());
+  await assertFails(otherDb.collection("superusers").doc("uid-super-doc").get());
+  await assertFails(superDocDb.collection("superusers").doc("uid-super-doc").set({ active: false }));
+  await assertFails(otherDb.collection("superusers").doc("uid-other").set({ active: true }));
+
+  // uid-super-doc passes isSuper() and can create/update stores with quotas and validity
+  await assertSucceeds(superDocDb.collection("stores").doc("store_by_doc_super").set(buildStoreDoc()));
+});
+
+test("Quotas, Store validity lock, Owner vs Admin member permissions, hierarchy_requests, and team_notifications", async () => {
+  const storeId = "store_quotas_rules";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        maxOwners: 2,
+        maxAdmins: 1,
+        maxSellers: 2,
+        currentOwnersCount: 1,
+        currentAdminsCount: 0,
+        currentSellersCount: 1,
+        ownerEmails: [OWNER_MODA_EMAIL],
+        adminEmails: [],
+        sellerEmails: [SELLER_MODA_EMAIL],
+        memberEmails: [OWNER_MODA_EMAIL, SELLER_MODA_EMAIL],
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, {
+        uid: "uid-owner",
+        name: "Carla Dueña",
+        email: OWNER_MODA_EMAIL,
+        roleRaw: "OWNER",
+        sellerCode: "OWN1234",
+        catalogCode: "OWN1234",
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").set(
+      buildMemberDoc(storeId, {
+        uid: "uid-s1",
+        name: "Camila",
+        email: SELLER_MODA_EMAIL,
+        roleRaw: "SELLER",
+      })
+    );
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const requesterDb = testEnv.authenticatedContext("uid-req", { email: APPLICANT_EMAIL, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext("uid-intruder", { email: INTRUDER_EMAIL, email_verified: true }).firestore();
+
+  // Owner CANNOT change maxAdmins, maxSellers, or validity fields (expiresAtMs / notice flags)
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      maxAdmins: 5,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      expiresAtMs: futureMs(90),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Superuser CAN update maxAdmins, maxSellers, expiresAtMs, expiryNotice5dSentForMs, expiryNotice3dSentForMs
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      maxAdmins: 1,
+      maxSellers: 2,
+      expiresAtMs: futureMs(60),
+      expiryNotice5dSentForMs: 0,
+      expiryNotice3dSentForMs: 0,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Owner CANNOT create another OWNER in members
+  const ownerBatchDenied = ownerDb.batch();
+  ownerBatchDenied.update(ownerDb.collection("stores").doc(storeId), {
+    ownerEmails: [OWNER_MODA_EMAIL, CO_OWNER_MODA_EMAIL],
+    memberEmails: [OWNER_MODA_EMAIL, SELLER_MODA_EMAIL, CO_OWNER_MODA_EMAIL],
+    currentOwnersCount: 2,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(100),
+  });
+  ownerBatchDenied.set(ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_co_owner"),
+    buildMemberDoc(storeId, { uid: "", email: CO_OWNER_MODA_EMAIL, roleRaw: "OWNER", sellerCode: "OWN9999", catalogCode: "OWN9999" })
+  );
+  await assertFails(ownerBatchDenied.commit());
+
+  // Requester creates hierarchy_request (PENDING), reads own, CANNOT self-approve
+  const reqRef = requesterDb.collection("hierarchy_requests").doc("hr_test_1");
+  await assertSucceeds(
+    reqRef.set({
+      id: "hr_test_1",
+      requestType: "NEW_SUB_USER",
+      requestedParentEmail: OWNER_MODA_EMAIL,
+      requestedParentName: "Carla Dueña",
+      targetEmail: APPLICANT_EMAIL,
+      targetUsername: "Nuevo Admin",
+      targetStoreId: storeId,
+      suggestedDays: 30,
+      maxDevices: 1,
+      notes: "Quiero ser admin",
+      requestedByUid: "uid-req",
+      requestedByEmail: APPLICANT_EMAIL,
+      status: "PENDING",
+      resolvedByEmail: "",
+      approvedBy: "",
+      approvedAtMs: 0,
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(reqRef.get());
+  await assertFails(reqRef.update({ status: "APPROVED", updatedAt: pastDate(100) }));
+  await assertFails(intruderDb.collection("hierarchy_requests").doc("hr_test_1").get());
+
+  // Owner runs approveHierarchyRequestAndEnable atomic batch: PENDING->APPROVED + ADMIN member (quota 0->1) + team_notification
+  const approveBatch = ownerDb.batch();
+  approveBatch.update(ownerDb.collection("hierarchy_requests").doc("hr_test_1"), {
+    status: "APPROVED",
+    resolvedByEmail: OWNER_MODA_EMAIL,
+    approvedBy: "uid-owner",
+    approvedAtMs: Date.now(),
+    updatedAt: pastDate(100),
+  });
+  approveBatch.update(ownerDb.collection("stores").doc(storeId), {
+    adminEmails: [APPLICANT_EMAIL],
+    memberEmails: [OWNER_MODA_EMAIL, APPLICANT_EMAIL, SELLER_MODA_EMAIL],
+    currentAdminsCount: 1,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(100),
+  });
+  approveBatch.set(
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_req"),
+    buildMemberDoc(storeId, {
+      uid: "uid-req",
+      name: "Nuevo Admin",
+      email: APPLICANT_EMAIL,
+      roleRaw: "ADMIN",
+      sellerCode: "ADM7777",
+      catalogCode: "ADM7777",
+      enabled: true,
+    })
+  );
+  approveBatch.set(
+    ownerDb.collection("team_notifications").doc("tn_hr_1"),
+    {
+      id: "tn_hr_1",
+      type: "ASSIGNED_CONTACT",
+      priority: "IMPORTANT",
+      targetMode: "USER",
+      targetEmail: APPLICANT_EMAIL,
+      senderEmail: OWNER_MODA_EMAIL,
+      senderName: "Carla Dueña",
+      senderUid: "uid-owner",
+      title: "Acceso aprobado",
+      body: "Tu rol fue habilitado.",
+      read: false,
+      createdAtMs: Date.now(),
+      createdAt: pastDate(100),
+    }
+  );
+  await assertSucceeds(approveBatch.commit());
+
+  // Admin quota is now 1/1 -> Owner CANNOT add a second ADMIN
+  const adminOverQuotaBatch = ownerDb.batch();
+  adminOverQuotaBatch.update(ownerDb.collection("stores").doc(storeId), {
+    adminEmails: [APPLICANT_EMAIL, ADMIN_MODA_EMAIL],
+    memberEmails: [OWNER_MODA_EMAIL, APPLICANT_EMAIL, ADMIN_MODA_EMAIL, SELLER_MODA_EMAIL],
+    currentAdminsCount: 2,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(50),
+  });
+  adminOverQuotaBatch.set(
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_2"),
+    buildMemberDoc(storeId, { uid: "", email: ADMIN_MODA_EMAIL, roleRaw: "ADMIN", sellerCode: "ADM8888", catalogCode: "ADM8888" })
+  );
+  await assertFails(adminOverQuotaBatch.commit());
+
+  // Newly approved ADMIN CAN add SELLER (quota 1->2), CANNOT remove ADMIN
+  const newAdminDb = testEnv.authenticatedContext("uid-req", { email: APPLICANT_EMAIL, email_verified: true }).firestore();
+  const sellerBatch = newAdminDb.batch();
+  sellerBatch.update(newAdminDb.collection("stores").doc(storeId), {
+    sellerEmails: [SELLER_MODA_EMAIL, SELLER_MODA_2_EMAIL],
+    memberEmails: [OWNER_MODA_EMAIL, APPLICANT_EMAIL, SELLER_MODA_EMAIL, SELLER_MODA_2_EMAIL],
+    currentSellersCount: 2,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(50),
+  });
+  sellerBatch.set(
+    newAdminDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_2"),
+    buildMemberDoc(storeId, { uid: "uid-s2", email: SELLER_MODA_2_EMAIL, roleRaw: "SELLER", sellerCode: "SEL9999", catalogCode: "SEL9999" })
+  );
+  await assertSucceeds(sellerBatch.commit());
+
+  // Seller removes own cannot, Admin removing Owner fails, Owner removing Admin (-1) succeeds
+  await assertFails(newAdminDb.collection("stores").doc(storeId).collection("members").doc("mem_owner").delete());
+  const ownerDelAdminBatch = ownerDb.batch();
+  ownerDelAdminBatch.update(ownerDb.collection("stores").doc(storeId), {
+    adminEmails: [],
+    memberEmails: [OWNER_MODA_EMAIL, SELLER_MODA_EMAIL, SELLER_MODA_2_EMAIL],
+    currentAdminsCount: 0,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(30),
+  });
+  ownerDelAdminBatch.delete(ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_req"));
+  await assertSucceeds(ownerDelAdminBatch.commit());
+
+  // team_notifications: target user can read and update ONLY 'read'; intruder denied
+  await assertSucceeds(requesterDb.collection("team_notifications").doc("tn_hr_1").get());
+  await assertFails(intruderDb.collection("team_notifications").doc("tn_hr_1").get());
+  await assertFails(requesterDb.collection("team_notifications").doc("tn_hr_1").update({ title: "Hack", read: true }));
+  await assertSucceeds(requesterDb.collection("team_notifications").doc("tn_hr_1").update({ read: true }));
+});
+
+

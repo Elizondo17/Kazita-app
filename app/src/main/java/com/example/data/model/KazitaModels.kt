@@ -241,6 +241,7 @@ data class StoreMember(
     val sellerCode: String = "",
     val catalogCode: String = "",
     val active: Boolean = true,
+    val enabled: Boolean = true,
     val todaySalesTotal: Double = 0.0,
     val todayFixedProfitTotal: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,

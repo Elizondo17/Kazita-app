@@ -1,12 +1,15 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.KazitaRole
@@ -97,11 +100,13 @@ class KazitaUiLaunchTest {
 
         // Discreet advanced card at bottom is collapsed by default (eye button hidden until expanded)
         composeRule.onNodeWithTag("settings_eye_hide_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("settings_advanced_counter_toggle").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_advanced_counter_toggle"))
+        composeRule.onNodeWithTag("settings_advanced_counter_toggle").performClick()
         composeRule.waitForIdle()
 
         // Toggle Eye directly WITHOUT PIN -> masks profits & stock across screens
-        composeRule.onNodeWithTag("settings_eye_hide_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_eye_hide_button"))
+        composeRule.onNodeWithTag("settings_eye_hide_button").performClick()
         composeRule.waitForIdle()
         assertTrue(vm.isSensitiveValuesHidden.value)
 
@@ -127,8 +132,10 @@ class KazitaUiLaunchTest {
 
         composeRule.onNodeWithTag("header_settings_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_share_kazita_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("owner_public_catalog_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_share_kazita_button"))
+        composeRule.onNodeWithTag("settings_share_kazita_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("owner_public_catalog_switch"))
+        composeRule.onNodeWithTag("owner_public_catalog_switch").assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_tab_pre_orders").performClick()
         composeRule.waitForIdle()
@@ -196,7 +203,7 @@ class KazitaUiLaunchTest {
                 minimumVersionCode = 999,
                 title = "Actualización Crítica",
                 message = "Instala la nueva versión de Kazita para continuar.",
-                downloadUrl = KazitaSampleData.DEFAULT_DOWNLOAD_URL
+                downloadUrl = KazitaSampleData.effectiveHostingBaseUrl()
             )
         }
         composeRule.waitForIdle()
@@ -220,8 +227,10 @@ class KazitaUiLaunchTest {
 
         composeRule.onNodeWithTag("header_settings_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("my_whatsapp_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("save_my_whatsapp_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("my_whatsapp_input"))
+        composeRule.onNodeWithTag("my_whatsapp_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("save_my_whatsapp_button"))
+        composeRule.onNodeWithTag("save_my_whatsapp_button").assertIsDisplayed()
 
         composeRule.onNodeWithTag("nav_tab_catalog").performClick()
         composeRule.waitForIdle()
@@ -231,5 +240,37 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("nav_tab_pre_orders").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("preorders_deposit_policy_banner").assertIsDisplayed()
+    }
+
+    @Test
+    fun teamQuotasUi_displaysUsedOfMaxAndDisablesAddButtonWhenQuotaFull() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        // Bazar Norte: 1 de 2 admins, 3 de 3 vendedores -> ADMIN role only manages SELLER -> quota 3 de 3 full!
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.BAZAR_NORTE_STORE_ID)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("team_quota_summary_text"))
+        composeRule.onNodeWithTag("team_quota_summary_text").assertIsDisplayed()
+        composeRule.onNodeWithText("Vendedores: 3 de 3", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("add_team_member_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("team_quota_full_message").assertIsDisplayed()
+
+        // Switch to OWNER on Bazar Norte -> admins 1 de 2 still has room, so Agregar is enabled
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.BAZAR_NORTE_STORE_ID)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("team_quota_summary_text"))
+        composeRule.onNodeWithText("Admins: 1 de 2 • Vendedores: 3 de 3", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled()
     }
 }
