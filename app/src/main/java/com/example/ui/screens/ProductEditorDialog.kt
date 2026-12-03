@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -58,7 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CommissionType
 import com.example.data.model.KazitaProduct
+import com.example.data.model.SellerCommission
+import com.example.data.model.formatCurrency
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.util.ProductColorDetector
@@ -82,7 +87,8 @@ fun ProductEditorDialog(
         detectedColors: List<String>,
         visible: Boolean,
         allowPreOrderWithoutStock: Boolean,
-        preOrderDepositAmount: Double
+        preOrderDepositAmount: Double,
+        commission: SellerCommission
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -95,7 +101,18 @@ fun ProductEditorDialog(
     var minStockText by remember { mutableStateOf((initial?.minStock ?: 3).toString()) }
     var salePriceText by remember { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
     var unitCostText by remember { mutableStateOf(initial?.unitCost?.toInt()?.toString() ?: "") }
-    var fixedProfitText by remember { mutableStateOf(initial?.fixedSellerProfit?.toInt()?.toString() ?: "") }
+    var commissionEnabled by remember { mutableStateOf(initial?.commission?.enabled ?: ((initial?.fixedSellerProfit ?: 0.0) > 0.0)) }
+    var commissionType by remember {
+        mutableStateOf(
+            if (initial?.commission?.isPercent == true) CommissionType.PERCENT else CommissionType.FIXED
+        )
+    }
+    var commissionValueText by remember {
+        val raw = initial?.commission?.value?.takeIf { it > 0.0 } ?: initial?.fixedSellerProfit ?: 0.0
+        mutableStateOf(
+            if (raw <= 0.0) "" else if (raw % 1.0 == 0.0) raw.toInt().toString() else raw.toString()
+        )
+    }
     var photoUrl by remember { mutableStateOf(initial?.photoUrl ?: "") }
     var detectedColors by remember { mutableStateOf(initial?.detectedColors ?: emptyList()) }
     var customColorInput by remember { mutableStateOf("") }
@@ -306,23 +323,89 @@ fun ProductEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = unitCostText,
-                        onValueChange = { unitCostText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Costo unit. ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = fixedProfitText,
-                        onValueChange = { fixedProfitText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Ganancia fija ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                OutlinedTextField(
+                    value = unitCostText,
+                    onValueChange = { unitCostText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Costo base unitario ($) — privado dueño/admin") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Comisión para vendedores", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Habilita ganancia fija ($) o porcentual (%)", color = brand.textMuted, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = commissionEnabled,
+                                onCheckedChange = { commissionEnabled = it },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent),
+                                modifier = Modifier.testTag("product_commission_enabled_switch")
+                            )
+                        }
+                        if (commissionEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CommissionType.entries.forEach { cType ->
+                                    FilterChip(
+                                        selected = commissionType == cType,
+                                        onClick = { commissionType = cType },
+                                        label = { Text(cType.label, fontSize = 12.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = brand.primary,
+                                            selectedLabelColor = brand.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("commission_type_${cType.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = commissionValueText,
+                                onValueChange = { commissionValueText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                label = {
+                                    Text(
+                                        if (commissionType == CommissionType.PERCENT) "Porcentaje (%)" else "Monto fijo ($)"
+                                    )
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("product_commission_value_input")
+                            )
+                            val unitCostVal = unitCostText.toDoubleOrNull() ?: 0.0
+                            val commVal = commissionValueText.toDoubleOrNull() ?: 0.0
+                            val estimatedUnitProfit = if (commissionType == CommissionType.PERCENT) {
+                                (unitCostVal * commVal / 100.0).coerceAtLeast(0.0)
+                            } else {
+                                commVal.coerceAtLeast(0.0)
+                            }
+                            Text(
+                                text = if (commissionType == CommissionType.PERCENT) {
+                                    "Porcentaje calculado sobre el costo base del producto (= ${formatCurrency(estimatedUnitProfit)} c/u)."
+                                } else {
+                                    "Ganancia fija por unidad: ${formatCurrency(estimatedUnitProfit)} c/u."
+                                },
+                                color = brand.positiveGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 Surface(
@@ -393,19 +476,34 @@ fun ProductEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val safeUnitCost = unitCostText.toDoubleOrNull() ?: 0.0
+                    val safeCommValue = commissionValueText.toDoubleOrNull() ?: 0.0
+                    val builtCommission = SellerCommission(
+                        type = commissionType.name,
+                        value = if (commissionEnabled) safeCommValue.coerceAtLeast(0.0) else 0.0,
+                        enabled = commissionEnabled && safeCommValue > 0.0
+                    )
+                    val resolvedFixedProfit = if (!builtCommission.enabled) {
+                        0.0
+                    } else if (builtCommission.isPercent) {
+                        (safeUnitCost * builtCommission.value / 100.0).coerceAtLeast(0.0)
+                    } else {
+                        builtCommission.value.coerceAtLeast(0.0)
+                    }
                     onSave(
                         name,
                         category,
                         stockText.toIntOrNull() ?: 0,
                         minStockText.toIntOrNull() ?: 3,
                         salePriceText.toDoubleOrNull() ?: 0.0,
-                        unitCostText.toDoubleOrNull() ?: 0.0,
-                        fixedProfitText.toDoubleOrNull() ?: 0.0,
+                        safeUnitCost,
+                        resolvedFixedProfit,
                         photoUrl,
                         detectedColors,
                         visible,
                         allowPreOrder,
-                        preOrderDepositText.toDoubleOrNull() ?: 0.0
+                        preOrderDepositText.toDoubleOrNull() ?: 0.0,
+                        builtCommission
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),

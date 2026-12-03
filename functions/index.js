@@ -60,10 +60,10 @@ async function sendFcmMulticast(tokens, title, body, channelId, extraData = {}) 
   return response.successCount;
 }
 
-function resolveProductAvailabilityStatus(prod) {
-  const stock = Number(prod.stock || 0);
-  const minStock = Number(prod.minStock || 0);
-  if (stock <= 0) {
+function resolveProductAvailabilityStatus(prod, stockVal, minStockVal) {
+  const stock = Number(stockVal ?? prod.stock ?? (prod.inStock === false ? 0 : 1));
+  const minStock = Number(minStockVal ?? prod.minStock ?? 3);
+  if (stock <= 0 || prod.inStock === false) {
     return prod.allowPreOrderWithoutStock === true ? "POR_ENCARGO" : "AGOTADO";
   }
   if (stock <= minStock) {
@@ -101,17 +101,18 @@ async function rebuildPublicCatalogForStore(db, storeId) {
     });
   }
 
-  // Build sanitized seller map (NEVER expose seller email or uid)
+  // Build sanitized seller map (NEVER expose seller email, uid, or private phone unless showContactInCatalog == true)
   const membersSnap = await db.collection("stores").doc(storeId).collection("members").get();
   const publicSellers = {};
   membersSnap.forEach((doc) => {
     const m = doc.data() || {};
     const code = String(m.sellerCode || m.catalogCode || "").trim().toUpperCase();
-    if (m.active === true && code) {
+    if (m.active === true && m.enabled !== false && code) {
       publicSellers[code] = {
+        sellerId: doc.id,
         name: String(m.name || "Vendedor"),
         sellerCode: code,
-        waDigits: sanitizeWhatsappDigits(m.whatsappPhone),
+        waDigits: m.showContactInCatalog === true ? sanitizeWhatsappDigits(m.whatsappPhone) : "",
         active: true,
       };
     }
@@ -124,35 +125,40 @@ async function rebuildPublicCatalogForStore(db, storeId) {
     active: store.active === true,
     publicCatalogEnabled: isPublicEnabled,
     expiresAtMs: Number(store.expiresAtMs || 0),
-    primaryColorHex: Number(store.primaryColorHex || 0xff064e3b),
-    accentColorHex: Number(store.accentColorHex || 0xfff97316),
-    logoPresetId: String(store.logoPresetId || "kazita_default"),
     publicSellers,
     updatedAtMs: Date.now(),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
 
-  // Sync visible items (NEVER include unitCost, fixedSellerProfit, or internal notes)
+  // Sync visible items (NEVER include unitCost, commission, or fixedSellerProfit; stock is always visible)
   const productsSnap = await db.collection("stores").doc(storeId).collection("products").get();
   const batch = db.batch();
-  productsSnap.forEach((pDoc) => {
+  for (const pDoc of productsSnap.docs) {
     const p = pDoc.data() || {};
+    const privateSnap = await pDoc.ref.collection("private").doc("data").get();
+    const priv = privateSnap.exists ? (privateSnap.data() || {}) : {};
+    const stockVal = Number(p.stock ?? priv.stock ?? (p.inStock === false ? 0 : 1));
+    const minStockVal = Number(p.minStock ?? priv.minStock ?? 3);
+    const inStock = stockVal > 0 && p.inStock !== false;
     const itemRef = publicRef.collection("items").doc(pDoc.id);
     const isVisible = p.active !== false && p.visible !== false && isPublicEnabled;
-    batch.set(itemRef, {
-      storeId,
+    const itemPayload = {
       name: String(p.name || ""),
       category: String(p.category || "General"),
       photoUrl: String(p.photoUrl || "").startsWith("http") ? String(p.photoUrl) : "",
       detectedColors: Array.isArray(p.detectedColors) ? p.detectedColors.slice(0, 6) : [],
       salePrice: Number(p.salePrice || 0),
-      availabilityStatus: resolveProductAvailabilityStatus(p),
+      stock: stockVal,
+      inStock,
+      availabilityStatus: resolveProductAvailabilityStatus(p, stockVal, minStockVal),
       allowPreOrderWithoutStock: p.allowPreOrderWithoutStock === true,
       preOrderDepositAmount: Number(p.preOrderDepositAmount || 0),
       visible: isVisible,
       updatedAtMs: Number(p.updatedAtMs || Date.now()),
-    });
-  });
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    batch.set(itemRef, itemPayload);
+  }
   await batch.commit();
 }
 
@@ -392,8 +398,10 @@ exports.onProductWrittenSyncAndAlert = onDocumentWritten(
 
     if (afterSnap && afterSnap.exists) {
       const p = afterSnap.data() || {};
-      const stock = Number(p.stock || 0);
-      const minStock = Number(p.minStock || 0);
+      const privateSnap = await afterSnap.ref.collection("private").doc("data").get();
+      const priv = privateSnap.exists ? (privateSnap.data() || {}) : {};
+      const stock = Number(priv.stock ?? p.stock ?? (p.inStock === false ? 0 : 1));
+      const minStock = Number(priv.minStock ?? p.minStock ?? 0);
       const alertSent = p.lowStockAlertSent === true;
 
       if (stock <= minStock && !alertSent && p.active !== false) {
@@ -428,6 +436,17 @@ exports.onProductWrittenSyncAndAlert = onDocumentWritten(
     }
 
     await rebuildPublicCatalogForStore(db, storeId);
+  }
+);
+
+exports.onProductPrivateWrittenSyncCatalog = onDocumentWritten(
+  {
+    document: "stores/{storeId}/products/{productId}/private/{docId}",
+    database: DATABASE_ID,
+    region: REGION,
+  },
+  async (event) => {
+    await rebuildPublicCatalogForStore(getDb(), event.params.storeId);
   }
 );
 
@@ -650,6 +669,7 @@ exports.createPublicPreOrder = onRequest(
 
         tx.set(clientRef, {
           storeId,
+          createdBy: vendedorId,
           vendedorId,
           sellerId,
           sellerEmail,

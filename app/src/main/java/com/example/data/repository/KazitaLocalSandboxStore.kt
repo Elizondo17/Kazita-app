@@ -148,9 +148,12 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("email", m.email)
                     put("roleRaw", m.roleRaw)
                     put("whatsappPhone", m.whatsappPhone)
+                    put("showContactInCatalog", m.showContactInCatalog)
+                    put("hideProfitInUi", m.hideProfitInUi)
                     put("sellerCode", m.sellerCode)
                     put("catalogCode", m.catalogCode)
                     put("active", m.active)
+                    put("enabled", m.enabled)
                     put("todaySalesTotal", m.todaySalesTotal)
                     put("todayFixedProfitTotal", m.todayFixedProfitTotal)
                 })
@@ -172,9 +175,16 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("fixedSellerProfit", p.fixedSellerProfit)
                     put("visible", p.visible)
                     put("allowPreOrderWithoutStock", p.allowPreOrderWithoutStock)
+                    put("preOrderDepositAmount", p.preOrderDepositAmount)
                     put("lowStockAlertSent", p.lowStockAlertSent)
                     put("active", p.active)
                     put("updatedAtMs", p.updatedAtMs)
+                    put("inStock", !p.isOutOfStock)
+                    put("commission", JSONObject().apply {
+                        put("type", p.commission.normalizedType())
+                        put("value", p.commission.value)
+                        put("enabled", p.commission.enabled)
+                    })
                 })
             }
         })
@@ -228,6 +238,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 put(JSONObject().apply {
                     put("id", c.id)
                     put("storeId", c.storeId)
+                    put("createdBy", c.createdBy)
                     put("vendedorId", c.vendedorId)
                     put("sellerId", c.sellerId)
                     put("sellerEmail", c.sellerEmail)
@@ -367,9 +378,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 email = o.optString("email", ""),
                 roleRaw = o.optString("roleRaw", "SELLER"),
                 whatsappPhone = o.optString("whatsappPhone", ""),
+                showContactInCatalog = o.optBoolean("showContactInCatalog", false),
+                hideProfitInUi = o.optBoolean("hideProfitInUi", false),
                 sellerCode = o.optString("sellerCode", ""),
                 catalogCode = o.optString("catalogCode", ""),
                 active = o.optBoolean("active", true),
+                enabled = o.optBoolean("enabled", true),
                 todaySalesTotal = o.optDouble("todaySalesTotal", 0.0),
                 todayFixedProfitTotal = o.optDouble("todayFixedProfitTotal", 0.0)
             )
@@ -378,6 +392,20 @@ class KazitaLocalSandboxStore(context: Context) {
         val productsArr = root.getJSONArray("products")
         val products = (0 until productsArr.length()).map { i ->
             val o = productsArr.getJSONObject(i)
+            val fixedProfit = o.optDouble("fixedSellerProfit", 0.0)
+            val commObj = o.optJSONObject("commission")
+            val commission = if (commObj != null) {
+                com.example.data.model.SellerCommission(
+                    type = commObj.optString("type", "FIXED"),
+                    value = commObj.optDouble("value", 0.0),
+                    enabled = commObj.optBoolean("enabled", false)
+                )
+            } else if (fixedProfit > 0.0) {
+                com.example.data.model.SellerCommission(type = "FIXED", value = fixedProfit, enabled = true)
+            } else {
+                com.example.data.model.SellerCommission()
+            }
+            val loadedStock = o.optInt("stock", 0)
             KazitaProduct(
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
@@ -385,16 +413,19 @@ class KazitaLocalSandboxStore(context: Context) {
                 category = o.optString("category", "General"),
                 photoUrl = o.optString("photoUrl", ""),
                 detectedColors = readStringList(o.optJSONArray("detectedColors")),
-                stock = o.optInt("stock", 0),
+                stock = loadedStock,
                 minStock = o.optInt("minStock", 3),
                 salePrice = o.optDouble("salePrice", 0.0),
                 unitCost = o.optDouble("unitCost", 0.0),
-                fixedSellerProfit = o.optDouble("fixedSellerProfit", 0.0),
+                fixedSellerProfit = fixedProfit,
                 visible = o.optBoolean("visible", true),
                 allowPreOrderWithoutStock = o.optBoolean("allowPreOrderWithoutStock", false),
+                preOrderDepositAmount = o.optDouble("preOrderDepositAmount", 0.0),
                 lowStockAlertSent = o.optBoolean("lowStockAlertSent", false),
                 active = o.optBoolean("active", true),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                inStock = o.optBoolean("inStock", loadedStock > 0),
+                commission = commission
             )
         }
 
@@ -451,6 +482,7 @@ class KazitaLocalSandboxStore(context: Context) {
             StoreClient(
                 id = o.getString("id"),
                 storeId = o.optString("storeId", ""),
+                createdBy = o.optString("createdBy", "").ifBlank { o.optString("vendedorId", "") },
                 vendedorId = o.optString("vendedorId", ""),
                 sellerId = o.optString("sellerId", ""),
                 sellerEmail = o.optString("sellerEmail", ""),

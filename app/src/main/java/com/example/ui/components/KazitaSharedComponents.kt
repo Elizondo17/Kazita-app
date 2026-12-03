@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storefront
@@ -135,6 +136,7 @@ fun StoreLogoAvatar(
 fun KazitaTopHeader(
     store: StoreSummary?,
     role: KazitaRole,
+    onOpenMenu: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     onBackToSuperuserPanel: (() -> Unit)? = null,
     onLogout: () -> Unit
@@ -147,14 +149,14 @@ fun KazitaTopHeader(
             actionIconContentColor = brand.onPrimary
         ),
         navigationIcon = {
-            if (onBackToSuperuserPanel != null) {
+            if (onOpenMenu != null) {
                 IconButton(
-                    onClick = onBackToSuperuserPanel,
-                    modifier = Modifier.testTag("back_to_superuser_button")
+                    onClick = onOpenMenu,
+                    modifier = Modifier.testTag("header_menu_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Volver a Gestión de Plataforma",
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "Abrir menú lateral",
                         tint = brand.onPrimary
                     )
                 }
@@ -214,6 +216,18 @@ fun KazitaTopHeader(
             }
         },
         actions = {
+            if (onBackToSuperuserPanel != null) {
+                IconButton(
+                    onClick = onBackToSuperuserPanel,
+                    modifier = Modifier.testTag("back_to_superuser_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Volver a Gestión de Plataforma",
+                        tint = brand.onPrimary
+                    )
+                }
+            }
             if (onOpenSettings != null) {
                 IconButton(
                     onClick = onOpenSettings,
@@ -244,17 +258,17 @@ fun KazitaTopHeader(
 fun StockBadgeChip(
     stock: Int,
     minStock: Int,
-    hideNumbers: Boolean = false
+    isOutOfStock: Boolean = stock <= 0
 ) {
-    val unitsText = if (hideNumbers) "•••• u." else "$stock u."
+    val safeStock = stock.coerceAtLeast(0)
     val (label, bgColor, textColor) = when {
-        stock <= 0 -> Triple(
-            if (hideNumbers) "Agotado (••••)" else "Agotado (0 u.)",
+        isOutOfStock || safeStock <= 0 -> Triple(
+            "Agotado (0 u.)",
             StockRed.copy(alpha = 0.14f),
             StockRed
         )
-        stock <= minStock -> Triple("Stock bajo ($unitsText)", StockAmber.copy(alpha = 0.16f), StockAmber)
-        else -> Triple("Disponible ($unitsText)", StockGreen.copy(alpha = 0.14f), StockGreen)
+        safeStock <= minStock -> Triple("Stock bajo ($safeStock u.)", StockAmber.copy(alpha = 0.16f), StockAmber)
+        else -> Triple("Disponible ($safeStock u.)", StockGreen.copy(alpha = 0.14f), StockGreen)
     }
     Surface(
         color = bgColor,
@@ -392,24 +406,16 @@ fun sharePlainText(context: Context, text: String, chooserTitle: String = "Compa
 
 fun openWhatsAppChat(context: Context, rawPhone: String, message: String) {
     val digits = sanitizeWhatsappNumber(rawPhone)
-    val encoded = Uri.encode(message)
-    val targetUrl = if (digits.isNotBlank()) {
-        "https://wa.me/$digits?text=$encoded"
-    } else {
-        "https://wa.me/?text=$encoded"
+    if (digits.isBlank()) {
+        sharePlainText(context, message, "Compartir")
+        return
     }
+    val encoded = Uri.encode(message)
+    val targetUrl = "https://wa.me/$digits?text=$encoded"
     try {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
         context.startActivity(intent)
     } catch (_: Exception) {
-        runCatching {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, message)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Enviar por WhatsApp"))
-        }.onFailure {
-            Toast.makeText(context, "No se pudo abrir WhatsApp en este dispositivo.", Toast.LENGTH_SHORT).show()
-        }
+        sharePlainText(context, message, "Enviar por WhatsApp")
     }
 }

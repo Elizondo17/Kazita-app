@@ -11,7 +11,7 @@
         "ownerName": { "type": "string", "description": "Primary store owner display name" },
         "ownerUid": { "type": "string", "description": "Firebase Auth UID of primary store owner" },
         "active": { "type": "boolean", "description": "Whether the store is enabled by Superuser" },
-        "publicCatalogEnabled": { "type": "boolean", "description": "Owner-only switch allowing public web catalog visibility" },
+        "publicCatalogEnabled": { "type": "boolean", "description": "Manager switch allowing public web catalog visibility" },
         "maxOwners": { "type": "integer", "description": "Maximum allowed Owner seats set by Superuser" },
         "maxAdmins": { "type": "integer", "description": "Maximum allowed Admin seats set by Superuser" },
         "maxSellers": { "type": "integer", "description": "Maximum allowed Seller seats set by Superuser" },
@@ -124,6 +124,8 @@
         "email": { "type": "string" },
         "roleRaw": { "type": "string", "enum": ["OWNER", "ADMIN", "SELLER"] },
         "whatsappPhone": { "type": "string" },
+        "showContactInCatalog": { "type": "boolean" },
+        "hideProfitInUi": { "type": "boolean" },
         "sellerCode": { "type": "string" },
         "catalogCode": { "type": "string" },
         "active": { "type": "boolean" },
@@ -152,7 +154,7 @@
     },
     "KazitaProduct": {
       "title": "KazitaProduct",
-      "description": "Store product with photoUrl, detectedColors, stock, minStock alert threshold, visibility, pre-order toggle, sale price, unit cost, and fixed seller profit.",
+      "description": "Store product metadata with exact stock quantity readable by all roles. Sensitive unitCost lives in products/{id}/private/data.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
@@ -161,9 +163,17 @@
         "photoUrl": { "type": "string" },
         "detectedColors": { "type": "array" },
         "stock": { "type": "integer" },
+        "inStock": { "type": "boolean" },
         "minStock": { "type": "integer" },
         "salePrice": { "type": "number" },
-        "unitCost": { "type": "number" },
+        "commission": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "enum": ["FIXED", "PERCENT"] },
+            "value": { "type": "number" },
+            "enabled": { "type": "boolean" }
+          }
+        },
         "fixedSellerProfit": { "type": "number" },
         "visible": { "type": "boolean" },
         "allowPreOrderWithoutStock": { "type": "boolean" },
@@ -181,9 +191,10 @@
         "photoUrl",
         "detectedColors",
         "stock",
+        "inStock",
         "minStock",
         "salePrice",
-        "unitCost",
+        "commission",
         "fixedSellerProfit",
         "visible",
         "allowPreOrderWithoutStock",
@@ -192,6 +203,88 @@
         "updatedAtMs",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "ProductPrivateData": {
+      "title": "ProductPrivateData",
+      "description": "Manager-only sensitive product base cost (unitCost) in stores/{storeId}/products/{productId}/private/data.",
+      "type": "object",
+      "properties": {
+        "unitCost": { "type": "number" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["unitCost", "updatedAtMs", "updatedAt"]
+    },
+    "PublicCatalogStore": {
+      "title": "PublicCatalogStore",
+      "description": "Unauthenticated public catalog store header without private emails, UIDs, or unshared phone numbers.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "storeCode": { "type": "string" },
+        "name": { "type": "string" },
+        "active": { "type": "boolean" },
+        "publicCatalogEnabled": { "type": "boolean" },
+        "expiresAtMs": { "type": "integer" },
+        "publicSellers": { "type": "object" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId", "storeCode", "name", "active", "publicCatalogEnabled",
+        "expiresAtMs", "publicSellers", "updatedAtMs", "updatedAt"
+      ]
+    },
+    "PublicCatalogItem": {
+      "title": "PublicCatalogItem",
+      "description": "Sanitized public catalog item excluding unitCost and commission, always including exact stock and availability.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "detectedColors": { "type": "array" },
+        "salePrice": { "type": "number" },
+        "stock": { "type": "integer" },
+        "inStock": { "type": "boolean" },
+        "availabilityStatus": { "type": "string", "enum": ["DISPONIBLE", "POCO_STOCK", "POR_ENCARGO", "AGOTADO"] },
+        "visible": { "type": "boolean" },
+        "allowPreOrderWithoutStock": { "type": "boolean" },
+        "preOrderDepositAmount": { "type": "number" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "category", "photoUrl", "detectedColors", "salePrice",
+        "stock", "inStock", "availabilityStatus", "visible",
+        "allowPreOrderWithoutStock", "preOrderDepositAmount", "updatedAtMs", "updatedAt"
+      ]
+    },
+    "PublicCatalogOrder": {
+      "title": "PublicCatalogOrder",
+      "description": "Bounded public catalog pre-order created unauthenticated only when publicCatalogEnabled is true; no public read/update/delete.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "storeCode": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "unitPrice": { "type": "number" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "sellerCode": { "type": "string" },
+        "notes": { "type": "string" },
+        "statusRaw": { "type": "string", "enum": ["PENDIENTE"] },
+        "sourceRaw": { "type": "string", "enum": ["PUBLIC_WEB"] },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId", "storeCode", "productId", "productName", "quantity",
+        "unitPrice", "customerName", "customerPhone", "sellerCode",
+        "notes", "statusRaw", "sourceRaw", "createdAtMs", "createdAt"
       ]
     },
     "KazitaSale": {
@@ -287,10 +380,11 @@
     },
     "StoreClient": {
       "title": "StoreClient",
-      "description": "Seller-scoped customer directory entry with pre-order count and reassignment audit metadata.",
+      "description": "Seller-scoped customer directory entry keyed by createdBy UID with optional contact and notes.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
+        "createdBy": { "type": "string" },
         "vendedorId": { "type": "string" },
         "sellerId": { "type": "string" },
         "sellerEmail": { "type": "string" },
@@ -309,6 +403,7 @@
       },
       "required": [
         "storeId",
+        "createdBy",
         "vendedorId",
         "sellerId",
         "sellerEmail",
@@ -567,7 +662,23 @@
     },
     "/stores/{storeId}/products/{productId}": {
       "schema": { "$ref": "#/entities/KazitaProduct" },
-      "description": "Store inventory isolated to active non-expired store members"
+      "description": "Store product catalog metadata readable by managers and visible sellers"
+    },
+    "/stores/{storeId}/products/{productId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/ProductPrivateData" },
+      "description": "Private product cost base (unitCost) accessible ONLY by Superuser, Owner, and Admin"
+    },
+    "/public_catalog/{storeId}": {
+      "schema": { "$ref": "#/entities/PublicCatalogStore" },
+      "description": "Publicly readable store catalog header writable only by store managers and Superuser"
+    },
+    "/public_catalog/{storeId}/items/{productId}": {
+      "schema": { "$ref": "#/entities/PublicCatalogItem" },
+      "description": "Publicly readable catalog items with exact stock and availability, excluding cost and profit fields"
+    },
+    "/public_catalog/{storeId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PublicCatalogOrder" },
+      "description": "Publicly creatable bounded catalog orders when store catalog is enabled; manager-readable only"
     },
     "/stores/{storeId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/KazitaSale" },
@@ -579,11 +690,11 @@
     },
     "/stores/{storeId}/clients/{clientId}": {
       "schema": { "$ref": "#/entities/StoreClient" },
-      "description": "Customer directory isolated to store managers and the owning seller UID"
+      "description": "Customer directory isolated to store managers and the creating seller UID (createdBy)"
     },
     "/stores/{storeId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
-      "description": "Immutable store audit trail for managers"
+      "description": "Immutable store audit trail readable ONLY by Superuser"
     },
     "/platform_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },

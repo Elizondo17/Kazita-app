@@ -44,9 +44,19 @@ service cloud.firestore {
     }
 
     function isValidStoreSummary(data) {
-      return data.keys().size() == 31 &&
-             data.keys().hasOnly([
+      return data.keys().hasAll([
                'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active', 'publicCatalogEnabled',
+               'maxOwners', 'maxAdmins', 'maxSellers',
+               'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
+               'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
+               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
+               'logoPresetId', 'customLogoUri', 'paletteId',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
+               'publicCatalogEnabled',
                'maxOwners', 'maxAdmins', 'maxSellers',
                'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
                'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
@@ -193,9 +203,14 @@ service cloud.firestore {
     }
 
     function isValidStoreMemberDoc(data, storeId) {
-      return data.keys().size() == 14 &&
+      return data.keys().hasAll([
+               'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
+               'sellerCode', 'catalogCode', 'active', 'enabled',
+               'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'
+             ]) &&
              data.keys().hasOnly([
                'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
+               'showContactInCatalog', 'hideProfitInUi',
                'sellerCode', 'catalogCode', 'active', 'enabled',
                'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'
              ]) &&
@@ -204,7 +219,9 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              data.roleRaw in ['OWNER', 'ADMIN', 'SELLER'] &&
-             data.whatsappPhone is string && data.whatsappPhone.size() <= 30 &&
+             data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
+             (!('showContactInCatalog' in data) || data.showContactInCatalog is bool) &&
+             (!('hideProfitInUi' in data) || data.hideProfitInUi is bool) &&
              data.sellerCode is string && data.sellerCode.size() >= 4 && data.sellerCode.size() <= 16 &&
              data.catalogCode is string && data.catalogCode.size() <= 30 &&
              data.active is bool &&
@@ -233,16 +250,25 @@ service cloud.firestore {
              s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers;
     }
 
+    function isValidCommissionMap(c) {
+      return c is map &&
+             c.keys().hasAll(['type', 'value', 'enabled']) &&
+             c.keys().hasOnly(['type', 'value', 'enabled']) &&
+             c.type in ['FIXED', 'PERCENT'] &&
+             c.value is number && c.value >= 0 &&
+             c.enabled is bool;
+    }
+
     function isValidProductDoc(data, storeId) {
       return data.keys().hasAll([
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
-               'stock', 'minStock', 'salePrice', 'unitCost', 'fixedSellerProfit',
+               'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent',
                'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
-               'stock', 'minStock', 'salePrice', 'unitCost', 'fixedSellerProfit',
+               'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
                'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
@@ -252,9 +278,10 @@ service cloud.firestore {
              data.photoUrl is string && data.photoUrl.size() <= 600 &&
              data.detectedColors is list && data.detectedColors.size() <= 6 &&
              data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
+             data.inStock is bool &&
              data.minStock is int && data.minStock >= 0 && data.minStock <= 100000 &&
              data.salePrice is number && data.salePrice >= 0 &&
-             data.unitCost is number && data.unitCost >= 0 &&
+             isValidCommissionMap(data.commission) &&
              data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
              (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
              data.visible is bool &&
@@ -264,6 +291,99 @@ service cloud.firestore {
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProductPrivateDoc(data) {
+      return data.keys().hasAll(['unitCost', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['unitCost', 'updatedAtMs', 'updatedAt']) &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicCatalogStore(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'storeCode', 'name', 'active', 'publicCatalogEnabled',
+               'expiresAtMs', 'publicSellers',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'storeCode', 'name', 'active', 'publicCatalogEnabled',
+               'expiresAtMs', 'publicSellers',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             isValidStoreCode(data.storeCode) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.active is bool &&
+             data.publicCatalogEnabled is bool &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             data.publicSellers is map &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicCatalogItem(data) {
+      return data.keys().hasAll([
+               'name', 'category', 'photoUrl', 'detectedColors', 'salePrice',
+               'stock', 'inStock', 'availabilityStatus', 'visible',
+               'allowPreOrderWithoutStock', 'preOrderDepositAmount',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'name', 'category', 'photoUrl', 'detectedColors', 'salePrice',
+               'stock', 'inStock', 'availabilityStatus', 'visible',
+               'allowPreOrderWithoutStock', 'preOrderDepositAmount',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.category is string && data.category.size() <= 40 &&
+             data.photoUrl is string && data.photoUrl.size() <= 600 &&
+             data.detectedColors is list && data.detectedColors.size() <= 6 &&
+             data.salePrice is number && data.salePrice >= 0 &&
+             data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
+             data.inStock is bool &&
+             data.availabilityStatus in ['DISPONIBLE', 'POCO_STOCK', 'POR_ENCARGO', 'AGOTADO'] &&
+             data.visible is bool &&
+             data.allowPreOrderWithoutStock is bool &&
+             data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicOrderDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'storeCode', 'productId', 'productName', 'quantity',
+               'unitPrice', 'customerName', 'customerPhone', 'sellerCode',
+               'notes', 'statusRaw', 'sourceRaw', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'storeCode', 'productId', 'productName', 'quantity',
+               'unitPrice', 'customerName', 'customerPhone', 'sellerCode',
+               'notes', 'statusRaw', 'sourceRaw', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             isValidStoreCode(data.storeCode) &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 100 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 80 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 50 &&
+             data.unitPrice is number && data.unitPrice >= 0 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 25 &&
+             data.sellerCode is string && data.sellerCode.size() <= 16 &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.statusRaw == 'PENDIENTE' &&
+             data.sourceRaw == 'PUBLIC_WEB' &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isPublicCatalogEnabledForOrder(storeId) {
+      let pub = get(/databases/$(database)/documents/public_catalog/$(storeId)).data;
+      return exists(/databases/$(database)/documents/public_catalog/$(storeId)) &&
+             pub.active == true &&
+             pub.publicCatalogEnabled == true &&
+             (pub.expiresAtMs == 0 || request.time.toMillis() <= pub.expiresAtMs);
     }
 
     function isValidSaleDoc(data, storeId) {
@@ -337,18 +457,19 @@ service cloud.firestore {
 
     function isValidClientDoc(data, storeId) {
       return data.keys().hasAll([
-               'storeId', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
+               'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
                'name', 'contact', 'notes', 'preOrderCount', 'lastOrderAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'storeId', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
+               'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
                'name', 'contact', 'notes', 'preOrderCount', 'lastOrderAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
+             data.createdBy is string && data.createdBy.size() <= 128 &&
              data.vendedorId is string && data.vendedorId.size() <= 128 &&
              data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 80 &&
              data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
@@ -475,8 +596,7 @@ service cloud.firestore {
     }
 
     function isSellerOwnerOfClient(c) {
-      return (c.vendedorId != '' && c.vendedorId == request.auth.uid) ||
-             c.sellerEmail == authEmail();
+      return c.createdBy != '' && c.createdBy == request.auth.uid;
     }
 
     // ==================== VERIFIED USERS ====================
@@ -513,24 +633,31 @@ service cloud.firestore {
       allow delete: if isSuper();
     }
 
-    // ==================== PUBLIC CATALOG (READ-ONLY FOR VISITORS, CLOUD-SYNCED) ====================
+    // ==================== PUBLIC CATALOG (READ: TRUE, WRITE: MANAGERS ONLY, BOUNDED ORDERS CREATE) ====================
     match /public_catalog/{storeId} {
-      allow get: if resource.data.active == true &&
-                    resource.data.publicCatalogEnabled == true &&
-                    (resource.data.expiresAtMs == 0 || request.time.toMillis() <= resource.data.expiresAtMs);
-      allow list: if resource.data.active == true &&
-                     resource.data.publicCatalogEnabled == true &&
-                     (resource.data.expiresAtMs == 0 || request.time.toMillis() <= resource.data.expiresAtMs);
-      allow write: if false;
+      allow read: if true;
+      allow create, update: if isValidId(storeId) &&
+                               (isSuper() || isActiveStoreManager(storeId)) &&
+                               isValidPublicCatalogStore(request.resource.data, storeId);
+      allow delete: if isValidId(storeId) && (isSuper() || isActiveStoreManager(storeId));
 
       match /items/{productId} {
-        allow get, list: if resource.data.visible == true &&
-                            exists(/databases/$(database)/documents/public_catalog/$(storeId)) &&
-                            get(/databases/$(database)/documents/public_catalog/$(storeId)).data.active == true &&
-                            get(/databases/$(database)/documents/public_catalog/$(storeId)).data.publicCatalogEnabled == true &&
-                            (get(/databases/$(database)/documents/public_catalog/$(storeId)).data.expiresAtMs == 0 ||
-                             request.time.toMillis() <= get(/databases/$(database)/documents/public_catalog/$(storeId)).data.expiresAtMs);
-        allow write: if false;
+        allow read: if true;
+        allow create, update: if isValidId(storeId) &&
+                                 isValidId(productId) &&
+                                 (isSuper() || isActiveStoreManager(storeId)) &&
+                                 isValidPublicCatalogItem(request.resource.data);
+        allow delete: if isValidId(storeId) &&
+                         isValidId(productId) &&
+                         (isSuper() || isActiveStoreManager(storeId));
+      }
+
+      match /orders/{orderId} {
+        allow create: if isValidId(orderId) &&
+                         isValidPublicOrderDoc(request.resource.data, storeId) &&
+                         isPublicCatalogEnabledForOrder(storeId);
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow update, delete: if false;
       }
     }
 
@@ -555,7 +682,8 @@ service cloud.firestore {
                          (isStoreNotExpiredData(resource.data) &&
                           isStoreOwnerInData(resource.data, authEmail()) &&
                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                            'name', 'publicCatalogEnabled', 'logoPresetId', 'customLogoUri',
+                            'name', 'publicCatalogEnabled',
+                            'logoPresetId', 'customLogoUri',
                             'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
                             'pinCode', 'adminEmails', 'sellerEmails', 'memberEmails',
                             'currentAdminsCount', 'currentSellersCount',
@@ -566,7 +694,8 @@ service cloud.firestore {
                          (isStoreNotExpiredData(resource.data) &&
                           isStoreAdminOnlyInData(resource.data, authEmail()) &&
                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                            'name', 'logoPresetId', 'customLogoUri',
+                            'name', 'publicCatalogEnabled',
+                            'logoPresetId', 'customLogoUri',
                             'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
                             'pinCode', 'sellerEmails', 'memberEmails', 'currentSellersCount',
                             'updatedAtMs', 'updatedAt'
@@ -615,9 +744,14 @@ service cloud.firestore {
                             request.resource.data.sellerCode == resource.data.sellerCode &&
                             request.resource.data.catalogCode == resource.data.catalogCode) ||
                            (isActiveStoreMember(storeId) &&
-                            resource.data.email == authEmail() &&
+                            (resource.data.email == authEmail() ||
+                             resource.data.uid == request.auth.uid ||
+                             memberId == request.auth.uid) &&
                             request.resource.data.diff(resource.data).affectedKeys()
-                              .hasOnly(['uid', 'whatsappPhone', 'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAt']))
+                              .hasOnly([
+                                'uid', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
+                                'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAt'
+                              ]))
                          );
         allow delete: if isValidId(memberId) &&
                          storeQuotaBoundsAfterValid(storeId) &&
@@ -649,15 +783,22 @@ service cloud.firestore {
                            isSuper() ||
                            isActiveStoreOwner(storeId) ||
                            (isActiveStoreAdminOnly(storeId) &&
-                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock) ||
-                           (isActiveStoreSellerOnly(storeId) &&
-                            resource.data.visible == true &&
-                            request.resource.data.diff(resource.data).affectedKeys()
-                              .hasOnly(['stock', 'lowStockAlertSent', 'updatedAtMs', 'updatedAt']) &&
-                            request.resource.data.stock >= 0 &&
-                            request.resource.data.stock <= resource.data.stock)
+                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock)
                          );
         allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
+
+        match /private/{docId} {
+          allow get, list: if isValidId(productId) &&
+                              docId == 'data' &&
+                              (isSuper() || isActiveStoreManager(storeId));
+          allow create, update: if isValidId(productId) &&
+                                   docId == 'data' &&
+                                   (isSuper() || isActiveStoreManager(storeId)) &&
+                                   isValidProductPrivateDoc(request.resource.data);
+          allow delete: if isValidId(productId) &&
+                           docId == 'data' &&
+                           (isSuper() || isActiveStoreManager(storeId));
+        }
       }
 
       match /sales/{saleId} {
@@ -698,7 +839,7 @@ service cloud.firestore {
       }
 
       match /clients/{clientId} {
-        // Regla estricta: vendedor solo lee y edita clientes donde vendedorId == su uid (o email legado); dueño/admin ven toda la tienda.
+        // Regla estricta: vendedor solo lee, crea, edita y elimina clientes con createdBy == su uid; dueño/admin/super ven todos los de la tienda.
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
                             (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfClient(resource.data));
@@ -707,7 +848,7 @@ service cloud.firestore {
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
-                           request.resource.data.vendedorId == request.auth.uid &&
+                           request.resource.data.createdBy == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(clientId) &&
                          isValidClientDoc(request.resource.data, storeId) &&
@@ -717,14 +858,18 @@ service cloud.firestore {
                           isActiveStoreManager(storeId) ||
                           (isActiveStoreSellerOnly(storeId) &&
                            isSellerOwnerOfClient(resource.data) &&
+                           request.resource.data.createdBy == resource.data.createdBy &&
                            request.resource.data.vendedorId == resource.data.vendedorId &&
                            request.resource.data.sellerEmail == resource.data.sellerEmail &&
                            request.resource.data.sellerId == resource.data.sellerId));
-        allow delete: if isValidId(clientId) && (isSuper() || isActiveStoreManager(storeId));
+        allow delete: if isValidId(clientId) &&
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
+                          (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfClient(resource.data)));
       }
 
       match /audit_logs/{logId} {
-        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow get, list: if isSuper();
         allow create: if isValidId(logId) &&
                          (isSuper() || isActiveStoreManager(storeId)) &&
                          request.resource.data.actorUid == request.auth.uid &&

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
@@ -86,17 +87,28 @@ class KazitaUiLaunchTest {
         }
         composeRule.waitForIdle()
 
-        // Values are visible by default and no eye toggle exists in header or dashboard
+        // Values are visible by default and no eye toggle or dots exist
         assertFalse(vm.isSensitiveValuesHidden.value)
         composeRule.onNodeWithTag("counter_eye_toggle_button").assertDoesNotExist()
         composeRule.onNodeWithTag("dashboard_eye_pin_button").assertDoesNotExist()
         composeRule.onNodeWithTag("seller_profit_metric").assertExists()
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
 
-        // Seller must NOT see Share Kazita inside Settings
-        composeRule.onNodeWithTag("header_settings_button").performClick()
+        // Drawer is closed by default and opens via header_menu_button; Seller sees Mi Perfil y Preferencias, NOT Ajustes de Tienda
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer_store_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_user_role").assertIsDisplayed()
+        composeRule.onNodeWithText("Mi Perfil y Preferencias").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Ajustes de Tienda").assertDoesNotExist()
+        composeRule.onNodeWithTag("drawer_superuser_button").assertDoesNotExist()
+
+        // Navigate to Seller preferences inside Settings
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_share_kazita_button").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_eye_pin_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("store_audit_logs_toggle").assertDoesNotExist()
 
         // Discreet advanced card at bottom is collapsed by default (eye button hidden until expanded)
         composeRule.onNodeWithTag("settings_eye_hide_button").assertDoesNotExist()
@@ -104,24 +116,33 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("settings_advanced_counter_toggle").performClick()
         composeRule.waitForIdle()
 
-        // Toggle Eye directly WITHOUT PIN -> masks profits & stock across screens
+        // Toggle Eye directly WITHOUT PIN -> completely omits hidden profits without dots
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_eye_hide_button"))
         composeRule.onNodeWithTag("settings_eye_hide_button").performClick()
         composeRule.waitForIdle()
         assertTrue(vm.isSensitiveValuesHidden.value)
 
-        // Verify Dashboard & Stock show masked ••••
+        // Open drawer and navigate to Dashboard -> NO dots and NO profit label, stock counts still shown
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_dashboard").performClick()
         composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("seller_profit_metric").assertDoesNotExist()
+        composeRule.onNodeWithText("Mi Ganancia ($)").assertDoesNotExist()
 
+        // Open drawer and navigate to Stock -> NO dots, NO unitCost/profit pills for seller, exact stock quantity ALWAYS shown
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_stock").performClick()
         composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Costo Unit.").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("u.)", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
-    fun ownerSettings_showsShareKazitaAndPublicCatalogToggleAndPreOrdersClientsTab() {
+    fun ownerSettings_showsShareKazitaAndPublicCatalogWithoutStockQtySwitchOrAuditAndPreOrdersClientsTab() {
         composeRule.waitForIdle()
         val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
 
@@ -130,13 +151,20 @@ class KazitaUiLaunchTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("settings_share_kazita_button"))
         composeRule.onNodeWithTag("settings_share_kazita_button").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("owner_public_catalog_switch"))
         composeRule.onNodeWithTag("owner_public_catalog_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("show_stock_quantity_switch").assertDoesNotExist()
+        composeRule.onNodeWithTag("store_audit_logs_toggle").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_pre_orders").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("tab_preorders_list").assertIsDisplayed()
@@ -225,18 +253,25 @@ class KazitaUiLaunchTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("my_whatsapp_input"))
         composeRule.onNodeWithTag("my_whatsapp_input").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("save_my_whatsapp_button"))
+        composeRule.onNodeWithTag("save_my_whatsapp_button").performScrollTo()
         composeRule.onNodeWithTag("save_my_whatsapp_button").assertIsDisplayed()
 
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_catalog").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("share_catalog_native_button").assertExists()
         composeRule.onNodeWithTag("share_catalog_whatsapp_button").assertExists()
 
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_pre_orders").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("preorders_deposit_policy_banner").assertIsDisplayed()
@@ -253,7 +288,9 @@ class KazitaUiLaunchTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("team_quota_summary_text"))
@@ -267,7 +304,9 @@ class KazitaUiLaunchTest {
             vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.BAZAR_NORTE_STORE_ID)
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("header_settings_button").performClick()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("team_quota_summary_text"))
         composeRule.onNodeWithText("Admins: 1 de 2 • Vendedores: 3 de 3", substring = true).assertIsDisplayed()

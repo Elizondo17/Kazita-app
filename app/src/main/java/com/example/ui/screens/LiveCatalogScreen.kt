@@ -88,12 +88,12 @@ fun LiveCatalogScreen(
     val members by viewModel.activeStoreMembers.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
     val isBlocked by viewModel.isActiveStoreBlocked.collectAsState()
-    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
 
     val currentStore = store
     if (isBlocked || currentStore == null) return
 
     val isSellerRole = session?.role == KazitaRole.SELLER
+    val isManagerRole = session?.role?.isStoreManager == true
     var chosenSeller by remember(activeSeller, members, isSellerRole) {
         mutableStateOf(activeSeller ?: members.firstOrNull())
     }
@@ -108,7 +108,10 @@ fun LiveCatalogScreen(
     val cartLines = remember(products, cartQty.toMap()) {
         cartQty.entries.mapNotNull { (id, q) ->
             val p = products.firstOrNull { it.id == id }
-            if (p != null && q > 0 && p.stock > 0) CartLineItem(p, q.coerceAtMost(p.stock)) else null
+            if (p != null && q > 0 && !p.isOutOfStock) {
+                val maxQty = p.stock.coerceAtLeast(0)
+                CartLineItem(p, q.coerceAtMost(maxQty))
+            } else null
         }
     }
     val cartTotal = cartLines.sumOf { it.subtotal }
@@ -177,13 +180,13 @@ fun LiveCatalogScreen(
                                     ) {
                                         Icon(Icons.Default.PublicOff, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
                                         Text(
-                                            text = "El catálogo público web está desactivado por el dueño. Actívalo en Ajustes para compartir enlaces.",
+                                            text = "El catálogo público web está desactivado. Actívalo en Ajustes para compartir enlaces.",
                                             color = brand.onPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
-                                    if (session?.role?.canManageOwnersAndAdmins == true) {
+                                    if (isManagerRole) {
                                         OutlinedButton(
                                             onClick = onOpenSettings,
                                             border = BorderStroke(1.dp, brand.onPrimary),
@@ -199,108 +202,89 @@ fun LiveCatalogScreen(
 
                         if (selectedSeller != null) {
                             val publicCatalogUrl = viewModel.buildPublicCatalogUrl(currentStore, selectedSeller)
-                            if (sellerHasWhatsapp) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Te atiende: ${selectedSeller.name} • Código: ${selectedSeller.effectiveSellerCode()}",
-                                            color = brand.onPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.5.sp
-                                        )
-                                        Text(
-                                            text = publicCatalogUrl,
-                                            color = brand.onPrimary.copy(alpha = 0.85f),
-                                            fontSize = 11.sp
-                                        )
+                                    Text(
+                                        text = "Te atiende: ${selectedSeller.name} • Código: ${selectedSeller.effectiveSellerCode()}",
+                                        color = brand.onPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    )
+                                    Text(
+                                        text = publicCatalogUrl,
+                                        color = brand.onPrimary.copy(alpha = 0.85f),
+                                        fontSize = 11.sp
+                                    )
+                                    if (!sellerHasWhatsapp) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Button(
-                                                onClick = {
-                                                    val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
-                                                    if (shareMsg.isNotBlank()) {
-                                                        sharePlainText(context, shareMsg, "Compartir mi catálogo")
-                                                    }
-                                                },
-                                                enabled = currentStore.publicCatalogEnabled,
-                                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("share_catalog_native_button")
-                                            ) {
-                                                Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Compartir mi catálogo", color = brand.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
-                                                    if (shareMsg.isNotBlank()) {
-                                                        openWhatsAppChat(context, "", shareMsg)
-                                                    }
-                                                },
-                                                enabled = currentStore.publicCatalogEnabled,
-                                                border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("share_catalog_whatsapp_button")
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("WhatsApp", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = "Sin WhatsApp propio: al compartir se abrirá el menú del dispositivo.",
+                                                color = brand.onPrimary.copy(alpha = 0.85f),
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = onOpenSettings) {
+                                                Text("Agregar", color = brand.onPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
-                                }
-                            } else {
-                                Surface(
-                                    color = brand.errorRed.copy(alpha = 0.2f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.4f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("missing_seller_whatsapp_banner")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
-                                            Text(
-                                                text = "Falta configurar el WhatsApp personal de ${selectedSeller.name} para compartir el catálogo y recibir pedidos.",
-                                                color = brand.onPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = onOpenSettings,
-                                            border = BorderStroke(1.dp, brand.onPrimary),
+                                        Button(
+                                            onClick = {
+                                                val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
+                                                if (shareMsg.isNotBlank()) {
+                                                    sharePlainText(context, shareMsg, "Compartir mi catálogo")
+                                                }
+                                            },
+                                            enabled = currentStore.publicCatalogEnabled,
+                                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
-                                                .fillMaxWidth()
+                                                .weight(1f)
                                                 .heightIn(min = 48.dp)
-                                                .testTag("configure_seller_whatsapp_button")
+                                                .testTag("share_catalog_native_button")
                                         ) {
-                                            Icon(Icons.Default.Settings, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Configurar Mi WhatsApp en Ajustes", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            Text("Compartir mi catálogo", color = brand.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
+                                                if (shareMsg.isNotBlank()) {
+                                                    val waTarget = if (selectedSeller.showContactInCatalog) selectedSeller.whatsappPhone else ""
+                                                    openWhatsAppChat(context, waTarget, shareMsg)
+                                                }
+                                            },
+                                            enabled = currentStore.publicCatalogEnabled,
+                                            border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("share_catalog_whatsapp_button")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (sellerHasWhatsapp && selectedSeller.showContactInCatalog) "WhatsApp" else "Enviar",
+                                                color = brand.onPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
                                     }
                                 }
@@ -379,7 +363,7 @@ fun LiveCatalogScreen(
                             StockBadgeChip(
                                 stock = prod.stock,
                                 minStock = prod.minStock,
-                                hideNumbers = isSensitiveHidden
+                                isOutOfStock = prod.isOutOfStock
                             )
                             if (prod.detectedColors.isNotEmpty()) {
                                 ProductColorChipsRow(colors = prod.detectedColors)
@@ -390,7 +374,6 @@ fun LiveCatalogScreen(
                             if (prod.allowPreOrderWithoutStock) {
                                 Button(
                                     onClick = { preOrderProduct = prod },
-                                    enabled = sellerHasWhatsapp,
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -417,6 +400,7 @@ fun LiveCatalogScreen(
                                 }
                             }
                         } else {
+                            val maxQty = prod.stock.coerceAtLeast(0)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -439,8 +423,8 @@ fun LiveCatalogScreen(
                                     fontSize = 15.sp
                                 )
                                 IconButton(
-                                    onClick = { if (qty < prod.stock) cartQty[prod.id] = qty + 1 },
-                                    enabled = qty < prod.stock,
+                                    onClick = { if (qty < maxQty) cartQty[prod.id] = qty + 1 },
+                                    enabled = qty < maxQty,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("catalog_add_${prod.id}")
@@ -501,7 +485,6 @@ fun LiveCatalogScreen(
                                 openWhatsAppChat(context, selectedSeller.whatsappPhone, msg)
                             }
                         },
-                        enabled = sellerHasWhatsapp,
                         colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -513,9 +496,9 @@ fun LiveCatalogScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (sellerHasWhatsapp) {
-                                "Enviar Pedido a ${selectedSeller.name} (${formatCurrency(cartTotal)})"
+                                "Compartir por WhatsApp con ${selectedSeller.name} (${formatCurrency(cartTotal)})"
                             } else {
-                                "Configura tu WhatsApp para enviar"
+                                "Compartir Pedido (${formatCurrency(cartTotal)})"
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,

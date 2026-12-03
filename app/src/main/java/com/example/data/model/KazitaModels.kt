@@ -238,6 +238,8 @@ data class StoreMember(
     val email: String = "",
     val roleRaw: String = StoreMemberRole.SELLER.name,
     val whatsappPhone: String = "",
+    val showContactInCatalog: Boolean = false,
+    val hideProfitInUi: Boolean = false,
     val sellerCode: String = "",
     val catalogCode: String = "",
     val active: Boolean = true,
@@ -250,6 +252,56 @@ data class StoreMember(
     val role: StoreMemberRole get() = StoreMemberRole.fromRaw(roleRaw)
     fun effectiveSellerCode(): String = sellerCode.ifBlank { catalogCode }
 }
+
+enum class CommissionType(val label: String) {
+    FIXED("Fija ($)"),
+    PERCENT("Porcentual (%)")
+}
+
+/**
+ * Ganancia habilitada para vendedores por producto.
+ * Documentación de base de cálculo: cuando `type == "PERCENT"`, el porcentaje se calcula
+ * sobre el **costo base** (`unitCost`, almacenado en `stores/{storeId}/products/{id}/private/data`).
+ */
+@Keep
+@IgnoreExtraProperties
+data class SellerCommission(
+    val type: String = CommissionType.FIXED.name,
+    val value: Double = 0.0,
+    val enabled: Boolean = false
+) {
+    val isPercent: Boolean get() = type.equals("PERCENT", ignoreCase = true)
+    fun normalizedType(): String = if (isPercent) "PERCENT" else "FIXED"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ProductPrivateData(
+    @DocumentId val id: String = "data",
+    val unitCost: Double = 0.0,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PublicCatalogOrder(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val storeCode: String = "",
+    val productId: String = "",
+    val productName: String = "",
+    val quantity: Int = 1,
+    val unitPrice: Double = 0.0,
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val sellerCode: String = "",
+    val notes: String = "",
+    val statusRaw: String = "PENDIENTE",
+    val sourceRaw: String = "PUBLIC_WEB",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -272,16 +324,50 @@ data class KazitaProduct(
     val active: Boolean = true,
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val inStock: Boolean = stock > 0,
+    val commission: SellerCommission = if (fixedSellerProfit > 0.0) {
+        SellerCommission(type = CommissionType.FIXED.name, value = fixedSellerProfit, enabled = true)
+    } else {
+        SellerCommission()
+    }
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
 
+    /**
+     * Ganancia unitaria del vendedor:
+     * - Si `commission.enabled == false` -> 0.0.
+     * - Si `commission.type == "FIXED"` -> `commission.value`.
+     * - Si `commission.type == "PERCENT"` -> porcentaje sobre el costo base (`unitCost`).
+     *   Para sesiones de vendedor que no tienen acceso a `private/data` (`unitCost`), usa el
+     *   monto precalculado almacenado en `fixedSellerProfit` sin exponer `unitCost`.
+     */
+    fun effectiveSellerProfitPerUnit(): Double {
+        if (!commission.enabled) return 0.0
+        return if (commission.isPercent) {
+            if (unitCost > 0.0) {
+                (unitCost * commission.value / 100.0).coerceAtLeast(0.0)
+            } else {
+                fixedSellerProfit.coerceAtLeast(0.0)
+            }
+        } else {
+            commission.value.coerceAtLeast(0.0)
+        }
+    }
+
     fun availabilityStatusLabel(): String = when {
-        stock <= 0 && allowPreOrderWithoutStock -> "Por encargo (seña ${formatCurrency(preOrderDepositAmount)})"
-        stock <= 0 -> "Agotado"
-        stock <= minStock -> "Poco stock"
+        isOutOfStock && allowPreOrderWithoutStock -> "Por encargo (seña ${formatCurrency(preOrderDepositAmount)})"
+        isOutOfStock -> "Agotado"
+        isLowStock -> "Poco stock"
         else -> "Disponible"
+    }
+
+    fun publicAvailabilityStatusCode(): String = when {
+        isOutOfStock && allowPreOrderWithoutStock -> "POR_ENCARGO"
+        isOutOfStock -> "AGOTADO"
+        isLowStock -> "POCO_STOCK"
+        else -> "DISPONIBLE"
     }
 }
 
@@ -341,6 +427,7 @@ data class KazitaPreOrder(
 data class StoreClient(
     @DocumentId val id: String = "",
     val storeId: String = "",
+    val createdBy: String = "",
     val vendedorId: String = "",
     val sellerId: String = "",
     val sellerEmail: String = "",
@@ -513,7 +600,7 @@ data class CartLineItem(
     val quantity: Int
 ) {
     val subtotal: Double get() = product.salePrice * quantity
-    val sellerProfitSubtotal: Double get() = product.fixedSellerProfit * quantity
+    val sellerProfitSubtotal: Double get() = product.effectiveSellerProfitPerUnit() * quantity
 }
 
 data class KazitaSessionUser(
@@ -624,12 +711,42 @@ fun formatShortDate(epochMs: Long): String {
 }
 
 fun sanitizeWhatsappNumber(rawPhone: String): String =
-    rawPhone.filter { it.isDigit() }
+    rawPhone.filter { it.isDigit() }.take(20)
 
-fun hasValidWhatsappNumber(rawPhone: String): Boolean {
-    val digits = sanitizeWhatsappNumber(rawPhone)
-    return digits.length in 8..15
+sealed class WhatsappNormalizationResult {
+    data class Valid(val digits: String) : WhatsappNormalizationResult()
+    data class MissingCountryCode(val message: String) : WhatsappNormalizationResult()
+    data class Invalid(val message: String) : WhatsappNormalizationResult()
 }
+
+/**
+ * Normaliza `whatsappPhone` a solo dígitos con código de país (sin `+`, espacios ni guiones),
+ * máximo 20 caracteres (y vacío permitido porque es opcional).
+ * Si parece faltar código de país (empieza con `0`, tiene menos de 11 dígitos sin `+`, o < 10 dígitos),
+ * solicita explícitamente incluir el código de país.
+ */
+fun normalizeAndValidateWhatsappPhone(rawPhone: String): WhatsappNormalizationResult {
+    val trimmed = rawPhone.trim()
+    if (trimmed.isEmpty()) return WhatsappNormalizationResult.Valid("")
+    val digits = trimmed.filter { it.isDigit() }
+    if (digits.isEmpty()) {
+        return WhatsappNormalizationResult.Invalid("Ingresa solo números con código de país (ej: 5491155551234) o déjalo vacío.")
+    }
+    if (digits.length > 15) {
+        return WhatsappNormalizationResult.Invalid("El número de WhatsApp es demasiado largo (máximo 15 dígitos).")
+    }
+    if (digits.startsWith("0") || digits.length < 10 || (digits.length == 10 && !trimmed.startsWith("+"))) {
+        return WhatsappNormalizationResult.MissingCountryCode(
+            "Parece faltar el código de país (sin 0 inicial ni signos, ej: 5491155551234 o 5215512345678)."
+        )
+    }
+    return WhatsappNormalizationResult.Valid(digits)
+}
+
+fun hasValidWhatsappNumber(rawPhone: String): Boolean =
+    normalizeAndValidateWhatsappPhone(rawPhone).let {
+        it is WhatsappNormalizationResult.Valid && it.digits.isNotEmpty()
+    }
 
 fun emailToClaimDocId(email: String): String {
     // ID de owner_claims: ^[a-zA-Z0-9_-]{5,260}$.

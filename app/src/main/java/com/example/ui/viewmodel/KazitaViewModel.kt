@@ -23,15 +23,19 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.PublicCatalogOrder
+import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.formatCurrency
 import com.example.data.model.generateRandomCode
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
 import com.example.data.repository.KazitaFirestoreRepository
@@ -79,6 +83,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _teamNotifications = MutableStateFlow<List<KazitaTeamNotification>>(emptyList())
     val teamNotifications: StateFlow<List<KazitaTeamNotification>> = _teamNotifications.asStateFlow()
 
+    private val _publicCatalogOrders = MutableStateFlow<List<PublicCatalogOrder>>(emptyList())
     private val _storeTargetedSolicitudes = MutableStateFlow<List<AccessSolicitud>>(emptyList())
 
     private val _mySolicitud = MutableStateFlow<AccessSolicitud?>(null)
@@ -153,6 +158,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private var observedSubcollectionKey: String? = null
     private var hasSeededOwnStoreInCloud: Boolean = false
     private val autoSeededMemberKeys = mutableSetOf<String>()
+    private val migratedStoreIds = mutableSetOf<String>()
+
+    val isSellerProfitHidden: StateFlow<Boolean> =
+        combine(_isSensitiveValuesHidden, _members, _sessionUser) { hidden, members, user ->
+            if (hidden) {
+                true
+            } else if (user != null && user.role == KazitaRole.SELLER) {
+                val own = members.firstOrNull {
+                    it.storeId == user.activeStoreId &&
+                        (it.id == user.activeMemberId || it.email.equals(user.email, ignoreCase = true))
+                }
+                own?.hideProfitInUi == true
+            } else {
+                false
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val activeStore: StateFlow<StoreSummary?> = combine(_stores, _sessionUser) { list, user ->
         if (user == null || user.isPendingAccessReview || user.isRejectedAccess || user.activeStoreId.isBlank()) null
@@ -290,9 +311,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 val storeClients = list.filter { it.storeId == user.activeStoreId }
                 val scoped = if (user.role == KazitaRole.SELLER) {
                     storeClients.filter {
-                        (user.uid.isNotBlank() && it.vendedorId == user.uid) ||
-                            it.sellerEmail.equals(user.email, ignoreCase = true) ||
-                            (user.activeMemberId.isNotBlank() && it.sellerId == user.activeMemberId)
+                        if (it.createdBy.isNotBlank()) {
+                            user.uid.isNotBlank() && it.createdBy == user.uid
+                        } else {
+                            (user.uid.isNotBlank() && it.vendedorId == user.uid) ||
+                                it.sellerEmail.equals(user.email, ignoreCase = true) ||
+                                (user.activeMemberId.isNotBlank() && it.sellerId == user.activeMemberId)
+                        }
                     }
                 } else storeClients
                 scoped.sortedByDescending { it.lastOrderAtMs }
@@ -301,12 +326,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     val activeStoreAuditLogs: StateFlow<List<AuditLogEntry>> =
         combine(_auditLogs, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.role != KazitaRole.SUPERUSER || inMasterPanel || blocked) {
+                emptyList()
+            } else {
+                list.filter { it.storeId == user.activeStoreId }.sortedByDescending { it.createdAtMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activePublicCatalogOrders: StateFlow<List<PublicCatalogOrder>> =
+        combine(_publicCatalogOrders, _preOrders, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { orders, preOrders, user, inMasterPanel, blocked ->
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
                 user.role == KazitaRole.SELLER || (user.role == KazitaRole.SUPERUSER && inMasterPanel)
             ) {
                 emptyList()
             } else {
-                list.filter { it.storeId == user.activeStoreId }.sortedByDescending { it.createdAtMs }
+                val importedIds = preOrders.filter { it.storeId == user.activeStoreId }.map { it.id }.toSet()
+                orders.filter { it.storeId == user.activeStoreId && "po_pub_${it.id}" !in importedIds }
+                    .sortedByDescending { it.createdAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -973,10 +1009,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             ?: return
         val res = cloudRepo.createStoreWithClaim(ownStore)
         if (res.isSuccess) {
-            KazitaSampleData.initialMembers().filter { it.storeId == ownStore.id }.forEach { member ->
+            val ownMembers = KazitaSampleData.initialMembers().filter { it.storeId == ownStore.id }
+            val ownProducts = KazitaSampleData.initialProducts().filter { it.storeId == ownStore.id }
+            ownMembers.forEach { member ->
                 cloudRepo.saveMember(ownStore.id, member, isNew = true)
             }
-            KazitaSampleData.initialProducts().filter { it.storeId == ownStore.id }.forEach { product ->
+            ownProducts.forEach { product ->
                 cloudRepo.saveProduct(ownStore.id, product, isNew = true)
             }
             KazitaSampleData.initialPreOrders().filter { it.storeId == ownStore.id }.forEach { preOrder ->
@@ -985,6 +1023,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             KazitaSampleData.initialClients().filter { it.storeId == ownStore.id }.forEach { client ->
                 cloudRepo.saveClient(ownStore.id, client, isNew = true)
             }
+            cloudRepo.syncPublicCatalogForStore(ownStore, ownMembers, ownProducts)
         }
     }
 
@@ -1081,7 +1120,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         persistLocal()
                     }
             }
-            if (!isSellerOnly) {
+            if (_sessionUser.value?.role == KazitaRole.SUPERUSER) {
                 launch {
                     cloudRepo.observeStoreAuditLogs(storeId)
                         .catch { }
@@ -1089,6 +1128,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             _auditLogs.value = _auditLogs.value.filterNot { it.storeId == storeId } + items
                             persistLocal()
                         }
+                }
+            }
+            if (!isSellerOnly) {
+                launch {
+                    cloudRepo.observePublicCatalogOrders(storeId)
+                        .catch { }
+                        .collect { items ->
+                            _publicCatalogOrders.value = _publicCatalogOrders.value.filterNot { it.storeId == storeId } + items
+                        }
+                }
+                if (storeId !in migratedStoreIds) {
+                    migratedStoreIds.add(storeId)
+                    launch {
+                        val storeObj = _stores.value.firstOrNull { it.id == storeId }
+                        val storeMembers = _members.value.filter { it.storeId == storeId }
+                        if (storeObj != null) {
+                            cloudRepo.migrateProductsPrivateAndPublicCatalog(storeId, storeObj, storeMembers)
+                        }
+                    }
                 }
             }
         }
@@ -1099,10 +1157,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         storeSubcollectionsJob?.cancel()
         observedSubcollectionKey = null
         autoSeededMemberKeys.clear()
+        migratedStoreIds.clear()
         val wasCloud = _sessionUser.value?.isCloudAuthenticated == true
         _sessionUser.value = null
         _mySolicitud.value = null
         _storeTargetedSolicitudes.value = emptyList()
+        _publicCatalogOrders.value = emptyList()
         _showSuperuserMasterPanel.value = false
         if (wasCloud) {
             viewModelScope.launch {
@@ -1812,13 +1872,24 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     // ==================== STORE BRAND CUSTOMIZATION & PUBLIC CATALOG ====================
 
-    fun updateOwnWhatsappPhone(newPhone: String): Boolean {
+    fun updateOwnMemberProfile(
+        newPhone: String,
+        showContactInCatalog: Boolean,
+        hideProfitInUi: Boolean
+    ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val cleanPhone = newPhone.trim()
-        if (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone)) {
-            _actionFeedback.value = "Ingresa un número de WhatsApp válido (8 a 15 dígitos con código de país, ej: +5491155551234) o déjalo vacío."
-            return false
+        val normResult = normalizeAndValidateWhatsappPhone(newPhone)
+        val normalizedDigits = when (normResult) {
+            is WhatsappNormalizationResult.Valid -> normResult.digits
+            is WhatsappNormalizationResult.MissingCountryCode -> {
+                _actionFeedback.value = normResult.message
+                return false
+            }
+            is WhatsappNormalizationResult.Invalid -> {
+                _actionFeedback.value = normResult.message
+                return false
+            }
         }
         val ownMember = _members.value.firstOrNull {
             it.storeId == store.id && (it.id == user.activeMemberId || it.email.equals(user.email, ignoreCase = true))
@@ -1827,27 +1898,61 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "No se encontró tu perfil de integrante en esta tienda."
             return false
         }
-        val updated = ownMember.copy(whatsappPhone = cleanPhone)
-        _members.value = _members.value.map { if (it.id == ownMember.id) updated else it }
+        val effectiveHideProfit = if (ownMember.role == StoreMemberRole.SELLER) hideProfitInUi else ownMember.hideProfitInUi
+        val updated = ownMember.copy(
+            whatsappPhone = normalizedDigits,
+            showContactInCatalog = showContactInCatalog,
+            hideProfitInUi = effectiveHideProfit
+        )
+        val nextMembers = _members.value.map { if (it.id == ownMember.id) updated else it }
+        _members.value = nextMembers
         persistLocal()
-        val msg = if (cleanPhone.isBlank()) "Tu WhatsApp personal fue eliminado." else "Tu WhatsApp personal ($cleanPhone) fue guardado para tu catálogo y pedidos."
-        _actionFeedback.value = msg
+        _actionFeedback.value = if (normalizedDigits.isBlank()) {
+            "Preferencias de perfil guardadas (sin número de WhatsApp)."
+        } else {
+            "Perfil y WhatsApp guardados (+${normalizedDigits})."
+        }
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.updateOwnMemberWhatsapp(store.id, ownMember.id, cleanPhone)
+                val res = cloudRepo.updateOwnMemberProfile(
+                    storeId = store.id,
+                    memberId = ownMember.id,
+                    whatsappPhone = normalizedDigits,
+                    showContactInCatalog = showContactInCatalog,
+                    hideProfitInUi = effectiveHideProfit,
+                    isManager = user.role.isStoreManager,
+                    storeForPublicSync = store,
+                    membersForPublicSync = nextMembers.filter { it.storeId == store.id }
+                )
                 if (res.isFailure) {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu WhatsApp en la nube."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu perfil en la nube."
                 }
             }
         }
         return true
     }
 
+    fun updateOwnWhatsappPhone(newPhone: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val ownMember = _members.value.firstOrNull {
+            it.storeId == store.id && (it.id == user.activeMemberId || it.email.equals(user.email, ignoreCase = true))
+        } ?: run {
+            _actionFeedback.value = "No se encontró tu perfil de integrante en esta tienda."
+            return false
+        }
+        return updateOwnMemberProfile(
+            newPhone = newPhone,
+            showContactInCatalog = ownMember.showContactInCatalog,
+            hideProfitInUi = ownMember.hideProfitInUi
+        )
+    }
+
     fun updateStorePublicCatalogEnabled(enabled: Boolean): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.SUPERUSER) {
-            _actionFeedback.value = "Solo el dueño puede activar o desactivar el catálogo público."
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden activar o desactivar el catálogo público."
             return false
         }
         val updated = store.copy(publicCatalogEnabled = enabled, updatedAtMs = System.currentTimeMillis())
@@ -1865,8 +1970,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             "Catálogo público web desactivado."
         }
         if (user.isCloudAuthenticated) {
+            val storeMembers = _members.value.filter { it.storeId == store.id }
+            val storeProducts = _products.value.filter { it.storeId == store.id }
             viewModelScope.launch {
-                val res = cloudRepo.updateStorePublicCatalogEnabled(store.id, enabled)
+                val res = cloudRepo.updateStorePublicCatalogSettings(
+                    store = updated,
+                    publicCatalogEnabled = enabled,
+                    members = storeMembers,
+                    products = storeProducts
+                )
                 if (res.isFailure) {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar catálogo público."
                 }
@@ -1904,11 +2016,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _actionFeedback.value = "Marca y colores de '$cleanName' guardados."
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
+            val storeMembers = _members.value.filter { it.storeId == store.id }
             viewModelScope.launch {
                 cloudRepo.updateStoreBrandSettings(
                     store.id, cleanName, logoPresetId, customLogoUri,
                     paletteId, primaryColorHex, accentColorHex, useLogoColors, internalPin
                 )
+                cloudRepo.syncPublicCatalogForStore(updated, storeMembers)
             }
         }
     }
@@ -1968,9 +2082,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         val cleanName = name.trim()
         val cleanEmail = email.trim().lowercase()
-        val cleanPhone = whatsappPhone.trim()
-        if (cleanName.length < 2 || !cleanEmail.contains("@") || (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone))) {
-            _actionFeedback.value = "Completa nombre, correo Google y WhatsApp válido."
+        val phoneResult = normalizeAndValidateWhatsappPhone(whatsappPhone)
+        val cleanPhone = when (phoneResult) {
+            is WhatsappNormalizationResult.Valid -> phoneResult.digits
+            is WhatsappNormalizationResult.MissingCountryCode -> {
+                _actionFeedback.value = phoneResult.message
+                return false
+            }
+            is WhatsappNormalizationResult.Invalid -> {
+                _actionFeedback.value = phoneResult.message
+                return false
+            }
+        }
+        if (cleanName.length < 2 || !cleanEmail.contains("@")) {
+            _actionFeedback.value = "Completa nombre y correo Google válido."
             return false
         }
 
@@ -2017,9 +2142,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     val savedMember = res.getOrNull() ?: newMember
                     val nextMembers = _members.value + savedMember
                     _members.value = nextMembers
+                    val syncedStore = rebuildStoreMemberLists(store, nextMembers.filter { m -> m.storeId == store.id })
                     _stores.value = _stores.value.map {
-                        if (it.id == store.id) rebuildStoreMemberLists(it, nextMembers.filter { m -> m.storeId == store.id }) else it
+                        if (it.id == store.id) syncedStore else it
                     }
+                    cloudRepo.syncPublicCatalogForStore(syncedStore, nextMembers.filter { m -> m.storeId == store.id })
                     emitStoreAudit(store.id, "MEMBER_ADDED", savedMember.id, "${role.label} '$cleanName' (${savedMember.sellerCode}).")
                     persistLocal()
                     _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${savedMember.sellerCode})."
@@ -2083,6 +2210,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = _members.value.filterNot { it.id == memberId }
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersAfter)
                     val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
                     emitStoreAudit(
                         store.id,
@@ -2146,9 +2274,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     // Solo Superusuario puede agregar otro OWNER en la tienda
                     val cleanName = name.trim()
                     val cleanEmail = email.trim().lowercase()
-                    val cleanPhone = whatsappPhone.trim()
-                    if (cleanName.length < 2 || !cleanEmail.contains("@") || (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone))) {
-                        _actionFeedback.value = "Completa nombre, correo Google y WhatsApp válido."
+                    val phoneRes = normalizeAndValidateWhatsappPhone(whatsappPhone)
+                    val cleanPhone = when (phoneRes) {
+                        is WhatsappNormalizationResult.Valid -> phoneRes.digits
+                        is WhatsappNormalizationResult.MissingCountryCode -> {
+                            _actionFeedback.value = phoneRes.message
+                            return false
+                        }
+                        is WhatsappNormalizationResult.Invalid -> {
+                            _actionFeedback.value = phoneRes.message
+                            return false
+                        }
+                    }
+                    if (cleanName.length < 2 || !cleanEmail.contains("@")) {
+                        _actionFeedback.value = "Completa nombre y correo Google válido."
                         return false
                     }
                     if (emailOwnsAnotherStoreLocally(cleanEmail, excludeStoreId = store.id)) {
@@ -2169,7 +2308,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         active = true,
                         enabled = true
                     )
-                    val rebuiltStore = rebuildStoreMemberLists(store, currentStoreMembers + newOwner)
+                    val nextStoreMembers = currentStoreMembers + newOwner
+                    val rebuiltStore = rebuildStoreMemberLists(store, nextStoreMembers)
                     if (rebuiltStore.currentOwnersCount > store.maxOwners) {
                         _actionFeedback.value = "Cupo de Dueños lleno (${store.maxOwners})."
                         return false
@@ -2187,6 +2327,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             if (res.isSuccess) {
                                 _members.value = _members.value + newOwner
                                 _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                                cloudRepo.syncPublicCatalogForStore(rebuiltStore, nextStoreMembers)
                                 emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
                                 persistLocal()
                                 _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
@@ -2208,9 +2349,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         val cleanName = name.trim()
         val cleanEmail = email.trim().lowercase()
-        val cleanPhone = whatsappPhone.trim()
-        if (cleanName.length < 2 || !cleanEmail.contains("@") || (cleanPhone.isNotBlank() && !hasValidWhatsappNumber(cleanPhone))) {
-            _actionFeedback.value = "Completa nombre, correo Google y WhatsApp válido."
+        val editPhoneRes = normalizeAndValidateWhatsappPhone(whatsappPhone)
+        val cleanPhone = when (editPhoneRes) {
+            is WhatsappNormalizationResult.Valid -> editPhoneRes.digits
+            is WhatsappNormalizationResult.MissingCountryCode -> {
+                _actionFeedback.value = editPhoneRes.message
+                return false
+            }
+            is WhatsappNormalizationResult.Invalid -> {
+                _actionFeedback.value = editPhoneRes.message
+                return false
+            }
+        }
+        if (cleanName.length < 2 || !cleanEmail.contains("@")) {
+            _actionFeedback.value = "Completa nombre y correo Google válido."
             return false
         }
 
@@ -2277,6 +2429,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = allNextMembers
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, candidateMembers)
                     emitStoreAudit(
                         store.id,
                         "MEMBER_UPDATED",
@@ -2314,14 +2467,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val target = _members.value.firstOrNull { it.id == memberId && it.storeId == store.id } ?: return false
         val newCode = generateRandomCode(7)
         val updated = target.copy(sellerCode = newCode, catalogCode = newCode)
-        _members.value = _members.value.map { if (it.id == memberId) updated else it }
+        val nextMembers = _members.value.map { if (it.id == memberId) updated else it }
+        _members.value = nextMembers
         emitStoreAudit(store.id, "SELLER_CODE_REGENERATED", memberId, "Nuevo código $newCode asignado a ${target.name}.")
         persistLocal()
         _actionFeedback.value = "Nuevo código personal de ${target.name}: $newCode"
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
                 val res = cloudRepo.saveMember(store.id, updated, isNew = false)
-                if (res.isFailure) {
+                if (res.isSuccess) {
+                    cloudRepo.syncPublicCatalogForStore(store, nextMembers.filter { it.storeId == store.id })
+                } else {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar código en la nube."
                 }
             }
@@ -2393,6 +2549,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = _members.value.map { if (it.id == memberId) updatedMember else it }
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersNow)
                     val movedCount = if (!updatedMember.active) movePendingPreOrdersToGeneralPool(store.id, target, user.email) else 0
                     emitStoreAudit(
                         store.id,
@@ -2463,6 +2620,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         if (res.isSuccess) {
                             _members.value = _members.value.filterNot { it.id == memberId }
                             _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                            cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersAfter)
                             val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
                             emitStoreAudit(store.id, "MEMBER_REMOVED", memberId, "${target.name} quitado de la tienda ($movedCount encargos al grupo general).")
                             persistLocal()
@@ -2561,7 +2719,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         detectedColors: List<String> = emptyList(),
         visible: Boolean = true,
         allowPreOrderWithoutStock: Boolean = false,
-        preOrderDepositAmount: Double = 0.0
+        preOrderDepositAmount: Double = 0.0,
+        commission: SellerCommission? = null
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
@@ -2577,6 +2736,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
         val safeStock = stock.coerceAtLeast(0)
         val safeMinStock = minStock.coerceAtLeast(0)
+        val safeUnitCost = unitCost.coerceAtLeast(0.0)
         val prodId = existingId ?: "prod_${UUID.randomUUID().toString().take(8)}"
         val existingProd = _products.value.firstOrNull { it.id == prodId }
         val resolvedAllowPreOrder = if (callerIsOwner) {
@@ -2584,6 +2744,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             existingProd?.allowPreOrderWithoutStock ?: false
         }
+        val resolvedCommission = commission ?: SellerCommission(
+            type = "FIXED",
+            value = fixedSellerProfit.coerceAtLeast(0.0),
+            enabled = fixedSellerProfit > 0.0
+        )
+        val resolvedFixedProfit = KazitaProduct(
+            unitCost = safeUnitCost,
+            commission = resolvedCommission,
+            fixedSellerProfit = fixedSellerProfit.coerceAtLeast(0.0)
+        ).effectiveSellerProfitPerUnit()
         val cleanColors = detectedColors.map { it.trim().take(24) }.filter { it.isNotBlank() }.distinct().take(6)
         val updatedProd = KazitaProduct(
             id = prodId,
@@ -2594,9 +2764,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             detectedColors = cleanColors,
             stock = safeStock,
             minStock = safeMinStock,
+            inStock = safeStock > 0,
             salePrice = salePrice,
-            unitCost = unitCost.coerceAtLeast(0.0),
-            fixedSellerProfit = fixedSellerProfit.coerceAtLeast(0.0),
+            unitCost = safeUnitCost,
+            commission = resolvedCommission,
+            fixedSellerProfit = resolvedFixedProfit,
             visible = visible,
             allowPreOrderWithoutStock = resolvedAllowPreOrder,
             preOrderDepositAmount = preOrderDepositAmount.coerceAtLeast(0.0),
@@ -2628,9 +2800,44 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.saveProduct(store.id, updatedProd, isNew = existingProd == null)
+                val res = cloudRepo.saveProduct(
+                    storeId = store.id,
+                    product = updatedProd,
+                    isNew = existingProd == null
+                )
                 if (res.isFailure) {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar producto en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun deleteProduct(productId: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden eliminar productos."
+            return false
+        }
+        val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id } ?: return false
+        val previousProducts = _products.value
+        _products.value = previousProducts.filterNot { it.id == productId }
+        emitStoreAudit(
+            store.id,
+            "PRODUCT_DELETED",
+            productId,
+            "'${prod.name}' eliminado del catálogo y stock por ${user.email}."
+        )
+        persistLocal()
+        _actionFeedback.value = "Producto '${prod.name}' eliminado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.deleteProduct(store.id, productId)
+                if (res.isFailure) {
+                    _products.value = previousProducts
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar producto en la nube."
                 }
             }
         }
@@ -2656,7 +2863,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         persistLocal()
         _actionFeedback.value = if (updated.visible) "'${prod.name}' visible en catálogo." else "'${prod.name}' oculto en catálogo."
         if (user.isCloudAuthenticated) {
-            viewModelScope.launch { cloudRepo.saveProduct(store.id, updated, isNew = false) }
+            viewModelScope.launch {
+                cloudRepo.saveProduct(store.id, updated, isNew = false)
+            }
         }
         return true
     }
@@ -2684,7 +2893,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             "'${prod.name}' ya no permite encargos sin stock."
         }
         if (user.isCloudAuthenticated) {
-            viewModelScope.launch { cloudRepo.saveProduct(store.id, updated, isNew = false) }
+            viewModelScope.launch {
+                cloudRepo.saveProduct(store.id, updated, isNew = false)
+            }
         }
         return true
     }
@@ -2704,6 +2915,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val nextStock = prod.stock + addUnits
         val updated = prod.copy(
             stock = nextStock,
+            inStock = nextStock > 0,
             lowStockAlertSent = if (nextStock > prod.minStock) false else prod.lowStockAlertSent,
             updatedAtMs = System.currentTimeMillis()
         )
@@ -2721,7 +2933,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.adjustProductStockTransaction(prod.storeId, productId, addUnits)
+                val res = cloudRepo.adjustProductStockTransaction(
+                    storeId = prod.storeId,
+                    productId = productId,
+                    deltaUnits = addUnits
+                )
                 if (res.isFailure) {
                     _products.value = _products.value.map { if (it.id == productId) prod else it }
                     persistLocal()
@@ -2799,6 +3015,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 val nextStock = (prod.stock - dec).coerceAtLeast(0)
                 prod.copy(
                     stock = nextStock,
+                    inStock = nextStock > 0,
                     lowStockAlertSent = if (nextStock > prod.minStock) false else prod.lowStockAlertSent,
                     updatedAtMs = now
                 )
@@ -2832,7 +3049,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     storeId = store.id,
                     cartLines = cartLines,
                     sellerMember = seller,
-                    sale = sale
+                    sale = sale,
+                    isManager = user.role.isStoreManager
                 )
                 if (res.isFailure) {
                     _products.value = previousProducts
@@ -2852,18 +3070,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     ): String {
         val store = resolveActiveUnblockedStore() ?: return ""
         if (!store.publicCatalogEnabled) {
-            _actionFeedback.value = "El dueño de la tienda debe activar el catálogo público en Ajustes antes de compartirlo."
+            _actionFeedback.value = "Un dueño o admin debe activar el catálogo público en Ajustes antes de compartirlo."
             return ""
         }
         val publicCatalogUrl = buildPublicCatalogUrl(store, seller)
         val visibleProducts = products.filter { it.visible && it.active }
-        val inStockLines = visibleProducts.filter { it.stock > 0 }.take(12).joinToString("\n") {
+        val inStockLines = visibleProducts.filter { !it.isOutOfStock }.take(12).joinToString("\n") {
             "• ${it.name}: ${formatCurrency(it.salePrice)} (${it.stock} disp.)"
         }
-        val outOfStockLines = visibleProducts.filter { it.stock <= 0 && it.allowPreOrderWithoutStock }.take(6).joinToString("\n") {
+        val outOfStockLines = visibleProducts.filter { it.isOutOfStock && it.allowPreOrderWithoutStock }.take(6).joinToString("\n") {
             "• ${it.name}: ${formatCurrency(it.salePrice)} — Por encargo (requiere previa seña)"
         }
-        val hasWa = hasValidWhatsappNumber(seller.whatsappPhone)
+        val hasWa = seller.showContactInCatalog && hasValidWhatsappNumber(seller.whatsappPhone)
         val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
         return buildString {
             append("¡Hola! Mira el catálogo en vivo de *${store.name}* (Kazita).\n")
@@ -2878,7 +3096,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (hasWa) {
                 append("También puedes enviarme tu pedido por WhatsApp aquí:\n$waDirectLink")
             } else {
-                append("Contáctame por WhatsApp para realizar tu pedido.")
+                append("Ingresa al catálogo web para enviar tu encargo o contáctame por mensaje.")
             }
         }
     }
@@ -2932,14 +3150,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Este producto está agotado y no permite encargos sin stock."
             return null
         }
-        val sellerHasWa = hasValidWhatsappNumber(seller.whatsappPhone)
-        if (!sellerHasWa) {
-            _actionFeedback.value = "Advertencia: El vendedor no tiene WhatsApp configurado. El encargo se creará pero no se notificará por WhatsApp."
-        }
         val cleanCustomer = customerName.trim()
-        val cleanPhone = customerPhone.trim()
-        if (cleanCustomer.length < 2 || !hasValidWhatsappNumber(cleanPhone)) {
-            _actionFeedback.value = "Ingresa nombre y WhatsApp válido del cliente para registrar el encargo."
+        val phoneRes = normalizeAndValidateWhatsappPhone(customerPhone)
+        val cleanPhone = when (phoneRes) {
+            is WhatsappNormalizationResult.Valid -> phoneRes.digits
+            else -> ""
+        }
+        if (cleanCustomer.length < 2 || cleanPhone.isBlank()) {
+            _actionFeedback.value = "Ingresa nombre y WhatsApp válido del cliente con código de país."
             return null
         }
         val effectiveDeposit = if (depositAmount <= 0.0) product.preOrderDepositAmount else depositAmount
@@ -2963,7 +3181,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             productName = product.name,
             quantity = qty,
             unitPrice = product.salePrice,
-            fixedSellerProfitPerUnit = product.fixedSellerProfit,
+            fixedSellerProfitPerUnit = product.effectiveSellerProfitPerUnit(),
             customerName = cleanCustomer,
             customerPhone = cleanPhone,
             depositAmount = safeDeposit,
@@ -2992,6 +3210,68 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return po
     }
 
+    fun importPublicCatalogOrderToPreOrder(
+        order: PublicCatalogOrder,
+        targetMemberId: String? = null
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden importar encargos web."
+            return false
+        }
+        val poId = "po_pub_${order.id}"
+        if (_preOrders.value.any { it.id == poId && it.storeId == store.id }) {
+            _actionFeedback.value = "Este encargo web ya fue importado."
+            return false
+        }
+        val matchedSeller = when {
+            !targetMemberId.isNullOrBlank() -> _members.value.firstOrNull { it.id == targetMemberId && it.storeId == store.id && it.active }
+            order.sellerCode.isNotBlank() -> _members.value.firstOrNull {
+                it.storeId == store.id && it.active && it.effectiveSellerCode().equals(order.sellerCode, ignoreCase = true)
+            }
+            else -> null
+        }
+        val matchedProd = _products.value.firstOrNull { it.id == order.productId && it.storeId == store.id }
+        val qty = order.quantity.coerceAtLeast(1)
+        val unitPrice = matchedProd?.salePrice ?: order.unitPrice.coerceAtLeast(0.0)
+        val total = unitPrice * qty
+        val now = System.currentTimeMillis()
+        val po = KazitaPreOrder(
+            id = poId,
+            storeId = store.id,
+            productId = order.productId,
+            productName = order.productName,
+            quantity = qty,
+            unitPrice = unitPrice,
+            fixedSellerProfitPerUnit = matchedProd?.effectiveSellerProfitPerUnit() ?: 0.0,
+            customerName = order.customerName.trim().ifBlank { "Cliente Web" },
+            customerPhone = sanitizeWhatsappNumber(order.customerPhone),
+            depositAmount = (matchedProd?.preOrderDepositAmount ?: 0.0).coerceIn(0.0, total),
+            totalOrderAmount = total,
+            vendedorId = matchedSeller?.uid.orEmpty(),
+            sellerId = matchedSeller?.id ?: GENERAL_POOL_SELLER_ID,
+            sellerCode = matchedSeller?.effectiveSellerCode().orEmpty(),
+            sellerEmail = matchedSeller?.email?.trim()?.lowercase() ?: "general@kazita.local",
+            sellerName = matchedSeller?.name ?: "Grupo General",
+            sellerWhatsapp = matchedSeller?.whatsappPhone.orEmpty(),
+            statusRaw = PreOrderStatus.PENDIENTE_SENA.name,
+            sourceRaw = "PUBLIC_WEB",
+            notes = order.notes.trim(),
+            createdAtMs = order.createdAtMs.takeIf { it > 0L } ?: now,
+            updatedAtMs = now
+        )
+        _preOrders.value = listOf(po) + _preOrders.value
+        upsertClientFromPreOrder(store.id, po)
+        emitStoreAudit(store.id, "PUBLIC_ORDER_IMPORTED", po.id, "Encargo web de ${po.customerName} importado.")
+        persistLocal()
+        _actionFeedback.value = "Encargo web de ${po.customerName} incorporado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch { cloudRepo.savePreOrder(store.id, po, isNew = true) }
+        }
+        return true
+    }
+
     private fun upsertClientFromPreOrder(storeId: String, po: KazitaPreOrder) {
         val cleanPhone = sanitizeWhatsappNumber(po.customerPhone)
         val existing = _clients.value.firstOrNull { c ->
@@ -3013,6 +3293,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             StoreClient(
                 id = "cli_${UUID.randomUUID().toString().take(8)}",
                 storeId = storeId,
+                createdBy = po.vendedorId,
                 vendedorId = po.vendedorId,
                 sellerId = po.sellerId,
                 sellerEmail = po.sellerEmail,
@@ -3045,9 +3326,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
         val cleanName = name.trim()
-        val cleanContact = contact.trim()
-        if (cleanName.length < 2 || cleanContact.length < 4) {
-            _actionFeedback.value = "Ingresa nombre y contacto del cliente."
+        val cleanContact = contact.trim().take(40)
+        if (cleanName.length < 2) {
+            _actionFeedback.value = "Ingresa el nombre del cliente (mínimo 2 letras)."
+            return false
+        }
+        if (cleanContact.isNotEmpty() && cleanContact.filter { it.isDigit() }.length < 6) {
+            _actionFeedback.value = "Si ingresas teléfono, debe tener al menos 6 dígitos (o déjalo vacío)."
             return false
         }
         val existing = existingId?.let { id -> _clients.value.firstOrNull { it.id == id && it.storeId == store.id } }
@@ -3056,9 +3341,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val resolvedVendedorId = existing?.vendedorId?.ifBlank { user.uid }
             ?: seller?.uid?.ifBlank { user.uid }
             ?: user.uid
+        val resolvedCreatedBy = existing?.createdBy?.ifBlank { user.uid } ?: user.uid
         val client = (existing ?: StoreClient(
             id = "cli_${UUID.randomUUID().toString().take(8)}",
             storeId = store.id,
+            createdBy = resolvedCreatedBy,
             vendedorId = resolvedVendedorId,
             sellerId = seller?.id ?: user.activeMemberId,
             sellerEmail = (seller?.email?.ifBlank { user.email } ?: user.email).trim().lowercase(),
@@ -3066,9 +3353,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             lastOrderAtMs = now,
             createdAtMs = now
         )).copy(
+            createdBy = resolvedCreatedBy,
             name = cleanName,
             contact = cleanContact,
-            notes = notes.trim(),
+            notes = notes.trim().take(300),
             updatedAtMs = now
         )
 
@@ -3081,6 +3369,39 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _actionFeedback.value = "Cliente '$cleanName' guardado."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch { cloudRepo.saveClient(store.id, client, isNew = existing == null) }
+        }
+        return true
+    }
+
+    fun deleteClient(clientId: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val existing = _clients.value.firstOrNull { it.id == clientId && it.storeId == store.id } ?: return false
+        val ownsClient = existing.createdBy == user.uid ||
+            (existing.createdBy.isBlank() && (existing.vendedorId == user.uid || existing.sellerEmail.equals(user.email, ignoreCase = true)))
+        if (!user.role.isStoreManager && !ownsClient) {
+            _actionFeedback.value = "Solo puedes eliminar tus propios clientes."
+            return false
+        }
+        val previousClients = _clients.value
+        _clients.value = previousClients.filterNot { it.id == clientId }
+        emitStoreAudit(
+            store.id,
+            "CLIENT_DELETED",
+            clientId,
+            "Cliente '${existing.name}' eliminado por ${user.email}."
+        )
+        persistLocal()
+        _actionFeedback.value = "Cliente '${existing.name}' eliminado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.deleteClient(store.id, clientId)
+                if (res.isFailure) {
+                    _clients.value = previousClients
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar cliente en la nube."
+                }
+            }
         }
         return true
     }
@@ -3225,8 +3546,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (existing.status == PreOrderStatus.ENTREGADO) return
 
         val prod = _products.value.firstOrNull { it.id == existing.productId && it.storeId == store.id }
-        if (prod == null || prod.stock < existing.quantity) {
-            _actionFeedback.value = "Stock insuficiente para entregar '${existing.productName}' (disponible: ${prod?.stock ?: 0} u.)."
+        if (prod != null && prod.stock < existing.quantity) {
+            _actionFeedback.value = "Stock insuficiente para entregar '${existing.productName}'."
             return
         }
 
@@ -3239,12 +3560,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             statusRaw = PreOrderStatus.ENTREGADO.name,
             updatedAtMs = now
         )
-        val nextStock = prod.stock - existing.quantity
-        val updatedProd = prod.copy(
-            stock = nextStock,
-            lowStockAlertSent = if (nextStock > prod.minStock) false else prod.lowStockAlertSent,
-            updatedAtMs = now
-        )
+        val updatedProd = prod?.let { nonNullProd ->
+            val nextStock = (nonNullProd.stock - existing.quantity).coerceAtLeast(0)
+            nonNullProd.copy(
+                stock = nextStock,
+                inStock = nextStock > 0,
+                lowStockAlertSent = if (nextStock > nonNullProd.minStock) false else nonNullProd.lowStockAlertSent,
+                updatedAtMs = now
+            )
+        }
         val profitEarned = existing.fixedSellerProfitPerUnit * existing.quantity
         val seller = _members.value.firstOrNull { it.id == existing.sellerId && it.storeId == store.id }
 
@@ -3261,7 +3585,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         _preOrders.value = previousPreOrders.map { if (it.id == preOrderId) updatedPo else it }
-        _products.value = previousProducts.map { if (it.id == prod.id) updatedProd else it }
+        if (updatedProd != null) {
+            _products.value = previousProducts.map { if (it.id == updatedProd.id) updatedProd else it }
+        }
         if (seller != null) {
             val updatedSeller = seller.copy(
                 todaySalesTotal = seller.todaySalesTotal + existing.totalOrderAmount,
@@ -3279,7 +3605,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     storeId = existing.storeId,
                     preOrder = existing,
                     sellerMember = seller,
-                    sale = sale
+                    sale = sale,
+                    isManager = user.role.isStoreManager
                 )
                 if (res.isFailure) {
                     _preOrders.value = previousPreOrders

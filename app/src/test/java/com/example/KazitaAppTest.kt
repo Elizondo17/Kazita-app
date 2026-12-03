@@ -11,10 +11,13 @@ import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AppUpdateGateState
 import com.example.data.model.AppVersionUtils
 import com.example.data.model.CartLineItem
+import com.example.data.model.CommissionType
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.PublicCatalogOrder
+import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.formatCurrency
@@ -245,34 +248,46 @@ class KazitaAppTest {
         assertTrue(viewModel.activeStorePreOrders.value.all { it.sellerId == "mem_sofia" })
         assertTrue(viewModel.activeStoreClients.value.all { it.sellerId == "mem_sofia" })
 
-        // Owner deactivates Sofia -> pending pre-orders move to GENERAL_POOL and audit log is recorded
+        // Owner deactivates Sofia -> pending pre-orders move to GENERAL_POOL; audit logs stay hidden from store UI
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertTrue(viewModel.toggleMemberActive("mem_sofia"))
         ShadowLooper.idleMainLooper()
         assertTrue(viewModel.activeStorePreOrders.value.any { it.id == "po_1" && it.sellerId == GENERAL_POOL_SELLER_ID })
+        assertTrue(viewModel.activeStoreAuditLogs.value.isEmpty())
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        viewModel.openSuperuserOwnStore()
+        ShadowLooper.idleMainLooper()
         assertTrue(viewModel.activeStoreAuditLogs.value.any { it.actionType == "MEMBER_DEACTIVATED" })
     }
 
     @Test
     fun phase6B_ownerOnlySellerCodeRegenerationPublicCatalogToggleAndReassignmentAudits() {
-        // Admin CANNOT regenerate sellerCode or toggle publicCatalogEnabled
+        // Seller CANNOT toggle publicCatalogEnabled
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.MODA_SUR_STORE_ID, "mem_diego")
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.updateStorePublicCatalogEnabled(false))
+
+        // Admin CANNOT regenerate sellerCode, CAN toggle publicCatalogEnabled
         viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertFalse(viewModel.regenerateSellerCode("mem_diego"))
-        assertFalse(viewModel.updateStorePublicCatalogEnabled(false))
+        assertTrue(viewModel.updateStorePublicCatalogEnabled(false))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStore.value!!.publicCatalogEnabled)
 
-        // Owner CAN regenerate sellerCode & toggle publicCatalogEnabled
+        // Owner CAN regenerate sellerCode & re-enable publicCatalogEnabled
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
         ShadowLooper.idleMainLooper()
         val oldCode = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }.effectiveSellerCode()
         assertTrue(viewModel.regenerateSellerCode("mem_diego"))
         val newCode = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }.effectiveSellerCode()
         assertTrue(newCode.length >= 6 && newCode != oldCode)
-        assertTrue(viewModel.updateStorePublicCatalogEnabled(false))
-        assertFalse(viewModel.activeStore.value!!.publicCatalogEnabled)
+        assertTrue(viewModel.updateStorePublicCatalogEnabled(true))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.activeStore.value!!.publicCatalogEnabled)
 
-        // Reassign pre-order & client on Kazita Central emits audit logs
+        // Reassign pre-order & client on Kazita Central emits audit logs visible only to Superuser
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertTrue(viewModel.reassignPreOrder("po_1", "mem_lucas"))
@@ -281,6 +296,10 @@ class KazitaAppTest {
         val reassignedPo = viewModel.activeStorePreOrders.value.first { it.id == "po_1" }
         assertEquals("mem_lucas", reassignedPo.sellerId)
         assertEquals(KazitaSampleData.SUPERUSER_EMAIL, reassignedPo.reassignedBy)
+        assertTrue(viewModel.activeStoreAuditLogs.value.isEmpty())
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        viewModel.openSuperuserOwnStore()
+        ShadowLooper.idleMainLooper()
         assertTrue(viewModel.activeStoreAuditLogs.value.any { it.actionType == "PREORDER_REASSIGNED" })
         assertTrue(viewModel.activeStoreAuditLogs.value.any { it.actionType == "CLIENT_REASSIGNED" })
     }
@@ -476,14 +495,37 @@ class KazitaAppTest {
         )
         ShadowLooper.idleMainLooper()
 
+        // Short / missing-country-code rejected with clear message
         assertFalse(viewModel.updateOwnWhatsappPhone("123"))
-        assertTrue(viewModel.updateOwnWhatsappPhone("+5491144448888"))
+        assertFalse(viewModel.updateOwnWhatsappPhone("1155551234"))
+        assertTrue(viewModel.actionFeedback.value?.contains("código de país") == true)
+
+        // Blank optional WhatsApp allowed
+        assertTrue(viewModel.updateOwnWhatsappPhone(""))
+        assertEquals("", viewModel.activeSellerMember.value!!.whatsappPhone)
+
+        // Normalizes to digits-only (no '+')
+        assertTrue(viewModel.updateOwnWhatsappPhone("+54 9 11 4444-8888"))
         ShadowLooper.idleMainLooper()
 
-        val sofia = viewModel.activeSellerMember.value!!
-        assertEquals("+5491144448888", sofia.whatsappPhone)
+        val sofiaHiddenContact = viewModel.activeSellerMember.value!!
+        assertEquals("5491144448888", sofiaHiddenContact.whatsappPhone)
 
+        // When showContactInCatalog == false, share message omits direct wa.me link
         val products = viewModel.activeStoreProducts.value
+        val msgNoContact = viewModel.buildCatalogShareWhatsappMessage(sofiaHiddenContact, products)
+        assertFalse(msgNoContact.contains("https://wa.me/"))
+
+        // Enabling showContactInCatalog exposes seller's own WA link in share message
+        assertTrue(
+            viewModel.updateOwnMemberProfile(
+                newPhone = "+5491144448888",
+                showContactInCatalog = true,
+                hideProfitInUi = false
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val sofia = viewModel.activeSellerMember.value!!
         val shareMsg = viewModel.buildCatalogShareWhatsappMessage(sofia, products)
         assertTrue(shareMsg.contains("https://wa.me/5491144448888"))
         assertTrue(shareMsg.contains(sofia.effectiveSellerCode()))
@@ -644,5 +686,127 @@ class KazitaAppTest {
         ShadowLooper.idleMainLooper()
         viewModel.approveHierarchyRequest("req_missing", StoreMemberRole.OWNER)
         assertEquals("Solicitud no encontrada.", viewModel.actionFeedback.value)
+    }
+
+    @Test
+    fun sellerCommission_percentOverUnitCost_andSellerHideProfitInUiPreference() {
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        val saved = viewModel.saveProduct(
+            existingId = null,
+            name = "Mate Imperial",
+            category = "Bazar",
+            stock = 10,
+            minStock = 2,
+            salePrice = 35000.0,
+            unitCost = 20000.0,
+            fixedSellerProfit = 0.0,
+            commission = SellerCommission(
+                type = CommissionType.PERCENT.name,
+                value = 15.0,
+                enabled = true
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertTrue(saved)
+
+        val createdProd = viewModel.activeStoreProducts.value.first { it.name == "Mate Imperial" }
+        // 15% sobre costo base (20000.0) = 3000.0
+        assertEquals(3000.0, createdProd.effectiveSellerProfitPerUnit(), 0.01)
+        assertEquals(3000.0, createdProd.fixedSellerProfit, 0.01)
+
+        // Seller can hide own profit in UI without affecting product commission
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.SUPERUSER_STORE_ID, "mem_sofia")
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.isSellerProfitHidden.value)
+        assertTrue(
+            viewModel.updateOwnMemberProfile(
+                newPhone = "",
+                showContactInCatalog = false,
+                hideProfitInUi = true
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.isSellerProfitHidden.value)
+        assertEquals(3000.0, viewModel.activeStoreProducts.value.first { it.name == "Mate Imperial" }.effectiveSellerProfitPerUnit(), 0.01)
+    }
+
+    @Test
+    fun publicCatalogOrder_importAndExactStockAlwaysShownInCatalogShare() {
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        val diego = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }
+        val shareMsg = viewModel.buildCatalogShareWhatsappMessage(diego, viewModel.activeStoreProducts.value)
+        assertTrue(shareMsg.contains("disp.)"))
+
+        // Public web order imported by ADMIN assigns matching seller by code
+        val pubOrder = PublicCatalogOrder(
+            id = "pub_ord_1",
+            storeId = KazitaSampleData.MODA_SUR_STORE_ID,
+            storeCode = "MS4K9R",
+            productId = viewModel.activeStoreProducts.value.first().id,
+            productName = viewModel.activeStoreProducts.value.first().name,
+            quantity = 1,
+            unitPrice = 42000.0,
+            customerName = "Sofía Cliente",
+            customerPhone = "5491155551234",
+            sellerCode = diego.effectiveSellerCode(),
+            notes = "Retira hoy",
+            statusRaw = "PENDIENTE",
+            sourceRaw = "PUBLIC_WEB"
+        )
+
+        // Seller cannot import public catalog order
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.MODA_SUR_STORE_ID, "mem_diego")
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.importPublicCatalogOrderToPreOrder(pubOrder))
+
+        // Admin imports public catalog order cleanly
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.importPublicCatalogOrderToPreOrder(pubOrder))
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.activeStorePreOrders.value.any {
+                it.id == "po_pub_pub_ord_1" && it.sellerId == "mem_diego" && it.sourceRaw == "PUBLIC_WEB"
+            }
+        )
+    }
+
+    @Test
+    fun deleteProductPreservesPastSalesAndPreOrders_andClientsAllowOptionalPhoneAndDelete() {
+        // Seller saves client WITHOUT phone or notes -> succeeds with createdBy == seller UID
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.SUPERUSER_STORE_ID, "mem_sofia")
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.saveClient(existingId = null, name = "Cliente Sin Tel", contact = "", notes = ""))
+        ShadowLooper.idleMainLooper()
+        val createdCli = viewModel.activeStoreClients.value.first { it.name == "Cliente Sin Tel" }
+        assertEquals("", createdCli.contact)
+        assertEquals(viewModel.sessionUser.value?.uid, createdCli.createdBy)
+
+        // Seller deletes own client -> removed
+        assertTrue(viewModel.deleteClient(createdCli.id))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStoreClients.value.any { it.id == createdCli.id })
+
+        // Seller CANNOT delete products
+        assertFalse(viewModel.deleteProduct("prod_mate"))
+
+        // Admin completes sale & pre-order exists on prod_mate, then deletes prod_mate -> history remains & pre-order delivery still works
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        val mate = viewModel.activeStoreProducts.value.first { it.id == "prod_mate" }
+        assertTrue(viewModel.completeSale(listOf(CartLineItem(mate, 1)), "mem_sofia"))
+        val salesCountBefore = viewModel.activeStoreSales.value.size
+        assertTrue(viewModel.deleteProduct("prod_mate"))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStoreProducts.value.any { it.id == "prod_mate" })
+        assertEquals(salesCountBefore, viewModel.activeStoreSales.value.size)
+        assertTrue(viewModel.activeStorePreOrders.value.any { it.id == "po_1" && it.productId == "prod_mate" })
+        viewModel.completePreOrderDelivery("po_1")
+        ShadowLooper.idleMainLooper()
+        assertEquals(PreOrderStatus.ENTREGADO, viewModel.activeStorePreOrders.value.first { it.id == "po_1" }.status)
     }
 }

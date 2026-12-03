@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AccessSolicitud
-import com.example.data.model.AuditLogEntry
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
@@ -144,7 +142,7 @@ fun OwnerPublicCatalogCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -276,95 +274,6 @@ fun StoreSolicitudReviewCard(
 }
 
 @Composable
-fun StoreAuditLogsCollapsibleCard(logs: List<AuditLogEntry>) {
-    val brand = LocalKazitaBrand.current
-    var expanded by remember { mutableStateOf(false) }
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = brand.surface),
-        border = BorderStroke(1.dp, brand.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable { expanded = !expanded }
-                    .testTag("store_audit_logs_toggle"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.History, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(20.dp))
-                    Column {
-                        Text(
-                            text = "Registro de Auditoría (${logs.size})",
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.5.sp
-                        )
-                        Text(
-                            text = "Movimientos críticos, códigos y reasignaciones",
-                            color = brand.textMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "Ocultar auditoría" else "Ver auditoría",
-                    tint = brand.secondaryContent
-                )
-            }
-            if (expanded) {
-                if (logs.isEmpty()) {
-                    Text(
-                        text = "Sin eventos registrados todavía.",
-                        color = brand.textMuted,
-                        fontSize = 12.sp
-                    )
-                } else {
-                    logs.take(15).forEach { entry ->
-                        Surface(
-                            color = brand.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.8.dp, brand.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "${entry.actionType} • ${formatShortDate(entry.createdAtMs)}",
-                                    color = brand.accent,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                )
-                                Text(
-                                    text = entry.summary,
-                                    color = brand.textPrimary,
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = "Por: ${entry.actorEmail} (${entry.actorRole})",
-                                    color = brand.textMuted,
-                                    fontSize = 10.5.sp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun DiscreetCounterEyeBottomCard(
     isHidden: Boolean,
     onToggleHidden: () -> Unit
@@ -423,13 +332,13 @@ fun DiscreetCounterEyeBottomCard(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = if (isHidden) "Valores ocultos (••••)" else "Valores visibles",
+                                text = if (isHidden) "Métricas privadas ocultas" else "Métricas privadas visibles",
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )
                             Text(
-                                text = "Oculta ganancias, costos y stock como •••• en toda la app (sin PIN).",
+                                text = "Oculta ganancia del vendedor, costo base y valor del stock sin mostrar etiquetas ni puntos (sin PIN).",
                                 color = brand.textMuted,
                                 fontSize = 11.5.sp
                             )
@@ -442,7 +351,7 @@ fun DiscreetCounterEyeBottomCard(
                         ) {
                             Icon(
                                 imageVector = if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (isHidden) "Mostrar ganancias y stock" else "Ocultar ganancias y stock",
+                                contentDescription = if (isHidden) "Mostrar métricas privadas" else "Ocultar métricas privadas",
                                 tint = if (isHidden) brand.accent else brand.secondaryContent
                             )
                         }

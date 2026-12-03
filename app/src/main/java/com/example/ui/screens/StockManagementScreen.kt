@@ -20,10 +20,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -36,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,15 +76,18 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
+    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
     val isAdmin = session?.role?.isStoreManager == true
     val callerIsOwner = session?.role == KazitaRole.OWNER || session?.role == KazitaRole.SUPERUSER
     val showSensitive = !isSensitiveHidden
+    val showProfit = if (isAdmin) !isSensitiveHidden else !isSellerProfitHidden
 
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(StockFilter.ALL) }
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+    var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
 
     val availableFilters = remember(isAdmin) {
         if (isAdmin) StockFilter.entries else StockFilter.entries.filterNot { it == StockFilter.HIDDEN }
@@ -201,7 +209,11 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                         fontSize = 16.sp,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
+                                    StockBadgeChip(
+                                        stock = prod.stock,
+                                        minStock = prod.minStock,
+                                        isOutOfStock = prod.isOutOfStock
+                                    )
                                 }
                                 Text(
                                     text = prod.category +
@@ -224,26 +236,35 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                 valueColor = brand.accent,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (isAdmin) {
+                            if (isAdmin && showSensitive) {
                                 PriceStatPill(
                                     label = "Costo Unit.",
-                                    value = if (showSensitive) formatCurrency(prod.unitCost) else "$ ••••",
-                                    valueColor = if (showSensitive) brand.secondaryContent else brand.textMuted,
+                                    value = formatCurrency(prod.unitCost),
+                                    valueColor = brand.secondaryContent,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            PriceStatPill(
-                                label = "Gan. Fija Vend.",
-                                value = if (showSensitive) formatCurrency(prod.fixedSellerProfit) else "$ ••••",
-                                valueColor = if (showSensitive) brand.positiveGreen else brand.textMuted,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (showProfit) {
+                                val profitPerUnit = prod.effectiveSellerProfitPerUnit()
+                                val profitText = when {
+                                    !prod.commission.enabled && profitPerUnit <= 0.0 -> "Sin comisión"
+                                    isAdmin && prod.commission.isPercent && prod.commission.enabled ->
+                                        "${prod.commission.value.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }}% (${formatCurrency(profitPerUnit)})"
+                                    else -> formatCurrency(profitPerUnit)
+                                }
+                                PriceStatPill(
+                                    label = if (prod.commission.isPercent && prod.commission.enabled) "Gan. Vend. (%)" else "Gan. Vend.",
+                                    value = profitText,
+                                    valueColor = if (prod.commission.enabled || profitPerUnit > 0.0) brand.positiveGreen else brand.textMuted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
 
                         if (isAdmin) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 OutlinedButton(
@@ -251,6 +272,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                     enabled = prod.stock > 0,
                                     border = BorderStroke(1.dp, brand.border),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_minus1_${prod.id}")
@@ -261,23 +283,25 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                     onClick = { viewModel.quickRestockProduct(prod.id, 1) },
                                     border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus1_${prod.id}")
                                 ) {
-                                    Text("+1 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("+1", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.quickRestockProduct(prod.id, 5) },
                                     border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("restock_plus5_${prod.id}")
                                 ) {
-                                    Text("+5 Stock", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("+5", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                                 IconButton(
                                     onClick = { viewModel.toggleProductVisibility(prod.id) },
@@ -301,6 +325,14 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                         .testTag("edit_product_${prod.id}")
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = "Editar producto", tint = brand.secondaryContent)
+                                }
+                                IconButton(
+                                    onClick = { productPendingDelete = prod },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("delete_product_${prod.id}")
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar producto", tint = brand.errorRed)
                                 }
                             }
 
@@ -341,7 +373,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
             initial = editingProduct,
             callerIsOwner = callerIsOwner,
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -355,9 +387,54 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     detectedColors = colors,
                     visible = visible,
                     allowPreOrderWithoutStock = allowPreOrder,
-                    preOrderDepositAmount = preOrderDepositAmount
+                    preOrderDepositAmount = preOrderDepositAmount,
+                    commission = commission
                 )
                 if (ok) showProductDialog = false
+            }
+        )
+    }
+
+    val deletingTarget = productPendingDelete
+    if (deletingTarget != null) {
+        AlertDialog(
+            onDismissRequest = { productPendingDelete = null },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = "Eliminar producto",
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "¿Eliminar '${deletingTarget.name}'? Se borrará del stock y del catálogo público, pero tus ventas y encargos pasados se conservarán intactos.",
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteProduct(deletingTarget.id)
+                        productPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_product_button")
+                ) {
+                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { productPendingDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
             }
         )
     }

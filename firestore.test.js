@@ -85,7 +85,9 @@ function buildMemberDoc(storeId, overrides = {}) {
     name: "Camila Vendedora",
     email: SELLER_MODA_EMAIL,
     roleRaw: "SELLER",
-    whatsappPhone: "+5491144445566",
+    whatsappPhone: "5491144445566",
+    showContactInCatalog: false,
+    hideProfitInUi: false,
     sellerCode: "CAMI789",
     catalogCode: "CAMI789",
     active: true,
@@ -107,12 +109,18 @@ function buildProductDoc(storeId, overrides = {}) {
     photoUrl: "",
     detectedColors: ["Verde", "Negro"],
     stock: 8,
+    inStock: true,
     minStock: 3,
     salePrice: 45000,
-    unitCost: 26000,
+    commission: {
+      type: "FIXED",
+      value: 4500,
+      enabled: true,
+    },
     fixedSellerProfit: 4500,
     visible: true,
     allowPreOrderWithoutStock: false,
+    preOrderDepositAmount: 0,
     lowStockAlertSent: false,
     active: true,
     updatedAtMs: Date.now() - 1500,
@@ -122,10 +130,20 @@ function buildProductDoc(storeId, overrides = {}) {
   };
 }
 
+function buildProductPrivateDoc(overrides = {}) {
+  return {
+    unitCost: 26000,
+    updatedAtMs: Date.now() - 1500,
+    updatedAt: pastDate(1500),
+    ...overrides,
+  };
+}
+
 function buildClientDoc(storeId, overrides = {}) {
   const now = pastDate(1500);
   return {
     storeId,
+    createdBy: "uid-s1",
     vendedorId: "uid-s1",
     sellerId: "mem_seller_1",
     sellerEmail: SELLER_MODA_EMAIL,
@@ -336,16 +354,17 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
       buildProductDoc(storeId, { name: "Producto Oculto", visible: false, allowPreOrderWithoutStock: false })
     );
     await db.collection("stores").doc(storeId).collection("clients").doc("cli_s1").set(
-      buildClientDoc(storeId, { vendedorId: "uid-s1", sellerId: "mem_seller_1", sellerEmail: SELLER_MODA_EMAIL })
+      buildClientDoc(storeId, { createdBy: "uid-s1", vendedorId: "uid-s1", sellerId: "mem_seller_1", sellerEmail: SELLER_MODA_EMAIL })
     );
     await db.collection("stores").doc(storeId).collection("clients").doc("cli_s2").set(
-      buildClientDoc(storeId, { vendedorId: "uid-s2", sellerId: "mem_seller_2", sellerEmail: SELLER_MODA_2_EMAIL, name: "Cliente Mateo" })
+      buildClientDoc(storeId, { createdBy: "uid-s2", vendedorId: "uid-s2", sellerId: "mem_seller_2", sellerEmail: SELLER_MODA_2_EMAIL, name: "Cliente Mateo" })
     );
     await db.collection("stores").doc(storeId).collection("pre_orders").doc("po_s1").set(
       buildPreOrderDoc(storeId)
     );
   });
 
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
   const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
   const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
   const seller1Db = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
@@ -373,10 +392,24 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
     })
   );
 
-  // 2) Admin CANNOT toggle publicCatalogEnabled, CANNOT regenerate sellerCode, CANNOT toggle allowPreOrderWithoutStock
-  await assertFails(
+  // 2) Admin CAN toggle publicCatalogEnabled, CANNOT set removed showStockQuantityInCatalog, CANNOT regenerate sellerCode or toggle allowPreOrderWithoutStock; Seller CANNOT toggle publicCatalogEnabled
+  await assertSucceeds(
     adminDb.collection("stores").doc(storeId).update({
       publicCatalogEnabled: true,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    adminDb.collection("stores").doc(storeId).update({
+      showStockQuantityInCatalog: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).update({
+      publicCatalogEnabled: false,
       updatedAtMs: Date.now(),
       updatedAt: pastDate(150),
     })
@@ -396,17 +429,79 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
     })
   );
 
-  // 3) Seller only reads visible == true products, CANNOT read hidden product
+  // 2b) Sensitive private/data (unitCost ONLY — NO stock) is readable/writable ONLY by OWNER/ADMIN/SUPERUSER, NEVER SELLER
+  const visPrivRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("p_vis").collection("private").doc("data");
+  await assertSucceeds(visPrivRef.set(buildProductPrivateDoc({ unitCost: 19500 })));
+  await assertFails(visPrivRef.set({ unitCost: 19500, stock: 12, updatedAtMs: Date.now(), updatedAt: pastDate(100) }));
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("p_vis").collection("private").doc("data").get()
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("products").doc("p_vis").collection("private").doc("data").get()
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("products").doc("p_vis").collection("private").doc("data").set(
+      buildProductPrivateDoc({ unitCost: 1 })
+    )
+  );
+
+  // 2c) Seller CAN update own optional whatsappPhone (including empty), showContactInCatalog, and hideProfitInUi; blocked > 20 chars or changing role
+  await assertSucceeds(
+    seller1Db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").update({
+      whatsappPhone: "",
+      showContactInCatalog: true,
+      hideProfitInUi: true,
+      updatedAt: pastDate(120),
+    })
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").update({
+      whatsappPhone: "123456789012345678901", // 21 chars > 20
+      updatedAt: pastDate(110),
+    })
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").update({
+      roleRaw: "ADMIN",
+      updatedAt: pastDate(110),
+    })
+  );
+
+  // 3) Seller only reads visible == true products (with exact stock & commission), CANNOT write commission, delete product, or read hidden product
   await assertSucceeds(
     seller1Db.collection("stores").doc(storeId).collection("products").where("visible", "==", true).get()
   );
   await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("products").doc("p_hid").get()
   );
-
-  // 4) Clients Seller isolation (uid-s1 reads/edits own cli_s1, blocked on cli_s2 and full collection)
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("products").doc("p_vis").update({
+      commission: { type: "FIXED", value: 99999, enabled: true },
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(110),
+    })
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("products").doc("p_vis").delete()
+  );
+  // Owner/Admin CAN delete product + private/data
   await assertSucceeds(
-    seller1Db.collection("stores").doc(storeId).collection("clients").where("vendedorId", "==", "uid-s1").get()
+    adminDb.collection("stores").doc(storeId).collection("products").doc("p_hid").delete()
+  );
+
+  // 4) Clients Seller isolation by createdBy (uid-s1 creates optional-phone client, reads/edits/deletes own cli_s1, blocked on cli_s2 and full collection)
+  await assertSucceeds(
+    seller1Db.collection("stores").doc(storeId).collection("clients").where("createdBy", "==", "uid-s1").get()
+  );
+  await assertSucceeds(
+    seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s1_opt").set(
+      buildClientDoc(storeId, { createdBy: "uid-s1", vendedorId: "uid-s1", contact: "", notes: "" })
+    )
+  );
+  await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_spoof").set(
+      buildClientDoc(storeId, { createdBy: "uid-s2", vendedorId: "uid-s1" })
+    )
   );
   await assertSucceeds(
     seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s1").update({
@@ -415,14 +510,23 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
       updatedAt: pastDate(100),
     })
   );
+  await assertSucceeds(
+    seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s1_opt").delete()
+  );
   await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s2").get()
   );
   await assertFails(
+    seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s2").delete()
+  );
+  await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("clients").get()
   );
+  // Owner & Admin can read & delete any client
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("clients").get());
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").delete());
 
-  // 5) Manager reassigns pre-order & writes immutable audit log; cannot update or delete audit logs
+  // 5) Manager reassigns pre-order & writes immutable audit log; ONLY Superuser can read audit_logs
   await assertSucceeds(
     adminDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_s1").update({
       vendedorId: "uid-s2",
@@ -453,6 +557,9 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   await assertFails(auditRef.update({ summary: "Manipulado" }));
   await assertFails(auditRef.delete());
   await assertFails(seller1Db.collection("stores").doc(storeId).collection("audit_logs").get());
+  await assertFails(adminDb.collection("stores").doc(storeId).collection("audit_logs").get());
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("audit_logs").get());
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("audit_logs").get());
 
   // 6) /users/{uid} verified sync + privilege escalation prevention
   await assertSucceeds(
@@ -481,10 +588,20 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   );
 });
 
-test("Phase 6B Public Catalog: Unauthenticated visitors read active enabled catalog items ONLY, cannot write, and blocked when expired or disabled", async () => {
+test("Phase 6B Public Catalog: Public read (no login), manager-only write, and bounded unauthenticated orders creation", async () => {
   const storeId = "store_public_test";
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        storeCode: "PUB123",
+        name: "Kazita Central",
+        publicCatalogEnabled: true,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_s1").set(
+      buildMemberDoc(storeId, { uid: "uid-s1", email: SELLER_MODA_EMAIL, roleRaw: "SELLER", sellerCode: "SOF777" })
+    );
     await db.collection("public_catalog").doc(storeId).set({
       storeId,
       storeCode: "PUB123",
@@ -492,45 +609,120 @@ test("Phase 6B Public Catalog: Unauthenticated visitors read active enabled cata
       active: true,
       publicCatalogEnabled: true,
       expiresAtMs: futureMs(10),
-      sellers: [{ sellerCode: "SOF777", name: "Sofía", active: true }],
+      publicSellers: {
+        SOF777: { name: "Sofía", sellerCode: "SOF777", whatsappPhone: "" },
+      },
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
     });
     await db.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").set({
       name: "Termo",
       category: "Bazar",
       photoUrl: "",
       detectedColors: ["Verde"],
-      stock: 5,
-      minStock: 2,
       salePrice: 24500,
+      stock: 6,
+      inStock: true,
+      availabilityStatus: "DISPONIBLE",
       visible: true,
       allowPreOrderWithoutStock: true,
-    });
-    await db.collection("public_catalog").doc(storeId).collection("items").doc("item_hid").set({
-      name: "Oculto",
-      category: "Bazar",
-      photoUrl: "",
-      detectedColors: [],
-      stock: 0,
-      minStock: 1,
-      salePrice: 1000,
-      visible: false,
-      allowPreOrderWithoutStock: false,
+      preOrderDepositAmount: 5000,
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
     });
   });
 
   const visitorDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // Unauthenticated read succeeds without login
   await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).get());
-  await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").get());
-  await assertFails(visitorDb.collection("public_catalog").doc(storeId).collection("items").doc("item_hid").get());
+  await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).collection("items").get());
+
+  // Only Owner/Admin/Super can write public_catalog; Visitor and Seller fail
   await assertFails(visitorDb.collection("public_catalog").doc(storeId).set({ storeId, active: true }));
+  await assertFails(sellerDb.collection("public_catalog").doc(storeId).update({ publicCatalogEnabled: false }));
+  await assertSucceeds(
+    adminDb.collection("public_catalog").doc(storeId).update({
+      publicCatalogEnabled: true,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").update({
+      stock: 5,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").delete()
+  );
   await assertFails(visitorDb.collection("public_rate_limits").doc("bucket_1").get());
 
-  // Disable public catalog -> visitor read denied
+  // Bounded unauthenticated order create succeeds when catalog is enabled
+  const validOrder = {
+    storeId,
+    storeCode: "PUB123",
+    productId: "item_vis",
+    productName: "Termo",
+    quantity: 2,
+    unitPrice: 24500,
+    customerName: "Lucía Gómez",
+    customerPhone: "5491155551234",
+    sellerCode: "SOF777",
+    notes: "Retiro tarde",
+    statusRaw: "PENDIENTE",
+    sourceRaw: "PUBLIC_WEB",
+    createdAtMs: Date.now() - 500,
+    createdAt: pastDate(500),
+  };
+  const orderRef = visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1");
+  await assertSucceeds(orderRef.set(validOrder));
+
+  // Unauthenticated read, update, delete on orders MUST fail
+  await assertFails(orderRef.get());
+  await assertFails(visitorDb.collection("public_catalog").doc(storeId).collection("orders").get());
+  await assertFails(orderRef.update({ statusRaw: "ENTREGADO" }));
+  await assertFails(orderRef.delete());
+
+  // Invalid / oversized / spoofed status order fails
+  await assertFails(
+    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_1").set({
+      ...validOrder,
+      statusRaw: "ENTREGADO",
+    })
+  );
+  await assertFails(
+    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_2").set({
+      ...validOrder,
+      quantity: 500,
+    })
+  );
+  await assertFails(
+    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_3").set({
+      ...validOrder,
+      extraHackField: true,
+    })
+  );
+
+  // Store Owner & Admin CAN read orders; Seller CANNOT read or update/delete orders
+  await assertSucceeds(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1").get());
+  await assertSucceeds(adminDb.collection("public_catalog").doc(storeId).collection("orders").get());
+  await assertFails(sellerDb.collection("public_catalog").doc(storeId).collection("orders").get());
+  await assertFails(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1").delete());
+
+  // Disable publicCatalogEnabled -> public order create denied, while catalog metadata read stays true
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("public_catalog").doc(storeId).update({ publicCatalogEnabled: false });
   });
-  await assertFails(visitorDb.collection("public_catalog").doc(storeId).get());
-  await assertFails(visitorDb.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").get());
+  await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).get());
+  await assertFails(
+    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_disabled").set(validOrder)
+  );
 });
 
 test("Phase 4: App announcements can be read by signed-in users and written ONLY by Superuser", async () => {
@@ -657,7 +849,7 @@ test("Superuser atomic batch creates store + store_code + owner_claim + approves
   );
 });
 
-test("Products preOrderDepositAmount & Seller decrement, plus app_config/kazita publicBaseUrl rules", async () => {
+test("Products preOrderDepositAmount, private/data separation, commission, and app_config/kazita rules", async () => {
   const storeId = "store_deposit_test";
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
@@ -666,42 +858,64 @@ test("Products preOrderDepositAmount & Seller decrement, plus app_config/kazita 
 
   const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
   const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
   const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
   const visitorDb = testEnv.unauthenticatedContext().firestore();
 
-  // Owner creates product with preOrderDepositAmount
+  // Owner creates product + private/data with unitCost ONLY (stock lives on product)
   const prodRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1");
   await assertSucceeds(
     prodRef.set(
       buildProductDoc(storeId, {
         stock: 5,
+        inStock: true,
         allowPreOrderWithoutStock: true,
         preOrderDepositAmount: 15000,
+        commission: { type: "PERCENT", value: 20, enabled: true },
+        fixedSellerProfit: 3600,
       })
     )
   );
-
-  // Seller decrements stock (sale) cleanly, but CANNOT increase stock or mutate price/deposit
   await assertSucceeds(
-    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
+    prodRef.collection("private").doc("data").set(buildProductPrivateDoc({ unitCost: 18000 }))
+  );
+
+  // Admin can update unitCost in private/data and product stock, Seller CANNOT read private/data or modify product
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").collection("private").doc("data").update({
+      unitCost: 19000,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
       stock: 4,
-      lowStockAlertSent: false,
       updatedAtMs: Date.now(),
       updatedAt: pastDate(100),
     })
   );
   await assertFails(
-    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
-      stock: 99,
-      lowStockAlertSent: false,
-      updatedAtMs: Date.now(),
-      updatedAt: pastDate(100),
-    })
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").collection("private").doc("data").get()
   );
   await assertFails(
     sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_dep_1").update({
       preOrderDepositAmount: 1,
       updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_by_seller").set({
+      storeId,
+      sellerId: "mem_seller_1",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "1x Campera Urbana",
+      totalAmount: 45000,
+      sellerProfitEarned: 3600,
+      createdAtMs: Date.now(),
+      createdAt: pastDate(100),
       updatedAt: pastDate(100),
     })
   );

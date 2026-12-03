@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SettingsBrightness
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -80,8 +81,10 @@ import com.example.data.model.KazitaPalettes
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.FontScaleLevel
@@ -101,7 +104,6 @@ fun StoreSettingsScreen(
     val store by viewModel.activeStore.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val pendingStoreSolicitudes by viewModel.pendingStoreSolicitudes.collectAsState()
-    val auditLogs by viewModel.activeStoreAuditLogs.collectAsState()
     val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
@@ -117,6 +119,12 @@ fun StoreSettingsScreen(
     var myWhatsapp by remember(myMemberProfile?.id, myMemberProfile?.whatsappPhone) {
         mutableStateOf(myMemberProfile?.whatsappPhone.orEmpty())
     }
+    var myShowContactInCatalog by remember(myMemberProfile?.id, myMemberProfile?.showContactInCatalog) {
+        mutableStateOf(myMemberProfile?.showContactInCatalog ?: false)
+    }
+    var myHideProfitInUi by remember(myMemberProfile?.id, myMemberProfile?.hideProfitInUi) {
+        mutableStateOf(myMemberProfile?.hideProfitInUi ?: false)
+    }
     var storeName by remember(currentStore.id) { mutableStateOf(currentStore.name) }
     var logoPresetId by remember(currentStore.id) { mutableStateOf(currentStore.logoPresetId) }
     var customLogoUri by remember(currentStore.id) { mutableStateOf(currentStore.customLogoUri) }
@@ -127,6 +135,7 @@ fun StoreSettingsScreen(
 
     var showMemberDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<StoreMember?>(null) }
+    var memberPendingRemoval by remember { mutableStateOf<StoreMember?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -232,7 +241,7 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 2. Mi WhatsApp Personal (Catalog & Orders routing)
+        // 2. Mi WhatsApp Personal & Preferencias de Perfil (Opcional para todos los roles)
         if (myMemberProfile != null) {
             item {
                 val hasValidWa = hasValidWhatsappNumber(myWhatsapp)
@@ -240,8 +249,8 @@ fun StoreSettingsScreen(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(
-                        1.2.dp,
-                        if (hasValidWa) WhatsAppGreen.copy(alpha = 0.55f) else brand.errorRed.copy(alpha = 0.65f)
+                        1.dp,
+                        if (hasValidWa) WhatsAppGreen.copy(alpha = 0.55f) else brand.border
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -262,23 +271,23 @@ fun StoreSettingsScreen(
                                 Icon(
                                     imageVector = Icons.Default.PhoneAndroid,
                                     contentDescription = null,
-                                    tint = if (hasValidWa) WhatsAppGreen else brand.errorRed,
+                                    tint = if (hasValidWa) WhatsAppGreen else brand.secondaryContent,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = "Mi WhatsApp Personal",
+                                    text = "Mi WhatsApp y Preferencias",
                                     color = brand.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.5.sp
                                 )
                             }
                             Surface(
-                                color = if (hasValidWa) WhatsAppGreen.copy(alpha = 0.14f) else brand.errorRed.copy(alpha = 0.14f),
+                                color = if (hasValidWa) WhatsAppGreen.copy(alpha = 0.14f) else brand.surfaceVariant,
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text(
-                                    text = if (hasValidWa) "Configurado" else "Falta configurar",
-                                    color = if (hasValidWa) WhatsAppGreen else brand.errorRed,
+                                    text = if (hasValidWa) "Configurado" else "Opcional",
+                                    color = if (hasValidWa) WhatsAppGreen else brand.textMuted,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
@@ -286,23 +295,115 @@ fun StoreSettingsScreen(
                             }
                         }
                         Text(
-                            text = "Cuando compartas tu catálogo, los pedidos y encargos de tus clientes llegarán exclusivamente a este número mediante enlace directo wa.me.",
+                            text = "Si cargas tu WhatsApp (con código de país, sin + ni 0 inicial), podrás usar 'Compartir por WhatsApp' directo. Si queda vacío, siempre se usará el menú de compartir del dispositivo.",
                             color = brand.textMuted,
                             fontSize = 12.sp
                         )
                         OutlinedTextField(
                             value = myWhatsapp,
                             onValueChange = { myWhatsapp = it },
-                            label = { Text("Tu WhatsApp con código de país") },
-                            placeholder = { Text("+5491155551234") },
+                            label = { Text("WhatsApp personal (opcional, ej: 5491155551234)") },
+                            placeholder = { Text("5491155551234") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("my_whatsapp_input")
                         )
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Mostrar mi contacto en el catálogo",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = "Solo si está activado tu número aparecerá en el catálogo público.",
+                                        color = brand.textMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = myShowContactInCatalog,
+                                    onCheckedChange = { checked ->
+                                        myShowContactInCatalog = checked
+                                        if (normalizeAndValidateWhatsappPhone(myWhatsapp) is WhatsappNormalizationResult.Valid) {
+                                            viewModel.updateOwnMemberProfile(myWhatsapp, checked, myHideProfitInUi)
+                                        }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = WhatsAppGreen
+                                    ),
+                                    modifier = Modifier.testTag("show_contact_in_catalog_switch")
+                                )
+                            }
+                        }
+                        if (myMemberProfile.role == StoreMemberRole.SELLER) {
+                            Surface(
+                                color = brand.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, brand.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Ocultar mi ganancia en pantalla",
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Oculta tu comisión y ganancia del día sin mostrar etiquetas ni puntos.",
+                                            color = brand.textMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Switch(
+                                        checked = myHideProfitInUi,
+                                        onCheckedChange = { checked ->
+                                            myHideProfitInUi = checked
+                                            if (normalizeAndValidateWhatsappPhone(myWhatsapp) is WhatsappNormalizationResult.Valid) {
+                                                viewModel.updateOwnMemberProfile(myWhatsapp, myShowContactInCatalog, checked)
+                                            }
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = brand.accent
+                                        ),
+                                        modifier = Modifier.testTag("seller_hide_profit_switch")
+                                    )
+                                }
+                            }
+                        }
                         Button(
-                            onClick = { viewModel.updateOwnWhatsappPhone(myWhatsapp) },
+                            onClick = {
+                                viewModel.updateOwnMemberProfile(
+                                    newPhone = myWhatsapp,
+                                    showContactInCatalog = myShowContactInCatalog,
+                                    hideProfitInUi = myHideProfitInUi
+                                )
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -312,7 +413,7 @@ fun StoreSettingsScreen(
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Guardar Mi WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Guardar Preferencias", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -332,8 +433,8 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 4. Catálogo Público Web (Owner-only)
-        if (canManageOwnersAndAdmins) {
+        // 4. Catálogo Público Web (Dueños y Administradores)
+        if (isAdmin) {
             item {
                 OwnerPublicCatalogCard(
                     store = currentStore,
@@ -950,7 +1051,7 @@ fun StoreSettingsScreen(
                                 )
                             }
                             OutlinedButton(
-                                onClick = { viewModel.removeStoreMember(member.id) },
+                                onClick = { memberPendingRemoval = member },
                                 border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -978,14 +1079,7 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 9. Store Audit Log Viewer (Managers only)
-        if (isAdmin) {
-            item {
-                StoreAuditLogsCollapsibleCard(logs = auditLogs)
-            }
-        }
-
-        // 10. Discrete Settings Eye (NO PIN, collapsed by default at bottom of Settings)
+        // 9. Discrete Settings Eye (NO PIN, collapsed by default at bottom of Settings)
         item {
             DiscreetCounterEyeBottomCard(
                 isHidden = isSensitiveHidden,
@@ -1027,6 +1121,46 @@ fun StoreSettingsScreen(
                     catalogCode = code
                 )
                 if (ok) showMemberDialog = false
+            }
+        )
+    }
+
+    val removingTarget = memberPendingRemoval
+    if (removingTarget != null) {
+        AlertDialog(
+            onDismissRequest = { memberPendingRemoval = null },
+            containerColor = brand.surface,
+            title = {
+                Text("Quitar integrante", fontWeight = FontWeight.Bold, color = brand.textPrimary)
+            },
+            text = {
+                Text(
+                    text = "¿Confirmas quitar a ${removingTarget.name} (${removingTarget.role.label}) de la tienda? Su cupo volverá a quedar disponible.",
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.removeStoreMember(removingTarget.id)
+                        memberPendingRemoval = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_remove_member_button")
+                ) {
+                    Text("Quitar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { memberPendingRemoval = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
             }
         )
     }

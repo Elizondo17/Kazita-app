@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CartLineItem
-import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
@@ -65,8 +64,10 @@ fun NewSaleScreen(
     val members by viewModel.activeStoreMembers.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
+    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
-    val showProfit = !isSensitiveHidden
+    val isAdmin = session?.role?.isStoreManager == true
+    val showProfit = if (isAdmin) !isSensitiveHidden else !isSellerProfitHidden
 
     var selectedSellerId by remember(activeSeller, members) {
         mutableStateOf(activeSeller?.id ?: members.firstOrNull()?.id ?: "")
@@ -76,14 +77,17 @@ fun NewSaleScreen(
 
     val availableProducts = remember(products, search) {
         products.filter {
-            it.stock > 0 && (search.isBlank() || it.name.contains(search, ignoreCase = true))
+            !it.isOutOfStock && (search.isBlank() || it.name.contains(search, ignoreCase = true))
         }
     }
 
     val cartLines = remember(products, cartQtyMap.toMap()) {
         cartQtyMap.entries.mapNotNull { (prodId, qty) ->
             val prod = products.firstOrNull { it.id == prodId }
-            if (prod != null && qty > 0) CartLineItem(prod, qty.coerceAtMost(prod.stock)) else null
+            if (prod != null && qty > 0 && !prod.isOutOfStock) {
+                val maxQty = prod.stock.coerceAtLeast(0)
+                CartLineItem(prod, qty.coerceAtMost(maxQty))
+            } else null
         }
     }
     val totalAmount = cartLines.sumOf { it.subtotal }
@@ -151,6 +155,8 @@ fun NewSaleScreen(
 
             items(availableProducts, key = { it.id }) { prod ->
                 val qty = cartQtyMap[prod.id] ?: 0
+                val maxQty = prod.stock.coerceAtLeast(0)
+                val unitProfit = prod.effectiveSellerProfitPerUnit()
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -184,14 +190,20 @@ fun NewSaleScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp
                                 )
-                                StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
+                                StockBadgeChip(
+                                    stock = prod.stock,
+                                    minStock = prod.minStock,
+                                    isOutOfStock = prod.isOutOfStock
+                                )
                             }
-                            Text(
-                                text = if (showProfit) "Ganancia fija: ${formatCurrency(prod.fixedSellerProfit)} c/u" else "Ganancia fija: $ ••••",
-                                color = if (showProfit) brand.positiveGreen else brand.textMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (showProfit) {
+                                Text(
+                                    text = "Ganancia vend.: ${formatCurrency(unitProfit)} c/u",
+                                    color = if (unitProfit > 0.0) brand.positiveGreen else brand.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
 
                         Row(
@@ -219,11 +231,11 @@ fun NewSaleScreen(
                             )
                             IconButton(
                                 onClick = {
-                                    if (qty < prod.stock) {
+                                    if (qty < maxQty) {
                                         cartQtyMap[prod.id] = qty + 1
                                     }
                                 },
-                                enabled = qty < prod.stock,
+                                enabled = qty < maxQty,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("sale_plus_${prod.id}")
@@ -265,18 +277,20 @@ fun NewSaleScreen(
                             fontSize = 22.sp
                         )
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "Ganancia vendedor",
-                            color = brand.textMuted,
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            text = if (showProfit) formatCurrency(totalSellerProfit) else "$ ••••",
-                            color = if (showProfit) brand.positiveGreen else brand.textMuted,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
+                    if (showProfit) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Ganancia vendedor",
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = formatCurrency(totalSellerProfit),
+                                color = brand.positiveGreen,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
                     }
                 }
 

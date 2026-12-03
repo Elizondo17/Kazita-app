@@ -24,8 +24,6 @@ import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,12 +73,14 @@ fun StoreDashboardScreen(
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
+    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
     val restockBanner by viewModel.restockAlertBanner.collectAsState()
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
+    val showSellerProfit = if (isAdminView) !isSensitiveHidden else !isSellerProfitHidden
 
-    val stockValuedTotal = products.sumOf { it.salePrice * it.stock.coerceAtLeast(0) }
+    val stockValuedTotal = products.sumOf { it.unitCost * it.stock.coerceAtLeast(0) }
     val todaySalesTotal = sales.sumOf { it.totalAmount }
     val activeDepositsTotal = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
@@ -194,8 +194,9 @@ fun StoreDashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (!isAdminView && activeSeller != null) {
+                                val phoneLabel = activeSeller!!.whatsappPhone.takeIf { it.isNotBlank() }?.let { "+$it" } ?: "WhatsApp opcional"
                                 Text(
-                                    text = "Vendedor: ${activeSeller!!.name} • ${activeSeller!!.whatsappPhone}",
+                                    text = "Vendedor: ${activeSeller!!.name} • $phoneLabel",
                                     color = brand.onPrimary.copy(alpha = 0.85f),
                                     fontSize = 12.sp
                                 )
@@ -259,7 +260,7 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Seller Sales & Profit Metrics (Visible by default; masked with •••• when Settings eye is active)
+        // Seller Sales & Profit Metrics (Profit tile & label omitted completely when hidden)
         if (!isAdminView) {
             item {
                 Row(
@@ -273,15 +274,17 @@ fun StoreDashboardScreen(
                         icon = Icons.AutoMirrored.Filled.TrendingUp,
                         modifier = Modifier.weight(1f)
                     )
-                    MetricTileCard(
-                        title = "Mi Ganancia ($)",
-                        value = if (showSensitive) formatCurrency(sellerTodayProfit) else "$ ••••",
-                        accentColor = brand.accent,
-                        icon = if (showSensitive) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("seller_profit_metric")
-                    )
+                    if (showSellerProfit) {
+                        MetricTileCard(
+                            title = "Mi Ganancia ($)",
+                            value = formatCurrency(sellerTodayProfit),
+                            accentColor = brand.accent,
+                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("seller_profit_metric")
+                        )
+                    }
                 }
             }
         }
@@ -313,18 +316,20 @@ fun StoreDashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        MetricTileCard(
-                            title = "Stock Valorado ($)",
-                            value = if (showSensitive) formatCurrency(stockValuedTotal) else "$ ••••",
-                            accentColor = brand.primaryContent,
-                            icon = Icons.Default.Inventory2,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dashboard_stock_valued_metric")
-                        )
+                        if (showSensitive) {
+                            MetricTileCard(
+                                title = "Stock Valorado ($)",
+                                value = formatCurrency(stockValuedTotal),
+                                accentColor = brand.primaryContent,
+                                icon = Icons.Default.Inventory2,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_stock_valued_metric")
+                            )
+                        }
                         MetricTileCard(
                             title = "Alertas de Stock",
-                            value = if (showSensitive) "${lowOrOutProducts.size} prod." else "••••",
+                            value = "${lowOrOutProducts.size} prod.",
                             accentColor = if (lowOrOutProducts.isNotEmpty()) StockAmber else brand.positiveGreen,
                             icon = Icons.Default.WarningAmber,
                             modifier = Modifier.weight(1f)
@@ -450,7 +455,11 @@ fun StoreDashboardScreen(
                                 fontSize = 12.sp
                             )
                         }
-                        StockBadgeChip(stock = prod.stock, minStock = prod.minStock, hideNumbers = isSensitiveHidden)
+                        StockBadgeChip(
+                            stock = prod.stock,
+                            minStock = prod.minStock,
+                            isOutOfStock = prod.isOutOfStock
+                        )
                     }
                 }
             }
@@ -520,18 +529,12 @@ fun StoreDashboardScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.5.sp
                             )
-                            if (showSensitive) {
+                            if (showSellerProfit) {
                                 Text(
                                     text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
                                     color = brand.positiveGreen,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
-                                )
-                            } else {
-                                Text(
-                                    text = "Gan. $ ••••",
-                                    color = brand.textMuted,
-                                    fontSize = 11.sp
                                 )
                             }
                         }
