@@ -91,7 +91,6 @@ import com.example.ui.screens.StoreDashboardScreen
 import com.example.ui.screens.StoreSettingsScreen
 import com.example.ui.screens.SuperuserMasterScreen
 import com.example.service.KazitaExpiryCheckWorker
-import com.example.service.KazitaExpiryCheckWorker
 import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.resolveIsDarkTheme
@@ -194,17 +193,6 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        }
-    }
-
-    LaunchedEffect(session?.role, session?.activeStoreId, session?.isPendingAccessReview, session?.isRejectedAccess) {
-        val activeSession = session
-        if (activeSession != null &&
-            !activeSession.isPendingAccessReview &&
-            !activeSession.isRejectedAccess &&
-            activeSession.role != KazitaRole.SELLER
-        ) {
-            KazitaExpiryCheckWorker.schedule(context)
         }
     }
 

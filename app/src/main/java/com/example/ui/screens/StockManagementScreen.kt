@@ -230,62 +230,6 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            val outCount = products.count { it.isOutOfStock }
-            val lowCount = products.count { it.isLowStock }
-            if (isAdmin && (outCount > 0 || lowCount > 0)) {
-                item {
-                    val hasOut = outCount > 0
-                    val bannerColor = if (hasOut) brand.errorRed else StockAmber
-                    Surface(
-                        color = bannerColor.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.2.dp, bannerColor),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("stock_low_alert_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.WarningAmber,
-                                contentDescription = "Alerta de stock bajo",
-                                tint = bannerColor
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Alerta de Inventario (${outCount + lowCount})",
-                                    color = bannerColor,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = "$outCount agotado(s) • $lowCount con stock bajo (≤ mínimo)",
-                                    color = brand.textPrimary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            if (filter != StockFilter.LOW_OR_OUT) {
-                                OutlinedButton(
-                                    onClick = { filter = StockFilter.LOW_OR_OUT },
-                                    border = BorderStroke(1.dp, bannerColor),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("stock_low_alert_banner_button")
-                                ) {
-                                    Text("Filtrar", color = bannerColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             items(filtered, key = { it.id }) { prod ->
                 Card(
                     shape = RoundedCornerShape(18.dp),

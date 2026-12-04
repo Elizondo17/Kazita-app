@@ -172,11 +172,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private var storeSolicitudesBaselineStoreId: String? = null
     private var publicOrdersBaselineStoreId: String? = null
     private val lastKnownProductStocks = mutableMapOf<String, Int>()
-    private var sessionConnectedAtMs: Long = System.currentTimeMillis()
-    private var solicitudesBaselineLoaded: Boolean = false
-    private var storeSolicitudesBaselineStoreId: String? = null
-    private var publicOrdersBaselineStoreId: String? = null
-    private val lastKnownProductStocks = mutableMapOf<String, Int>()
 
     val isSellerProfitHidden: StateFlow<Boolean> =
         combine(_isSensitiveValuesHidden, _members, _sessionUser) { hidden, members, user ->
@@ -206,20 +201,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 store?.isPlanBlockedAt(now) ?: false
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
-        combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
-            if (user == null || user.isPendingAccessReview || user.isRejectedAccess) {
-                emptyList()
-            } else {
-                KazitaNotificationHelper.collectExpiryWarningsForSession(
-                    stores = stores,
-                    role = user.role,
-                    activeStoreId = user.activeStoreId,
-                    nowMs = now
-                )
-            }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
         combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
@@ -831,14 +812,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val activeSession = _sessionUser.value
-        val activeSession = _sessionUser.value
         _showSuperuserMasterPanel.value = isSuperuser
-        sessionConnectedAtMs = System.currentTimeMillis()
-        solicitudesBaselineLoaded = false
-        storeSolicitudesBaselineStoreId = null
-        publicOrdersBaselineStoreId = null
-        lastKnownProductStocks.clear()
-        syncNotificationSessionAndDispatchExpiry(activeSession, _stores.value)
         sessionConnectedAtMs = System.currentTimeMillis()
         solicitudesBaselineLoaded = false
         storeSolicitudesBaselineStoreId = null
