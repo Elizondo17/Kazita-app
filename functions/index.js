@@ -1,3 +1,15 @@
+/**
+ * ESTADO: NO DESPLEGADA (requiere plan Blaze de Firebase).
+ * Este proyecto opera en el plan Spark (gratuito). Las funciones de limpieza,
+ * avisos de vencimiento, alertas de stock bajo, encargos web y notificaciones
+ * dentro de la app/locales funcionan 100% del lado cliente sin desplegar este módulo.
+ */
+/**
+ * ESTADO: NO DESPLEGADA (requiere plan Blaze de Firebase).
+ * Este proyecto opera en el plan Spark (gratuito). Las funciones de limpieza,
+ * avisos de vencimiento, alertas de stock bajo, encargos web y notificaciones
+ * dentro de la app/locales funcionan 100% del lado cliente sin desplegar este módulo.
+ */
 const { onDocumentCreated, onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onRequest } = require("firebase-functions/v2/https");
@@ -76,6 +88,41 @@ function sanitizeWhatsappDigits(raw) {
   return String(raw || "").replace(/[^0-9]/g, "");
 }
 
+function normalizeFourDigitPin(raw) {
+  const digits = String(raw || "").replace(/[^0-9]/g, "").slice(0, 4);
+  return (digits || "1234").padStart(4, "0");
+}
+
+async function cleanupLegacyStoreDocument(db, storeSnap) {
+  if (!storeSnap || !storeSnap.exists) return false;
+  const store = storeSnap.data() || {};
+  const hasShowStockQty = Object.prototype.hasOwnProperty.call(store, "showStockQuantityInCatalog");
+  const hasPinCode = Object.prototype.hasOwnProperty.call(store, "pinCode");
+  if (!hasShowStockQty && !hasPinCode) return false;
+
+  const nowMs = Date.now();
+  const batch = db.batch();
+  const updates = {
+    updatedAtMs: nowMs,
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+  if (hasShowStockQty) {
+    updates.showStockQuantityInCatalog = admin.firestore.FieldValue.delete();
+  }
+  if (hasPinCode) {
+    const privateRef = storeSnap.ref.collection("private").doc("data");
+    batch.set(privateRef, {
+      pinCode: normalizeFourDigitPin(store.pinCode),
+      updatedAtMs: nowMs,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    updates.pinCode = admin.firestore.FieldValue.delete();
+  }
+  batch.update(storeSnap.ref, updates);
+  await batch.commit();
+  return true;
+}
+
 async function rebuildPublicCatalogForStore(db, storeId) {
   const storeSnap = await db.collection("stores").doc(storeId).get();
   const publicRef = db.collection("public_catalog").doc(storeId);
@@ -85,6 +132,7 @@ async function rebuildPublicCatalogForStore(db, storeId) {
   }
 
   const store = storeSnap.data() || {};
+  await cleanupLegacyStoreDocument(db, storeSnap);
   const isUnblocked = store.active === true &&
     (Number(store.expiresAtMs || 0) === 0 || Date.now() <= Number(store.expiresAtMs));
   const isPublicEnabled = store.publicCatalogEnabled === true && isUnblocked;
@@ -735,6 +783,9 @@ exports.checkExpiringStoresDaily = onSchedule(
     const storesSnap = await db.collection("stores").where("active", "==", true).get();
 
     for (const storeDoc of storesSnap.docs) {
+      await cleanupLegacyStoreDocument(db, storeDoc).catch((err) => {
+        console.error(`Error limpiando campos legados en tienda ${storeDoc.id}:`, err);
+      });
       const store = storeDoc.data() || {};
       const expiresAtMs = Number(store.expiresAtMs || 0);
       if (expiresAtMs <= 0) continue;
@@ -841,6 +892,46 @@ exports.onAppAnnouncementWritten = onDocumentWritten(
       });
     } catch (err) {
       console.error("Error enviando push de aviso/actualización:", err);
+    }
+  }
+);
+
+exports.cleanupLegacyStoreFields = onRequest(
+  {
+    region: REGION,
+    cors: false,
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Método no permitido." });
+      return;
+    }
+    try {
+      const authHeader = String(req.headers.authorization || "");
+      const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!idToken) {
+        res.status(401).json({ error: "Token requerido." });
+        return;
+      }
+      const decoded = await admin.auth().verifyIdToken(idToken);
+      const callerEmail = String(decoded.email || "").trim().toLowerCase();
+      const db = getDb();
+      const superSnap = await db.collection("superusers").doc(decoded.uid).get();
+      if (callerEmail !== SUPERUSER_EMAIL && !superSnap.exists) {
+        res.status(403).json({ error: "Solo el superusuario puede ejecutar la limpieza." });
+        return;
+      }
+      const storesSnap = await db.collection("stores").get();
+      let cleanedCount = 0;
+      for (const storeDoc of storesSnap.docs) {
+        if (await cleanupLegacyStoreDocument(db, storeDoc)) {
+          cleanedCount++;
+        }
+      }
+      res.status(200).json({ ok: true, cleanedStores: cleanedCount });
+    } catch (err) {
+      console.error("Error en cleanupLegacyStoreFields:", err);
+      res.status(500).json({ error: "Error limpiando tiendas existentes." });
     }
   }
 );

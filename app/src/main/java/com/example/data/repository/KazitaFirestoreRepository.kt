@@ -46,15 +46,18 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Filter
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -62,6 +65,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import kotlinx.coroutines.withContext
@@ -384,8 +388,8 @@ class KazitaFirestoreRepository(context: Context) {
 
         var latestProductDocs: List<DocumentSnapshot> = emptyList()
         val privateDataMap = mutableMapOf<String, ProductPrivateData>()
+        val privateFetchedForUpdatedAtMap = mutableMapOf<String, Long>()
         val legacyPrivateStockMap = mutableMapOf<String, Int>()
-        val privateListeners = mutableMapOf<String, ListenerRegistration>()
 
         fun emitMerged() {
             val merged = latestProductDocs.map { doc ->
@@ -409,40 +413,53 @@ class KazitaFirestoreRepository(context: Context) {
             latestProductDocs = snap?.documents.orEmpty()
             if (!isSellerOnly) {
                 val activeIds = latestProductDocs.map { it.id }.toSet()
-                val removedIds = privateListeners.keys.filter { it !in activeIds }
+                val removedIds = privateFetchedForUpdatedAtMap.keys.filter { it !in activeIds }
                 removedIds.forEach { oldId ->
-                    privateListeners.remove(oldId)?.remove()
+                    privateFetchedForUpdatedAtMap.remove(oldId)
                     privateDataMap.remove(oldId)
                     legacyPrivateStockMap.remove(oldId)
                 }
-                latestProductDocs.forEach { doc ->
+                // Evita N listeners persistentes (Spark): lee private/data bajo demanda solo cuando cambia el producto.
+                val docsToFetch = latestProductDocs.filter { doc ->
                     val prodId = doc.id
-                    if (!privateListeners.containsKey(prodId)) {
-                        val privateRef = col.document(prodId).collection("private").document("data")
-                        privateListeners[prodId] = privateRef.addSnapshotListener { privSnap, privErr ->
-                            if (privErr != null) {
-                                // Si aún no existe o falta permiso temporal, ignorar sin romper el flujo principal.
-                                return@addSnapshotListener
-                            }
-                            if (privSnap != null && privSnap.exists()) {
-                                privateDataMap[prodId] = ProductPrivateData(
-                                    id = privSnap.id,
-                                    unitCost = privSnap.getDouble("unitCost") ?: 0.0,
-                                    updatedAtMs = privSnap.getLong("updatedAtMs") ?: 0L
-                                )
-                                val privStock = privSnap.getLong("stock")?.toInt()
-                                if (privStock != null) {
-                                    legacyPrivateStockMap[prodId] = privStock
-                                } else {
-                                    legacyPrivateStockMap.remove(prodId)
+                    val docUpdatedMs = doc.getLong("updatedAtMs") ?: 0L
+                    val lastFetchedMs = privateFetchedForUpdatedAtMap[prodId]
+                    lastFetchedMs == null || docUpdatedMs > lastFetchedMs
+                }
+                if (docsToFetch.isNotEmpty()) {
+                    emitMerged()
+                    launch {
+                        docsToFetch.map { doc ->
+                            async {
+                                val prodId = doc.id
+                                val docUpdatedMs = doc.getLong("updatedAtMs") ?: 0L
+                                val privSnap = runCatching {
+                                    col.document(prodId).collection("private").document("data").get().await()
+                                }.getOrNull()
+                                if (privSnap != null) {
+                                    privateFetchedForUpdatedAtMap[prodId] = docUpdatedMs
+                                    if (privSnap.exists()) {
+                                        privateDataMap[prodId] = ProductPrivateData(
+                                            id = privSnap.id,
+                                            unitCost = privSnap.getDouble("unitCost") ?: 0.0,
+                                            updatedAtMs = privSnap.getLong("updatedAtMs") ?: 0L
+                                        )
+                                        val privStock = privSnap.getLong("stock")?.toInt()
+                                        if (privStock != null) {
+                                            legacyPrivateStockMap[prodId] = privStock
+                                        } else {
+                                            legacyPrivateStockMap.remove(prodId)
+                                        }
+                                    } else {
+                                        privateDataMap.remove(prodId)
+                                        legacyPrivateStockMap.remove(prodId)
+                                    }
                                 }
-                            } else {
-                                privateDataMap.remove(prodId)
-                                legacyPrivateStockMap.remove(prodId)
                             }
-                            emitMerged()
-                        }
+                        }.awaitAll()
+                        emitMerged()
                     }
+                    return@addSnapshotListener
                 }
             }
             emitMerged()
@@ -450,8 +467,6 @@ class KazitaFirestoreRepository(context: Context) {
 
         awaitClose {
             mainReg.remove()
-            privateListeners.values.forEach { it.remove() }
-            privateListeners.clear()
         }
     }
 
@@ -602,6 +617,8 @@ class KazitaFirestoreRepository(context: Context) {
         val path = "stores/$storeId/audit_logs"
         emitAll(
             db.collection("stores").document(storeId).collection("audit_logs")
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(100)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -619,6 +636,8 @@ class KazitaFirestoreRepository(context: Context) {
         val path = "platform_audit_logs"
         emitAll(
             db.collection("platform_audit_logs")
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(100)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(AuditLogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -827,6 +846,7 @@ class KazitaFirestoreRepository(context: Context) {
             ?: return Result.failure(IllegalStateException("Inicia sesión con Google de Superusuario."))
         val actorEmail = currentFbUser.email?.trim()?.lowercase().orEmpty()
         val storeRef = db.collection("stores").document(store.id)
+        val storePrivateRef = storeRef.collection("private").document("data")
         val ownerEmail = store.ownerEmail.trim().lowercase()
         val ownerMemberRef = storeRef.collection("members").document(initialOwner.id)
         val claimRef = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail))
@@ -837,7 +857,7 @@ class KazitaFirestoreRepository(context: Context) {
         val notifRef = db.collection("team_notifications").document(notifId)
         val sellerCode = initialOwner.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
         val nowMs = System.currentTimeMillis()
-        val batchWritePaths = listOf(storeRef.path, ownerMemberRef.path, codeRef.path, claimRef.path, solRef.path, notifRef.path)
+        val batchWritePaths = listOf(storeRef.path, storePrivateRef.path, ownerMemberRef.path, codeRef.path, claimRef.path, solRef.path, notifRef.path)
 
         return try {
             requireUserId()
@@ -850,6 +870,7 @@ class KazitaFirestoreRepository(context: Context) {
             val normalizedStore = store.copy(storeCode = storeCode)
             val batch = db.batch()
             batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
+            batch.set(storePrivateRef, buildStorePrivatePayload(nowMs = nowMs))
             batch.set(
                 ownerMemberRef,
                 mapOf(
@@ -1385,16 +1406,45 @@ class KazitaFirestoreRepository(context: Context) {
     fun observeTeamNotificationsForUser(viewerEmailRaw: String, isSuperuser: Boolean): Flow<List<KazitaTeamNotification>> = flow {
         val uid = requireUserId()
         val cleanEmail = viewerEmailRaw.trim().lowercase()
+        val query = if (isSuperuser) {
+            db.collection("team_notifications")
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(100)
+        } else {
+            db.collection("team_notifications")
+                .where(
+                    Filter.or(
+                        Filter.equalTo("targetMode", "ALL"),
+                        Filter.equalTo("targetEmail", cleanEmail),
+                        Filter.equalTo("senderUid", uid)
+                    )
+                )
+                .limit(100)
+        }
         emitAll(
-            db.collection("team_notifications").snapshots().map { snap ->
+            query.snapshots().map { snap ->
                 snap.toObjects(KazitaTeamNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .filter { it.targetMode == "ALL" || it.targetEmail == cleanEmail || it.senderEmail == cleanEmail || (isSuperuser && it.senderEmail == KazitaSampleData.SUPERUSER_EMAIL) }
+                    .filter { it.targetMode == "ALL" || it.targetEmail == cleanEmail || it.senderEmail == cleanEmail || it.senderUid == uid || (isSuperuser && it.senderEmail == KazitaSampleData.SUPERUSER_EMAIL) }
                     .sortedByDescending { it.createdAtMs }
             }.catch { error ->
                 logFlowError(error, OperationType.LIST, "team_notifications", uid)
                 throw error
             }
         )
+    }
+
+    suspend fun markTeamNotificationRead(notifId: String): Result<Unit> {
+        val docRef = db.collection("team_notifications").document(notifId)
+        return try {
+            requireUserId()
+            docRef.update("read", true).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
     }
 
     suspend fun rejectSolicitud(solicitudId: String, reason: String): Result<Unit> {
@@ -1454,7 +1504,6 @@ class KazitaFirestoreRepository(context: Context) {
             "primaryColorHex" to store.primaryColorHex,
             "accentColorHex" to store.accentColorHex,
             "useLogoColors" to store.useLogoColors,
-            "pinCode" to store.pinCode.filter { it.isDigit() }.take(4).padEnd(4, '0'),
             "createdAtMs" to store.createdAtMs.coerceAtLeast(0L),
             "updatedAtMs" to store.updatedAtMs.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -1465,11 +1514,27 @@ class KazitaFirestoreRepository(context: Context) {
         return payload
     }
 
+    private fun buildStorePrivatePayload(
+        pinCode: String = "1234",
+        nowMs: Long = System.currentTimeMillis()
+    ): Map<String, Any> {
+        val cleanPin = pinCode.filter { it.isDigit() }.take(4).ifBlank { "1234" }.padStart(4, '0')
+        return mapOf(
+            "pinCode" to cleanPin,
+            "updatedAtMs" to nowMs,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
     suspend fun createStore(store: StoreSummary): Result<Unit> {
         val storeRef = db.collection("stores").document(store.id)
+        val privateRef = storeRef.collection("private").document("data")
         return try {
             requireUserId()
-            storeRef.set(buildStorePayload(store, isNew = true)).await()
+            val batch = db.batch()
+            batch.set(storeRef, buildStorePayload(store, isNew = true))
+            batch.set(privateRef, buildStorePrivatePayload())
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1481,11 +1546,12 @@ class KazitaFirestoreRepository(context: Context) {
 
     suspend fun createStoreWithClaim(store: StoreSummary): Result<Unit> {
         val storeRef = db.collection("stores").document(store.id)
+        val storePrivateRef = storeRef.collection("private").document("data")
         val ownerEmail = store.ownerEmail.trim().lowercase()
         val claimRef = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail))
         val storeCode = store.effectiveStoreCode()
         val codeRef = db.collection("store_codes").document(storeCode)
-        val batchWritePaths = listOf(storeRef.path, codeRef.path, claimRef.path)
+        val batchWritePaths = listOf(storeRef.path, storePrivateRef.path, codeRef.path, claimRef.path)
         return try {
             requireUserId()
             if (claimRef.get().await().exists()) {
@@ -1497,6 +1563,7 @@ class KazitaFirestoreRepository(context: Context) {
             // Aquí las reglas de stores/store_codes/owner_claims no dependen de leer documentos creados en este batch.
             // No se escribe stores/{id}/members, stores/{id}/audit_logs ni users/{uid} del dueño desde sesión de superusuario.
             batch.set(storeRef, buildStorePayload(normalizedStore, isNew = true))
+            batch.set(storePrivateRef, buildStorePrivatePayload())
             batch.set(
                 codeRef,
                 mapOf(
@@ -1589,7 +1656,7 @@ class KazitaFirestoreRepository(context: Context) {
     ): Map<String, Any> = mapOf(
         "storeId" to store.id,
         "storeCode" to store.effectiveStoreCode(),
-        "name" to store.name.trim().take(60),
+        "name" to store.name.trim().ifBlank { "Kazita" }.take(60),
         "active" to store.active,
         "publicCatalogEnabled" to store.publicCatalogEnabled,
         "expiresAtMs" to store.expiresAtMs.coerceAtLeast(0L),
@@ -1603,16 +1670,17 @@ class KazitaFirestoreRepository(context: Context) {
         nowMs: Long = System.currentTimeMillis()
     ): Map<String, Any> {
         val cleanColors = product.detectedColors.map { it.trim().take(24) }.filter { it.isNotBlank() }.distinct().take(6)
-        val inStock = !product.isOutOfStock
+        val cleanStock = product.stock.coerceIn(0, 1_000_000)
+        val inStock = cleanStock > 0
         return mapOf(
-            "name" to product.name.trim().take(80),
+            "name" to product.name.trim().ifBlank { "Producto" }.take(80),
             "category" to product.category.trim().take(40),
             "photoUrl" to product.photoUrl.trim().take(600),
             "detectedColors" to cleanColors,
             "salePrice" to product.salePrice.coerceAtLeast(0.0),
-            "stock" to product.stock.coerceAtLeast(0),
+            "stock" to cleanStock,
             "inStock" to inStock,
-            "availabilityStatus" to product.publicAvailabilityStatusCode(),
+            "availabilityStatus" to product.copy(stock = cleanStock, inStock = inStock).publicAvailabilityStatusCode(),
             "visible" to (product.visible && product.active),
             "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
             "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
@@ -1627,24 +1695,24 @@ class KazitaFirestoreRepository(context: Context) {
         products: List<KazitaProduct> = emptyList()
     ): Result<Unit> {
         val pubRef = db.collection("public_catalog").document(store.id)
+        val writtenPaths = mutableListOf(pubRef.path)
         return try {
             requireUserId()
             val nowMs = System.currentTimeMillis()
             val batch = db.batch()
             batch.set(pubRef, buildPublicCatalogStorePayload(store, members, nowMs))
             products.take(200).forEach { prod ->
-                batch.set(
-                    pubRef.collection("items").document(prod.id),
-                    buildPublicCatalogItemPayload(prod, nowMs)
-                )
+                val itemRef = pubRef.collection("items").document(prod.id)
+                if (writtenPaths.size < 6) writtenPaths.add(itemRef.path)
+                batch.set(itemRef, buildPublicCatalogItemPayload(prod, nowMs))
             }
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, pubRef.path)
-            Result.failure(e)
+            val json = handleFirestoreError(e, OperationType.WRITE, writtenPaths.joinToString(";"))
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 
@@ -1656,8 +1724,17 @@ class KazitaFirestoreRepository(context: Context) {
     ): Result<Unit> {
         val storeRef = db.collection("stores").document(store.id)
         val pubRef = db.collection("public_catalog").document(store.id)
+        val batchWritePaths = mutableListOf(storeRef.path, pubRef.path)
         return try {
             requireUserId()
+            val resolvedMembers = if (members.isNotEmpty()) {
+                members
+            } else {
+                runCatching {
+                    storeRef.collection("members").get().await()
+                        .toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrDefault(emptyList())
+            }
             val nowMs = System.currentTimeMillis()
             val updatedStore = store.copy(
                 publicCatalogEnabled = publicCatalogEnabled,
@@ -1672,20 +1749,19 @@ class KazitaFirestoreRepository(context: Context) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(pubRef, buildPublicCatalogStorePayload(updatedStore, members, nowMs))
+            batch.set(pubRef, buildPublicCatalogStorePayload(updatedStore, resolvedMembers, nowMs))
             products.take(200).forEach { prod ->
-                batch.set(
-                    pubRef.collection("items").document(prod.id),
-                    buildPublicCatalogItemPayload(prod, nowMs)
-                )
+                val itemRef = pubRef.collection("items").document(prod.id)
+                if (batchWritePaths.size < 6) batchWritePaths.add(itemRef.path)
+                batch.set(itemRef, buildPublicCatalogItemPayload(prod, nowMs))
             }
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, storeRef.path)
-            Result.failure(e)
+            val json = handleFirestoreError(e, OperationType.WRITE, batchWritePaths.joinToString(";"))
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 
@@ -1718,8 +1794,7 @@ class KazitaFirestoreRepository(context: Context) {
         paletteId: String,
         primaryColorHex: Long,
         accentColorHex: Long,
-        useLogoColors: Boolean,
-        pinCode: String
+        useLogoColors: Boolean
     ): Result<Unit> {
         val docPath = "stores/$storeId"
         return try {
@@ -1733,7 +1808,6 @@ class KazitaFirestoreRepository(context: Context) {
                     "primaryColorHex" to primaryColorHex,
                     "accentColorHex" to accentColorHex,
                     "useLogoColors" to useLogoColors,
-                    "pinCode" to pinCode.filter { it.isDigit() }.take(4).padEnd(4, '0'),
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2338,12 +2412,11 @@ class KazitaFirestoreRepository(context: Context) {
                     snap.getDouble("unitCost") ?: 0.0
                 }
                 val minStock = (snap.getLong("minStock") ?: 0L).toInt()
-                val currentLowSent = snap.getBoolean("lowStockAlertSent") ?: false
                 val nextStock = currentStock + deltaUnits
                 if (nextStock < 0) {
                     throw IllegalStateException("Stock insuficiente (disponible: $currentStock).")
                 }
-                val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                val nextLowSent = nextStock <= minStock
                 val nextInStock = nextStock > 0
                 val nowMs = System.currentTimeMillis()
 
@@ -2403,14 +2476,23 @@ class KazitaFirestoreRepository(context: Context) {
     ): Result<Int> {
         val storeRef = db.collection("stores").document(storeId)
         val pubRef = db.collection("public_catalog").document(storeId)
+        val writtenPaths = mutableListOf(pubRef.path)
         return try {
             requireUserId()
+            val resolvedMembers = if (members.isNotEmpty()) {
+                members
+            } else {
+                runCatching {
+                    storeRef.collection("members").get().await()
+                        .toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrDefault(emptyList())
+            }
             val prodSnaps = storeRef.collection("products").get().await().documents
             val nowMs = System.currentTimeMillis()
             val batch = db.batch()
             var migratedCount = 0
 
-            batch.set(pubRef, buildPublicCatalogStorePayload(store, members, nowMs))
+            batch.set(pubRef, buildPublicCatalogStorePayload(store, resolvedMembers, nowMs))
 
             for (doc in prodSnaps.take(140)) {
                 val privRef = doc.reference.collection("private").document("data")
@@ -2441,11 +2523,12 @@ class KazitaFirestoreRepository(context: Context) {
                     isSellerOnly = false
                 ).copy(stock = stock, unitCost = unitCost, inStock = stock > 0)
 
-                if (hasLegacyUnitCost || missingStockOnMain || needsCommission || needsInStock || needsPrivate) {
+                val existingCreatedAt = doc.getTimestamp("createdAt")
+                if ((hasLegacyUnitCost || missingStockOnMain || needsCommission || needsInStock || needsPrivate) && existingCreatedAt != null) {
                     migratedCount++
                     val cleanPayload = mapOf(
                         "storeId" to storeId,
-                        "name" to mapped.name.trim().take(80),
+                        "name" to mapped.name.trim().ifBlank { "Producto" }.take(80),
                         "category" to mapped.category.trim().take(40),
                         "photoUrl" to mapped.photoUrl.trim().take(600),
                         "detectedColors" to mapped.detectedColors.take(6),
@@ -2465,7 +2548,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "lowStockAlertSent" to mapped.lowStockAlertSent,
                         "active" to mapped.active,
                         "updatedAtMs" to nowMs,
-                        "createdAt" to (doc.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                        "createdAt" to existingCreatedAt,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     batch.set(doc.reference, cleanPayload)
@@ -2478,10 +2561,9 @@ class KazitaFirestoreRepository(context: Context) {
                         )
                     )
                 }
-                batch.set(
-                    pubRef.collection("items").document(doc.id),
-                    buildPublicCatalogItemPayload(mapped, nowMs)
-                )
+                val itemRef = pubRef.collection("items").document(doc.id)
+                if (writtenPaths.size < 6) writtenPaths.add(itemRef.path)
+                batch.set(itemRef, buildPublicCatalogItemPayload(mapped, nowMs))
             }
 
             batch.commit().await()
@@ -2489,7 +2571,60 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, storeRef.path)
+            val json = handleFirestoreError(e, OperationType.WRITE, writtenPaths.joinToString(";"))
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    /**
+     * Migración única de Superusuario (`isSuper()`):
+     * elimina campos legados (`showStockQuantityInCatalog` y `pinCode`) de todos los `stores/{storeId}`
+     * existentes en un batch y resguarda `pinCode` en `stores/{storeId}/private/data`.
+     */
+    suspend fun cleanupLegacyStoreFieldsAsSuperuser(): Result<Int> {
+        return try {
+            requireUserId()
+            val storeDocs = db.collection("stores").get().await().documents
+            val dirtyDocs = storeDocs.filter { doc ->
+                doc.contains("showStockQuantityInCatalog") || doc.contains("pinCode")
+            }
+            if (dirtyDocs.isEmpty()) {
+                return Result.success(0)
+            }
+
+            val nowMs = System.currentTimeMillis()
+            var updatedStores = 0
+
+            // Hasta 2 operaciones por tienda -> bloques de 200 (< 500 límite de Firestore por batch)
+            for (chunk in dirtyDocs.chunked(200)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    val hasLegacyStockFlag = doc.contains("showStockQuantityInCatalog")
+                    val hasLegacyPin = doc.contains("pinCode")
+                    val updates = mutableMapOf<String, Any>(
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (hasLegacyStockFlag) {
+                        updates["showStockQuantityInCatalog"] = FieldValue.delete()
+                    }
+                    if (hasLegacyPin) {
+                        val rawPin = doc.get("pinCode")?.toString().orEmpty()
+                        val privateRef = doc.reference.collection("private").document("data")
+                        batch.set(privateRef, buildStorePrivatePayload(pinCode = rawPin, nowMs = nowMs))
+                        updates["pinCode"] = FieldValue.delete()
+                    }
+                    batch.update(doc.reference, updates)
+                    updatedStores++
+                }
+                batch.commit().await()
+            }
+
+            Result.success(updatedStores)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "stores")
             Result.failure(e)
         }
     }
@@ -2512,17 +2647,19 @@ class KazitaFirestoreRepository(context: Context) {
                 val productSnaps = cartLines.map { line ->
                     val ref = storeRef.collection("products").document(line.product.id)
                     val privRef = ref.collection("private").document("data")
+                    val pubRef = pubItemsCol.document(line.product.id)
                     val prodSnap = tx.get(ref)
                     val privSnap = if (isManager) tx.get(privRef) else null
-                    Triple(line, Pair(ref, privRef), Pair(prodSnap, privSnap))
+                    val pubSnap = if (!isManager) tx.get(pubRef) else null
+                    Triple(line, Triple(ref, privRef, pubRef), Triple(prodSnap, privSnap, pubSnap))
                 }
                 val sellerRef = sellerMember?.let { storeRef.collection("members").document(it.id) }
                 val sellerSnap = sellerRef?.let { tx.get(it) }
 
                 val nowMs = System.currentTimeMillis()
                 productSnaps.forEach { (line, refs, snaps) ->
-                    val (ref, privRef) = refs
-                    val (snap, privSnap) = snaps
+                    val (ref, privRef, pubRef) = refs
+                    val (snap, privSnap, pubSnap) = snaps
                     if (!snap.exists()) {
                         throw IllegalStateException("Producto no encontrado: ${line.product.name}")
                     }
@@ -2530,9 +2667,42 @@ class KazitaFirestoreRepository(context: Context) {
                         val hasStockField = snap.contains("stock")
                         val sellerStock = (snap.getLong("stock") ?: 0L).toInt()
                         val prodInStock = snap.getBoolean("inStock") ?: (sellerStock > 0)
+                        if (line.quantity <= 0) {
+                            throw IllegalStateException("Cantidad inválida para ${line.product.name}.")
+                        }
                         if (hasStockField) {
                             if (sellerStock < line.quantity) {
                                 throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: $sellerStock).")
+                            }
+                            val nextStock = (sellerStock - line.quantity).coerceAtLeast(0)
+                            val nextInStock = nextStock > 0
+                            tx.update(
+                                ref,
+                                mapOf(
+                                    "stock" to nextStock,
+                                    "inStock" to nextInStock,
+                                    "updatedAtMs" to nowMs,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            if (pubSnap != null && pubSnap.exists() && pubSnap.getBoolean("visible") != false) {
+                                val prevPubStock = (pubSnap.getLong("stock") ?: 0L).toInt()
+                                val targetPubStock = if (nextStock < prevPubStock) {
+                                    nextStock
+                                } else {
+                                    (prevPubStock - line.quantity).coerceAtLeast(0)
+                                }
+                                if (targetPubStock < prevPubStock) {
+                                    tx.update(
+                                        pubRef,
+                                        mapOf(
+                                            "stock" to targetPubStock,
+                                            "inStock" to (targetPubStock > 0),
+                                            "updatedAtMs" to nowMs,
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                    )
+                                }
                             }
                         } else if (!prodInStock) {
                             throw IllegalStateException("Producto sin stock disponible: ${line.product.name}.")
@@ -2552,9 +2722,8 @@ class KazitaFirestoreRepository(context: Context) {
                             throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: $currentStock).")
                         }
                         val minStock = (snap.getLong("minStock") ?: 0L).toInt()
-                        val currentLowSent = snap.getBoolean("lowStockAlertSent") ?: false
                         val nextStock = currentStock - line.quantity
-                        val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                        val nextLowSent = nextStock <= minStock
                         val nextInStock = nextStock > 0
 
                         tx.update(
@@ -2647,6 +2816,7 @@ class KazitaFirestoreRepository(context: Context) {
             db.runTransaction { tx ->
                 val prodSnap = if (preOrder.productId.isNotBlank()) tx.get(prodRef) else null
                 val privSnap = if (isManager && prodSnap != null && prodSnap.exists()) tx.get(privRef) else null
+                val pubSnap = if (!isManager && prodSnap != null && prodSnap.exists()) tx.get(pubItemRef) else null
                 val poSnap = tx.get(poRef)
                 val sellerRef = sellerMember?.takeIf { it.id != GENERAL_POOL_SELLER_ID }
                     ?.let { storeRef.collection("members").document(it.id) }
@@ -2661,9 +2831,42 @@ class KazitaFirestoreRepository(context: Context) {
                         val hasStockField = prodSnap.contains("stock")
                         val sellerStock = (prodSnap.getLong("stock") ?: 0L).toInt()
                         val prodInStock = prodSnap.getBoolean("inStock") ?: (sellerStock > 0)
+                        if (preOrder.quantity <= 0) {
+                            throw IllegalStateException("Cantidad inválida en el encargo.")
+                        }
                         if (hasStockField) {
                             if (sellerStock < preOrder.quantity) {
                                 throw IllegalStateException("Stock insuficiente (${sellerStock} u.) para entregar ${preOrder.quantity} u.")
+                            }
+                            val nextStock = (sellerStock - preOrder.quantity).coerceAtLeast(0)
+                            val nextInStock = nextStock > 0
+                            tx.update(
+                                prodRef,
+                                mapOf(
+                                    "stock" to nextStock,
+                                    "inStock" to nextInStock,
+                                    "updatedAtMs" to nowMs,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            if (pubSnap != null && pubSnap.exists() && pubSnap.getBoolean("visible") != false) {
+                                val prevPubStock = (pubSnap.getLong("stock") ?: 0L).toInt()
+                                val targetPubStock = if (nextStock < prevPubStock) {
+                                    nextStock
+                                } else {
+                                    (prevPubStock - preOrder.quantity).coerceAtLeast(0)
+                                }
+                                if (targetPubStock < prevPubStock) {
+                                    tx.update(
+                                        pubItemRef,
+                                        mapOf(
+                                            "stock" to targetPubStock,
+                                            "inStock" to (targetPubStock > 0),
+                                            "updatedAtMs" to nowMs,
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                    )
+                                }
                             }
                         } else if (!prodInStock) {
                             throw IllegalStateException("El producto figura agotado. Pide a un dueño/admin reponer stock antes de entregar.")
@@ -2683,9 +2886,8 @@ class KazitaFirestoreRepository(context: Context) {
                             throw IllegalStateException("Stock insuficiente (${currentStock} u.) para entregar ${preOrder.quantity} u.")
                         }
                         val minStock = (prodSnap.getLong("minStock") ?: 0L).toInt()
-                        val currentLowSent = prodSnap.getBoolean("lowStockAlertSent") ?: false
                         val nextStock = currentStock - preOrder.quantity
-                        val nextLowSent = if (nextStock > minStock) false else currentLowSent
+                        val nextLowSent = nextStock <= minStock
                         val nextInStock = nextStock > 0
 
                         tx.update(

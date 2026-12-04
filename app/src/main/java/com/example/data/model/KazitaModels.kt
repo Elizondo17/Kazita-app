@@ -201,7 +201,6 @@ data class StoreSummary(
     val primaryColorHex: Long = KazitaPalettes.MODELO_5.primaryHex,
     val accentColorHex: Long = KazitaPalettes.MODELO_5.accentHex,
     val useLogoColors: Boolean = false,
-    val pinCode: String = "1234",
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -219,14 +218,50 @@ data class StoreSummary(
         return if (diff <= 0L) 0L else ((diff + 86_399_999L) / 86_400_000L)
     }
 
+    /**
+     * Hito de aviso de vencimiento sin Cloud Scheduler:
+     * - 3 días si faltan entre 1 y 3 días (y aún no venció).
+     * - 5 días si faltan entre 4 y 5 días.
+     * - `null` si no tiene vencimiento, está suspendida, ya venció o faltan > 5 días.
+     */
+    fun expiryAlertMilestoneDaysAt(nowMs: Long = System.currentTimeMillis()): Int? {
+        if (!active || expiresAtMs <= 0L || isExpiredAt(nowMs)) return null
+        val daysLeft = remainingDaysAt(nowMs) ?: return null
+        return when {
+            daysLeft in 1L..3L -> 3
+            daysLeft in 4L..5L -> 5
+            else -> null
+        }
+    }
+
     fun resolvedOwnerEmails(): List<String> =
         (ownerEmails + ownerEmail).map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
 
-    fun effectiveStoreCode(): String =
-        storeCode.trim().uppercase().ifBlank {
-            id.uppercase().filter { it.isLetterOrDigit() }.takeLast(6).padStart(6, 'K')
-        }
+    fun effectiveStoreCode(): String {
+        val cleaned = storeCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (cleaned.length >= 4) return cleaned
+        return id.uppercase().filter { it.isLetterOrDigit() }.takeLast(6).padStart(6, 'K')
+    }
 }
+
+data class StoreExpiryWarning(
+    val storeId: String,
+    val storeName: String,
+    val storeCode: String,
+    val expiresAtMs: Long,
+    val remainingDays: Long,
+    val milestoneDays: Int
+) {
+    val dedupeKey: String get() = "exp_${storeId}_${milestoneDays}_${expiresAtMs}"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StorePrivateData(
+    @DocumentId val id: String = "data",
+    val pinCode: String = "1234",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
 
 @Keep
 @IgnoreExtraProperties

@@ -31,7 +31,6 @@
         "primaryColorHex": { "type": "integer", "description": "ARGB color integer for store primary color" },
         "accentColorHex": { "type": "integer", "description": "ARGB color integer for store accent color" },
         "useLogoColors": { "type": "boolean", "description": "Whether colors are derived from the store logo" },
-        "pinCode": { "type": "string", "description": "Legacy 4-digit store pin metadata" },
         "createdAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -64,12 +63,22 @@
         "primaryColorHex",
         "accentColorHex",
         "useLogoColors",
-        "pinCode",
         "createdAtMs",
         "updatedAtMs",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StorePrivateData": {
+      "title": "StorePrivateData",
+      "description": "Private store settings (stores/{storeId}/private/data) accessible ONLY by Superuser, Owner, and Admin — never visible to Sellers.",
+      "type": "object",
+      "properties": {
+        "pinCode": { "type": "string", "description": "Legacy 4-digit store pin moved out of stores/{storeId}" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pinCode", "updatedAtMs", "updatedAt"]
     },
     "UserAccessDoc": {
       "title": "UserAccessDoc",
@@ -258,7 +267,7 @@
       "required": [
         "name", "category", "photoUrl", "detectedColors", "salePrice",
         "stock", "inStock", "availabilityStatus", "visible",
-        "allowPreOrderWithoutStock", "preOrderDepositAmount", "updatedAtMs", "updatedAt"
+        "allowPreOrderWithoutStock", "updatedAtMs", "updatedAt"
       ]
     },
     "PublicCatalogOrder": {
@@ -647,6 +656,10 @@
     "/stores/{storeId}": {
       "schema": { "$ref": "#/entities/StoreSummary" },
       "description": "Store directory metadata, invite code, public catalog flag, role quotas, expiry timestamps, and brand settings"
+    },
+    "/stores/{storeId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StorePrivateData" },
+      "description": "Private store settings (pinCode) accessible ONLY by Superuser, Owner, and Admin"
     },
     "/store_codes/{code}": {
       "schema": { "$ref": "#/entities/StoreCodeLookup" },

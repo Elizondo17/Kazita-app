@@ -51,7 +51,7 @@ service cloud.firestore {
                'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
                'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
                'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors',
                'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
@@ -62,7 +62,7 @@ service cloud.firestore {
                'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
                'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
                'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'pinCode',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors',
                'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
@@ -92,10 +92,17 @@ service cloud.firestore {
              data.primaryColorHex is int &&
              data.accentColorHex is int &&
              data.useLogoColors is bool &&
-             data.pinCode is string && data.pinCode.size() == 4 && data.pinCode.matches('^[0-9]{4}$') &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStorePrivateDoc(data) {
+      return data.keys().hasAll(['pinCode', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['pinCode', 'updatedAtMs', 'updatedAt']) &&
+             data.pinCode is string && data.pinCode.size() == 4 && data.pinCode.matches('^[0-9]{4}$') &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -327,7 +334,7 @@ service cloud.firestore {
       return data.keys().hasAll([
                'name', 'category', 'photoUrl', 'detectedColors', 'salePrice',
                'stock', 'inStock', 'availabilityStatus', 'visible',
-               'allowPreOrderWithoutStock', 'preOrderDepositAmount',
+               'allowPreOrderWithoutStock',
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
@@ -346,7 +353,7 @@ service cloud.firestore {
              data.availabilityStatus in ['DISPONIBLE', 'POCO_STOCK', 'POR_ENCARGO', 'AGOTADO'] &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
-             data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0 &&
+             (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -643,10 +650,25 @@ service cloud.firestore {
 
       match /items/{productId} {
         allow read: if true;
-        allow create, update: if isValidId(storeId) &&
-                                 isValidId(productId) &&
-                                 (isSuper() || isActiveStoreManager(storeId)) &&
-                                 isValidPublicCatalogItem(request.resource.data);
+        allow create: if isValidId(storeId) &&
+                         isValidId(productId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidPublicCatalogItem(request.resource.data);
+        allow update: if isValidId(storeId) &&
+                         isValidId(productId) &&
+                         isValidPublicCatalogItem(request.resource.data) &&
+                         (
+                           isSuper() ||
+                           isActiveStoreManager(storeId) ||
+                           (isActiveStoreSellerOnly(storeId) &&
+                            resource.data.visible == true &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'stock', 'inStock', 'updatedAt', 'updatedAtMs'
+                            ]) &&
+                            request.resource.data.stock < resource.data.stock &&
+                            request.resource.data.stock >= 0 &&
+                            request.resource.data.inStock == (request.resource.data.stock > 0))
+                         );
         allow delete: if isValidId(storeId) &&
                          isValidId(productId) &&
                          (isSuper() || isActiveStoreManager(storeId));
@@ -685,7 +707,7 @@ service cloud.firestore {
                             'name', 'publicCatalogEnabled',
                             'logoPresetId', 'customLogoUri',
                             'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
-                            'pinCode', 'adminEmails', 'sellerEmails', 'memberEmails',
+                            'adminEmails', 'sellerEmails', 'memberEmails',
                             'currentAdminsCount', 'currentSellersCount',
                             'updatedAtMs', 'updatedAt'
                           ]) &&
@@ -697,11 +719,24 @@ service cloud.firestore {
                             'name', 'publicCatalogEnabled',
                             'logoPresetId', 'customLogoUri',
                             'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
-                            'pinCode', 'sellerEmails', 'memberEmails', 'currentSellersCount',
+                            'sellerEmails', 'memberEmails', 'currentSellersCount',
                             'updatedAtMs', 'updatedAt'
                           ]) &&
                           (request.resource.data.currentSellersCount - resource.data.currentSellersCount) in [-1, 0, 1])
                        );
+
+      match /private/{docId} {
+        allow get, list: if isValidId(storeId) &&
+                            docId == 'data' &&
+                            (isSuper() || isActiveStoreManager(storeId));
+        allow create, update: if isValidId(storeId) &&
+                                 docId == 'data' &&
+                                 (isSuper() || isActiveStoreManager(storeId)) &&
+                                 isValidStorePrivateDoc(request.resource.data);
+        allow delete: if isValidId(storeId) &&
+                         docId == 'data' &&
+                         (isSuper() || isActiveStoreOwner(storeId));
+      }
 
       match /members/{memberId} {
         allow get, list: if isSuper() ||
@@ -783,7 +818,16 @@ service cloud.firestore {
                            isSuper() ||
                            isActiveStoreOwner(storeId) ||
                            (isActiveStoreAdminOnly(storeId) &&
-                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock)
+                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock) ||
+                           (isActiveStoreSellerOnly(storeId) &&
+                            resource.data.active == true &&
+                            resource.data.visible == true &&
+                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                              'stock', 'inStock', 'updatedAt', 'updatedAtMs'
+                            ]) &&
+                            request.resource.data.stock < resource.data.stock &&
+                            request.resource.data.stock >= 0 &&
+                            request.resource.data.inStock == (request.resource.data.stock > 0))
                          );
         allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
 

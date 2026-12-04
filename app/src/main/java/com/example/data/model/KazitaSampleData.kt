@@ -76,7 +76,6 @@ object KazitaSampleData {
                 primaryColorHex = KazitaPalettes.MODELO_5.primaryHex,
                 accentColorHex = KazitaPalettes.MODELO_5.accentHex,
                 useLogoColors = false,
-                pinCode = "1234",
                 createdAtMs = now - dayMs * 15,
                 updatedAtMs = now
             ),
@@ -109,7 +108,6 @@ object KazitaSampleData {
                 primaryColorHex = KazitaPalettes.VINO_DORADO.primaryHex,
                 accentColorHex = KazitaPalettes.VINO_DORADO.accentHex,
                 useLogoColors = false,
-                pinCode = "1234",
                 createdAtMs = now - dayMs * 10,
                 updatedAtMs = now
             ),
@@ -148,7 +146,6 @@ object KazitaSampleData {
                 primaryColorHex = KazitaPalettes.MARINO_AMBAR.primaryHex,
                 accentColorHex = KazitaPalettes.MARINO_AMBAR.accentHex,
                 useLogoColors = false,
-                pinCode = "1234",
                 createdAtMs = now - dayMs * 7,
                 updatedAtMs = now
             )

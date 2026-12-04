@@ -66,6 +66,84 @@ class KazitaLocalSandboxStore(context: Context) {
         prefs.edit().putStringSet("dismissed_announcements", next).apply()
     }
 
+    fun hasDeliveredLocalNotification(key: String): Boolean {
+        val keys = prefs.getStringSet("delivered_local_notif_keys", emptySet()) ?: emptySet()
+        return key in keys
+    }
+
+    fun markLocalNotificationDelivered(key: String) {
+        val existing = prefs.getStringSet("delivered_local_notif_keys", emptySet())?.toList() ?: emptyList()
+        val next = (existing.takeLast(199) + key).distinct().toSet()
+        prefs.edit().putStringSet("delivered_local_notif_keys", next).apply()
+    }
+
+    fun saveLastNotificationSession(email: String, roleName: String, activeStoreId: String, isCloud: Boolean) {
+        prefs.edit()
+            .putString("last_notif_email", email.trim().lowercase())
+            .putString("last_notif_role", roleName)
+            .putString("last_notif_store_id", activeStoreId)
+            .putBoolean("last_notif_cloud", isCloud)
+            .apply()
+    }
+
+    fun loadLastNotificationSession(): Triple<String, String, String> {
+        val email = prefs.getString("last_notif_email", "").orEmpty()
+        val role = prefs.getString("last_notif_role", "").orEmpty()
+        val storeId = prefs.getString("last_notif_store_id", "").orEmpty()
+        return Triple(email, role, storeId)
+    }
+
+    fun isLastNotificationSessionCloud(): Boolean =
+        prefs.getBoolean("last_notif_cloud", false)
+
+    fun loadReadTeamNotificationIds(): Set<String> =
+        prefs.getStringSet("read_team_notif_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun markTeamNotificationReadLocally(notifId: String) {
+        val existing = prefs.getStringSet("read_team_notif_ids", emptySet())?.toList() ?: emptyList()
+        val next = (existing.takeLast(199) + notifId).distinct().toSet()
+        prefs.edit().putStringSet("read_team_notif_ids", next).apply()
+    }
+
+    fun hasDeliveredLocalNotification(key: String): Boolean {
+        val keys = prefs.getStringSet("delivered_local_notif_keys", emptySet()) ?: emptySet()
+        return key in keys
+    }
+
+    fun markLocalNotificationDelivered(key: String) {
+        val existing = prefs.getStringSet("delivered_local_notif_keys", emptySet())?.toList() ?: emptyList()
+        val next = (existing.takeLast(199) + key).distinct().toSet()
+        prefs.edit().putStringSet("delivered_local_notif_keys", next).apply()
+    }
+
+    fun saveLastNotificationSession(email: String, roleName: String, activeStoreId: String, isCloud: Boolean) {
+        prefs.edit()
+            .putString("last_notif_email", email.trim().lowercase())
+            .putString("last_notif_role", roleName)
+            .putString("last_notif_store_id", activeStoreId)
+            .putBoolean("last_notif_cloud", isCloud)
+            .apply()
+    }
+
+    fun loadLastNotificationSession(): Triple<String, String, String> {
+        val email = prefs.getString("last_notif_email", "").orEmpty()
+        val role = prefs.getString("last_notif_role", "").orEmpty()
+        val storeId = prefs.getString("last_notif_store_id", "").orEmpty()
+        return Triple(email, role, storeId)
+    }
+
+    fun isLastNotificationSessionCloud(): Boolean =
+        prefs.getBoolean("last_notif_cloud", false)
+
+    fun loadReadTeamNotificationIds(): Set<String> =
+        prefs.getStringSet("read_team_notif_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun markTeamNotificationReadLocally(notifId: String) {
+        val existing = prefs.getStringSet("read_team_notif_ids", emptySet())?.toList() ?: emptyList()
+        val next = (existing.takeLast(199) + notifId).distinct().toSet()
+        prefs.edit().putStringSet("read_team_notif_ids", next).apply()
+    }
+
     fun loadSnapshot(): SandboxSnapshot {
         val json = prefs.getString("snapshot_json", null)
         if (json.isNullOrBlank()) {
@@ -132,7 +210,6 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("primaryColorHex", st.primaryColorHex)
                     put("accentColorHex", st.accentColorHex)
                     put("useLogoColors", st.useLogoColors)
-                    put("pinCode", st.pinCode)
                     put("createdAtMs", st.createdAtMs)
                     put("updatedAtMs", st.updatedAtMs)
                 })
@@ -361,7 +438,6 @@ class KazitaLocalSandboxStore(context: Context) {
                 primaryColorHex = o.optLong("primaryColorHex", 0xFF064E3B),
                 accentColorHex = o.optLong("accentColorHex", 0xFFF97316),
                 useLogoColors = o.optBoolean("useLogoColors", false),
-                pinCode = o.optString("pinCode", "1234"),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 updatedAtMs = o.optLong("updatedAtMs", 0L)
             )

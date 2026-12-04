@@ -20,7 +20,10 @@ import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.StoreSummary
 import com.example.data.model.formatCurrency
+import com.example.data.repository.KazitaLocalSandboxStore
+import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 import com.example.util.ProductColorDetector
@@ -808,5 +811,80 @@ class KazitaAppTest {
         viewModel.completePreOrderDelivery("po_1")
         ShadowLooper.idleMainLooper()
         assertEquals(PreOrderStatus.ENTREGADO, viewModel.activeStorePreOrders.value.first { it.id == "po_1" }.status)
+    }
+
+    @Test
+    fun storeSummaryEffectiveStoreCodeAlwaysMatchesFirestoreRulePattern() {
+        val malformed = StoreSummary(id = "store_abc123", storeCode = "  ab$! ")
+        val codeFromFallback = malformed.effectiveStoreCode()
+        assertTrue(codeFromFallback.length in 4..12)
+        assertTrue(codeFromFallback.matches(Regex("^[A-Z0-9-]+$")))
+
+        val spaced = StoreSummary(id = "store_xyz789", storeCode = " mi_tienda-99 ")
+        val sanitized = spaced.effectiveStoreCode()
+        assertEquals("MITIENDA-99", sanitized)
+        assertTrue(sanitized.matches(Regex("^[A-Z0-9-]+$")))
+    }
+
+    @Test
+    fun sparkMode_expiryMilestoneWindowsAndRoleFiltering() {
+        val dayMs = 86_400_000L
+        val now = 1_700_000_000_000L
+
+        val store5d = StoreSummary(id = "s_5d", name = "Cinco Días", storeCode = "CINC55", active = true, expiresAtMs = now + 5L * dayMs)
+        val store3d = StoreSummary(id = "s_3d", name = "Tres Días", storeCode = "TRES33", active = true, expiresAtMs = now + 2L * dayMs)
+        val store10d = StoreSummary(id = "s_10d", name = "Diez Días", storeCode = "DIEZ10", active = true, expiresAtMs = now + 10L * dayMs)
+        val storeExpired = StoreSummary(id = "s_exp", name = "Vencida", storeCode = "VENC00", active = true, expiresAtMs = now - dayMs)
+        val storeSuspended = StoreSummary(id = "s_susp", name = "Suspendida", storeCode = "SUSP00", active = false, expiresAtMs = now + 3L * dayMs)
+
+        assertEquals(5, store5d.expiryAlertMilestoneDaysAt(now))
+        assertEquals(3, store3d.expiryAlertMilestoneDaysAt(now))
+        assertEquals(null, store10d.expiryAlertMilestoneDaysAt(now))
+        assertEquals(null, storeExpired.expiryAlertMilestoneDaysAt(now))
+        assertEquals(null, storeSuspended.expiryAlertMilestoneDaysAt(now))
+
+        val allStores = listOf(store5d, store3d, store10d, storeExpired, storeSuspended)
+
+        // OWNER sees only their active expiring store
+        val ownerWarnings = KazitaNotificationHelper.collectExpiryWarningsForSession(allStores, KazitaRole.OWNER, "s_5d", now)
+        assertEquals(1, ownerWarnings.size)
+        assertEquals(5, ownerWarnings.first().milestoneDays)
+
+        // ADMIN sees their active expiring store
+        val adminWarnings = KazitaNotificationHelper.collectExpiryWarningsForSession(allStores, KazitaRole.ADMIN, "s_3d", now)
+        assertEquals(1, adminWarnings.size)
+        assertEquals(3, adminWarnings.first().milestoneDays)
+
+        // SUPERUSER sees all non-blocked expiring stores sorted by urgency
+        val superWarnings = KazitaNotificationHelper.collectExpiryWarningsForSession(allStores, KazitaRole.SUPERUSER, "", now)
+        assertEquals(2, superWarnings.size)
+        assertEquals("s_3d", superWarnings[0].storeId)
+        assertEquals("s_5d", superWarnings[1].storeId)
+
+        // SELLER never sees expiry warnings
+        val sellerWarnings = KazitaNotificationHelper.collectExpiryWarningsForSession(allStores, KazitaRole.SELLER, "s_3d", now)
+        assertTrue(sellerWarnings.isEmpty())
+    }
+
+    @Test
+    fun sparkMode_localDedupeAndLowStockManagerWarning() {
+        val local = KazitaLocalSandboxStore(app)
+        assertFalse(local.hasDeliveredLocalNotification("exp_s1_5_1000"))
+        local.markLocalNotificationDelivered("exp_s1_5_1000")
+        assertTrue(local.hasDeliveredLocalNotification("exp_s1_5_1000"))
+
+        local.markTeamNotificationReadLocally("tn_broadcast_1")
+        assertTrue("tn_broadcast_1" in local.loadReadTeamNotificationIds())
+
+        // Admin reducing stock down to minStock triggers low-stock warning feedback without crashing
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        val prod = viewModel.activeStoreProducts.value.first()
+        val targetDelta = (prod.minStock - prod.stock).coerceAtMost(0)
+        if (targetDelta < 0) {
+            assertTrue(viewModel.quickRestockProduct(prod.id, targetDelta))
+            ShadowLooper.idleMainLooper()
+            assertTrue(viewModel.actionFeedback.value?.contains("Stock bajo") == true)
+        }
     }
 }

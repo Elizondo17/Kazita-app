@@ -100,7 +100,7 @@
     (function () {
       var PROJECT_ID = "gen-lang-client-0791441970";
       var DATABASE_ID = "ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983";
-      var PREORDER_ENDPOINT = "https://us-central1-gen-lang-client-0791441970.cloudfunctions.net/createPublicPreOrder";
+      // Plan Spark (sin Cloud Functions / Blaze): encargos públicos escriben directo por Firestore REST (:commit).
       var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents";
 
       var params = new URLSearchParams(window.location.search);
@@ -196,7 +196,15 @@
           var card = document.createElement("div");
           card.className = "card";
           var hasNumericStock = typeof item.stock === "number";
-          var status = item.availabilityStatus || (item.inStock === false ? "AGOTADO" : "DISPONIBLE");
+          var numericStock = hasNumericStock ? item.stock : (item.inStock === false ? 0 : 1);
+          var status;
+          if (item.inStock === false || numericStock <= 0) {
+            status = item.allowPreOrderWithoutStock === true ? "POR_ENCARGO" : "AGOTADO";
+          } else if (item.availabilityStatus === "POCO_STOCK") {
+            status = "POCO_STOCK";
+          } else {
+            status = "DISPONIBLE";
+          }
           var badgeHtml = "";
           if (status === "DISPONIBLE") {
             badgeHtml = '<span class="badge badge-ok">Disponible</span>' + (hasNumericStock ? ' · ' + item.stock + ' disp.' : '');

@@ -112,6 +112,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val announcements by viewModel.announcements.collectAsState()
     val platformAuditLogs by viewModel.platformAuditLogs.collectAsState()
     val pendingBadge by viewModel.pendingSolicitudesCount.collectAsState()
+    val expiryWarnings by viewModel.storeExpiryWarnings.collectAsState()
+    val teamNotifications by viewModel.teamNotifications.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
     val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
 
@@ -123,7 +125,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
 
     val pendingSolsCount = solicitudes.count { it.status == SolicitudStatus.PENDIENTE }
-    val unreadInboxCount = inbox.count { !it.read }
+    val unreadInboxCount = inbox.count { !it.read } + teamNotifications.count { !it.read } + expiryWarnings.size
 
     Scaffold(
         containerColor = brand.background,
@@ -402,7 +404,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                 SuperuserTab.INBOX -> {
                     SuperuserInboxSection(
                         inbox = inbox,
-                        onMarkRead = { id -> viewModel.markInboxNoticeRead(id) }
+                        expiryWarnings = expiryWarnings,
+                        teamNotifications = teamNotifications,
+                        onMarkRead = { id -> viewModel.markInboxNoticeRead(id) },
+                        onMarkTeamNotifRead = { id -> viewModel.markTeamNotificationRead(id) }
                     )
                 }
 
@@ -829,7 +834,10 @@ private fun SolicitudCard(
 @Composable
 private fun SuperuserInboxSection(
     inbox: List<com.example.data.model.SuperuserInboxNotice>,
-    onMarkRead: (String) -> Unit
+    expiryWarnings: List<com.example.data.model.StoreExpiryWarning>,
+    teamNotifications: List<com.example.data.model.KazitaTeamNotification>,
+    onMarkRead: (String) -> Unit,
+    onMarkTeamNotifRead: (String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
 
@@ -852,7 +860,7 @@ private fun SuperuserInboxSection(
                 ) {
                     Icon(Icons.Default.Notifications, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
                     Text(
-                        text = "Sin Cloud Functions, las solicitudes nuevas aparecen aquí desde Firestore. Push FCM requiere notifySolicitudCreated/Firebase Blaze.",
+                        text = "Modo sin servidor (plan Spark): solicitudes, avisos de equipo y vencimientos (5 y 3 días) llegan al abrir la app y en revisiones periódicas locales en segundo plano. Si la app está cerrada por completo no llegan push automáticos.",
                         color = brand.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 16.sp
@@ -861,9 +869,100 @@ private fun SuperuserInboxSection(
             }
         }
 
+        if (expiryWarnings.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Vencimientos Próximos (${expiryWarnings.size})",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            }
+            items(expiryWarnings, key = { it.dedupeKey }) { warning ->
+                val isUrgent = warning.milestoneDays <= 3
+                val accentColor = if (isUrgent) brand.errorRed else StockAmber
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = accentColor.copy(alpha = 0.1f)),
+                    border = BorderStroke(1.2.dp, accentColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "${warning.storeName} (${warning.storeCode}) • Faltan ${warning.remainingDays} día(s)",
+                            color = accentColor,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "Hito de ${warning.milestoneDays} días — Vence el ${formatShortDate(warning.expiresAtMs)}.",
+                            color = brand.textPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (teamNotifications.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Avisos del Equipo (${teamNotifications.count { !it.read }} sin leer)",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            }
+            items(teamNotifications, key = { "team_${it.id}" }) { notif ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, if (!notif.read) CoralVibrant.copy(alpha = 0.6f) else brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = notif.title.ifBlank { "Aviso de Kazita" },
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            if (notif.body.isNotBlank()) {
+                                Text(notif.body, color = brand.textSecondary, fontSize = 12.sp)
+                            }
+                            Text(formatShortDate(notif.createdAtMs), color = brand.textMuted, fontSize = 11.sp)
+                        }
+                        if (!notif.read) {
+                            IconButton(
+                                onClick = { onMarkTeamNotifRead(notif.id) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("superuser_mark_team_notif_read_${notif.id}")
+                            ) {
+                                Icon(Icons.Default.MarkEmailRead, contentDescription = "Marcar aviso leído", tint = brand.primaryContent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Text(
-                text = "Bandeja de Avisos (${inbox.count { !it.read }} sin leer)",
+                text = "Bandeja de Solicitudes (${inbox.count { !it.read }} sin leer)",
                 color = brand.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp

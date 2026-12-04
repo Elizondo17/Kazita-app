@@ -29,6 +29,7 @@ import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.WhatsappNormalizationResult
@@ -42,6 +43,7 @@ import com.example.data.repository.KazitaFirestoreRepository
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.OwnerClaimOp
 import com.example.data.repository.SandboxSnapshot
+import com.example.service.KazitaNotificationHelper
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.Job
@@ -81,7 +83,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     val hierarchyRequests: StateFlow<List<KazitaHierarchyRequest>> = _hierarchyRequests.asStateFlow()
 
     private val _teamNotifications = MutableStateFlow<List<KazitaTeamNotification>>(emptyList())
-    val teamNotifications: StateFlow<List<KazitaTeamNotification>> = _teamNotifications.asStateFlow()
+    private val _localReadTeamNotifIds = MutableStateFlow(localStore.loadReadTeamNotificationIds())
+    val teamNotifications: StateFlow<List<KazitaTeamNotification>> =
+        combine(_teamNotifications, _localReadTeamNotifIds) { items, localRead ->
+            items.map { notif ->
+                if (!notif.read && notif.id in localRead) notif.copy(read = true) else notif
+            }.sortedByDescending { it.createdAtMs }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _publicCatalogOrders = MutableStateFlow<List<PublicCatalogOrder>>(emptyList())
     private val _storeTargetedSolicitudes = MutableStateFlow<List<AccessSolicitud>>(emptyList())
@@ -159,6 +167,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private var hasSeededOwnStoreInCloud: Boolean = false
     private val autoSeededMemberKeys = mutableSetOf<String>()
     private val migratedStoreIds = mutableSetOf<String>()
+    private var sessionConnectedAtMs: Long = System.currentTimeMillis()
+    private var solicitudesBaselineLoaded: Boolean = false
+    private var storeSolicitudesBaselineStoreId: String? = null
+    private var publicOrdersBaselineStoreId: String? = null
+    private val lastKnownProductStocks = mutableMapOf<String, Int>()
+    private var sessionConnectedAtMs: Long = System.currentTimeMillis()
+    private var solicitudesBaselineLoaded: Boolean = false
+    private var storeSolicitudesBaselineStoreId: String? = null
+    private var publicOrdersBaselineStoreId: String? = null
+    private val lastKnownProductStocks = mutableMapOf<String, Int>()
 
     val isSellerProfitHidden: StateFlow<Boolean> =
         combine(_isSensitiveValuesHidden, _members, _sessionUser) { hidden, members, user ->
@@ -188,6 +206,34 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 store?.isPlanBlockedAt(now) ?: false
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
+        combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess) {
+                emptyList()
+            } else {
+                KazitaNotificationHelper.collectExpiryWarningsForSession(
+                    stores = stores,
+                    role = user.role,
+                    activeStoreId = user.activeStoreId,
+                    nowMs = now
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
+        combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess) {
+                emptyList()
+            } else {
+                KazitaNotificationHelper.collectExpiryWarningsForSession(
+                    stores = stores,
+                    role = user.role,
+                    activeStoreId = user.activeStoreId,
+                    nowMs = now
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val pendingSolicitudesCount: StateFlow<Int> =
         combine(_solicitudes, superuserInbox) { sols, inbox ->
@@ -524,8 +570,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             KazitaRole.SELLER -> resolvedMember?.name ?: "Vendedor"
         }
 
-        _showSuperuserMasterPanel.value = (role == KazitaRole.SUPERUSER)
-        _sessionUser.value = KazitaSessionUser(
+        val resolvedSession = KazitaSessionUser(
             email = email,
             displayName = displayName,
             uid = "proto_${email.hashCode()}",
@@ -534,6 +579,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             activeMemberId = resolvedMember?.id ?: "",
             isCloudAuthenticated = false
         )
+        sessionConnectedAtMs = System.currentTimeMillis()
+        solicitudesBaselineLoaded = false
+        storeSolicitudesBaselineStoreId = null
+        publicOrdersBaselineStoreId = null
+        lastKnownProductStocks.clear()
+        _showSuperuserMasterPanel.value = (role == KazitaRole.SUPERUSER)
+        _sessionUser.value = resolvedSession
+        syncNotificationSessionAndDispatchExpiry(resolvedSession, _stores.value)
     }
 
     /**
@@ -698,8 +751,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _mySolicitud.value = _solicitudes.value.firstOrNull { it.correo.equals(cleanEmail, ignoreCase = true) }
         }
+        sessionConnectedAtMs = System.currentTimeMillis()
+        solicitudesBaselineLoaded = false
+        storeSolicitudesBaselineStoreId = null
+        publicOrdersBaselineStoreId = null
+        lastKnownProductStocks.clear()
         _showSuperuserMasterPanel.value = (resolved.role == KazitaRole.SUPERUSER)
         _sessionUser.value = resolved
+        syncNotificationSessionAndDispatchExpiry(resolved, _stores.value)
     }
 
     fun trySilentCloudSignIn() {
@@ -771,7 +830,21 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _sessionUser.value = resolved
         }
 
+        val activeSession = _sessionUser.value
+        val activeSession = _sessionUser.value
         _showSuperuserMasterPanel.value = isSuperuser
+        sessionConnectedAtMs = System.currentTimeMillis()
+        solicitudesBaselineLoaded = false
+        storeSolicitudesBaselineStoreId = null
+        publicOrdersBaselineStoreId = null
+        lastKnownProductStocks.clear()
+        syncNotificationSessionAndDispatchExpiry(activeSession, _stores.value)
+        sessionConnectedAtMs = System.currentTimeMillis()
+        solicitudesBaselineLoaded = false
+        storeSolicitudesBaselineStoreId = null
+        publicOrdersBaselineStoreId = null
+        lastKnownProductStocks.clear()
+        syncNotificationSessionAndDispatchExpiry(activeSession, _stores.value)
 
         viewModelScope.launch {
             val matchedStore = _stores.value.firstOrNull { it.id == resolved.activeStoreId }
@@ -874,11 +947,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
 
-            // 1. App announcements (Phase 4) for everyone
+            // 1. App announcements (Phase 4) + team notifications for everyone (plan Spark: en vivo sin Cloud Functions)
             launch {
                 cloudRepo.observeTeamNotificationsForUser(email, isSuperuser)
                     .catch { }
-                    .collect { list -> _teamNotifications.value = list }
+                    .collect { list ->
+                        _teamNotifications.value = list
+                        val localRead = _localReadTeamNotifIds.value
+                        list.filter { !it.read && it.id !in localRead }.forEach { notif ->
+                            KazitaNotificationHelper.showTeamNotification(
+                                context = getApplication(),
+                                localStore = localStore,
+                                notifId = notif.id,
+                                title = notif.title,
+                                body = notif.body
+                            )
+                        }
+                    }
             }
             launch {
                 cloudRepo.observeAnnouncements()
@@ -900,8 +985,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRepo.observeAllSolicitudes()
                         .catch { }
                         .collect { list ->
+                            val hadBaseline = solicitudesBaselineLoaded
+                            solicitudesBaselineLoaded = true
                             _solicitudes.value = list
                             persistLocal()
+                            list.filter {
+                                it.status == SolicitudStatus.PENDIENTE &&
+                                    (hadBaseline || it.fechaMs >= sessionConnectedAtMs - 120_000L)
+                            }.forEach { sol ->
+                                KazitaNotificationHelper.showNewSolicitudNotification(
+                                    context = getApplication(),
+                                    localStore = localStore,
+                                    solicitudId = sol.id,
+                                    applicantName = sol.nombre,
+                                    applicantEmail = sol.correo
+                                )
+                            }
                         }
                 }
                 launch {
@@ -918,6 +1017,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         .collect { list ->
                             _platformAuditLogs.value = list
                         }
+                }
+                launch {
+                    cloudRepo.cleanupLegacyStoreFieldsAsSuperuser()
                 }
             } else {
                 // Non-superuser observes their own solicitud so approval unlocks immediately
@@ -941,7 +1043,24 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRepo.observeStoreTargetedSolicitudes(email)
                         .catch { }
                         .collect { list ->
+                            val curStoreId = _sessionUser.value?.activeStoreId
+                            val hadBaseline = curStoreId != null && storeSolicitudesBaselineStoreId == curStoreId
+                            if (!curStoreId.isNullOrBlank()) {
+                                storeSolicitudesBaselineStoreId = curStoreId
+                            }
                             _storeTargetedSolicitudes.value = list
+                            list.filter {
+                                it.status == SolicitudStatus.PENDIENTE &&
+                                    (hadBaseline || it.fechaMs >= sessionConnectedAtMs - 120_000L)
+                            }.forEach { sol ->
+                                KazitaNotificationHelper.showNewSolicitudNotification(
+                                    context = getApplication(),
+                                    localStore = localStore,
+                                    solicitudId = sol.id,
+                                    applicantName = sol.nombre,
+                                    applicantEmail = sol.correo
+                                )
+                            }
                         }
                 }
             }
@@ -971,6 +1090,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                 if (nextUser != currentUser) {
                                     _sessionUser.value = nextUser
                                 }
+                                syncNotificationSessionAndDispatchExpiry(nextUser, cloudStores)
                                 if (nextUser.activeStoreId.isNotBlank() &&
                                     !nextUser.isPendingAccessReview &&
                                     !nextUser.isRejectedAccess &&
@@ -1037,6 +1157,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 cloudRepo.observeProducts(storeId, isSellerOnly)
                     .catch { }
                     .collect { items ->
+                        if (!isSellerOnly) {
+                            items.forEach { prod ->
+                                val prevStock = lastKnownProductStocks[prod.id]
+                                if (prevStock != null && prod.stock < prevStock && (prod.isOutOfStock || prod.isLowStock)) {
+                                    KazitaNotificationHelper.showLowStockNotification(
+                                        context = getApplication(),
+                                        localStore = localStore,
+                                        storeId = storeId,
+                                        productId = prod.id,
+                                        productName = prod.name,
+                                        stock = prod.stock,
+                                        minStock = prod.minStock
+                                    )
+                                }
+                                lastKnownProductStocks[prod.id] = prod.stock
+                            }
+                        }
                         _products.value = _products.value.filterNot { it.storeId == storeId } + items
                         persistLocal()
                     }
@@ -1135,7 +1272,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRepo.observePublicCatalogOrders(storeId)
                         .catch { }
                         .collect { items ->
+                            val hadBaseline = publicOrdersBaselineStoreId == storeId
+                            publicOrdersBaselineStoreId = storeId
                             _publicCatalogOrders.value = _publicCatalogOrders.value.filterNot { it.storeId == storeId } + items
+                            val importedIds = _preOrders.value.filter { it.storeId == storeId }.map { it.id }.toSet()
+                            items.filter {
+                                "po_pub_${it.id}" !in importedIds &&
+                                    (hadBaseline || it.createdAtMs >= sessionConnectedAtMs - 120_000L)
+                            }.forEach { order ->
+                                KazitaNotificationHelper.showNewPreOrderNotification(
+                                    context = getApplication(),
+                                    localStore = localStore,
+                                    orderId = order.id,
+                                    customerName = order.customerName,
+                                    productName = order.productName,
+                                    quantity = order.quantity
+                                )
+                            }
                         }
                 }
                 if (storeId !in migratedStoreIds) {
@@ -1152,12 +1305,79 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun markTeamNotificationRead(notifId: String) {
+        val notif = _teamNotifications.value.firstOrNull { it.id == notifId }
+        localStore.markTeamNotificationReadLocally(notifId)
+        _localReadTeamNotifIds.value = _localReadTeamNotifIds.value + notifId
+        _teamNotifications.value = _teamNotifications.value.map {
+            if (it.id == notifId) it.copy(read = true) else it
+        }
+        val user = _sessionUser.value ?: return
+        if (!user.isCloudAuthenticated || notif == null) return
+        val canUpdateRemote = user.role == KazitaRole.SUPERUSER ||
+            notif.targetEmail.equals(user.email, ignoreCase = true) ||
+            notif.senderUid == user.uid
+        if (canUpdateRemote) {
+            viewModelScope.launch {
+                cloudRepo.markTeamNotificationRead(notifId)
+            }
+        }
+    }
+
+    private fun syncNotificationSessionAndDispatchExpiry(
+        user: KazitaSessionUser?,
+        stores: List<StoreSummary> = _stores.value
+    ) {
+        if (user == null || user.isPendingAccessReview || user.isRejectedAccess) return
+        localStore.saveLastNotificationSession(
+            email = user.email,
+            roleName = user.role.name,
+            activeStoreId = user.activeStoreId,
+            isCloud = user.isCloudAuthenticated
+        )
+        if (user.role == KazitaRole.SELLER) return
+        val warnings = KazitaNotificationHelper.collectExpiryWarningsForSession(
+            stores = stores,
+            role = user.role,
+            activeStoreId = user.activeStoreId,
+            nowMs = _clockTickMs.value
+        )
+        if (warnings.isNotEmpty()) {
+            KazitaNotificationHelper.dispatchExpiryWarnings(
+                context = getApplication(),
+                localStore = localStore,
+                warnings = warnings,
+                isSuperuser = user.role == KazitaRole.SUPERUSER
+            )
+        }
+    }
+
+    private fun notifyLowStockIfManager(user: KazitaSessionUser, updatedProd: KazitaProduct, previousStock: Int) {
+        if (!user.role.isStoreManager) return
+        if (updatedProd.stock < previousStock && (updatedProd.isOutOfStock || updatedProd.isLowStock)) {
+            KazitaNotificationHelper.showLowStockNotification(
+                context = getApplication(),
+                localStore = localStore,
+                storeId = updatedProd.storeId,
+                productId = updatedProd.id,
+                productName = updatedProd.name,
+                stock = updatedProd.stock,
+                minStock = updatedProd.minStock
+            )
+        }
+    }
+
     fun logout() {
         cloudListenersJob?.cancel()
         storeSubcollectionsJob?.cancel()
         observedSubcollectionKey = null
         autoSeededMemberKeys.clear()
         migratedStoreIds.clear()
+        solicitudesBaselineLoaded = false
+        storeSolicitudesBaselineStoreId = null
+        publicOrdersBaselineStoreId = null
+        lastKnownProductStocks.clear()
+        localStore.saveLastNotificationSession("", "", "", false)
         val wasCloud = _sessionUser.value?.isCloudAuthenticated == true
         _sessionUser.value = null
         _mySolicitud.value = null
@@ -1499,8 +1719,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             memberEmails = listOf(cleanEmail),
             expiresAtMs = expiresAt,
             createdAtMs = 0L,
-            updatedAtMs = 0L,
-            pinCode = "1234"
+            updatedAtMs = 0L
         )
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
@@ -1980,6 +2199,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     products = storeProducts
                 )
                 if (res.isFailure) {
+                    _stores.value = _stores.value.map { if (it.id == store.id) store else it }
+                    persistLocal()
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar catálogo público."
                 }
             }
@@ -1998,7 +2219,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val store = resolveActiveUnblockedStore() ?: return
         val cleanName = name.trim().ifBlank { store.name }
-        val internalPin = store.pinCode.filter { it.isDigit() }.take(4).ifBlank { "1234" }.padStart(4, '0')
         val updated = store.copy(
             name = cleanName,
             logoPresetId = logoPresetId,
@@ -2007,7 +2227,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             primaryColorHex = primaryColorHex,
             accentColorHex = accentColorHex,
             useLogoColors = useLogoColors,
-            pinCode = internalPin,
             updatedAtMs = System.currentTimeMillis()
         )
         _stores.value = _stores.value.map { if (it.id == store.id) updated else it }
@@ -2020,7 +2239,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 cloudRepo.updateStoreBrandSettings(
                     store.id, cleanName, logoPresetId, customLogoUri,
-                    paletteId, primaryColorHex, accentColorHex, useLogoColors, internalPin
+                    paletteId, primaryColorHex, accentColorHex, useLogoColors
                 )
                 cloudRepo.syncPublicCatalogForStore(updated, storeMembers)
             }
@@ -2920,6 +3139,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             updatedAtMs = System.currentTimeMillis()
         )
         _products.value = _products.value.map { if (it.id == productId) updated else it }
+        notifyLowStockIfManager(user, updated, prod.stock)
         val triggeredCount = checkAndTriggerRestockPreOrders(prod.storeId, updated)
         emitStoreAudit(
             store.id,
@@ -2929,7 +3149,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         )
         persistLocal()
         if (triggeredCount == 0) {
-            _actionFeedback.value = "Stock de '${prod.name}' actualizado a $nextStock u."
+            _actionFeedback.value = if (updated.isOutOfStock || updated.isLowStock) {
+                "⚠️ Stock bajo de '${prod.name}': quedan $nextStock u."
+            } else {
+                "Stock de '${prod.name}' actualizado a $nextStock u."
+            }
         }
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
@@ -3038,10 +3262,21 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         _products.value = updatedProducts
+        updatedProducts.forEach { upd ->
+            val oldStock = previousProducts.firstOrNull { it.id == upd.id }?.stock ?: upd.stock
+            notifyLowStockIfManager(user, upd, oldStock)
+        }
         _members.value = previousMembers.map { if (it.id == seller.id) updatedSeller else it }
         _sales.value = listOf(sale) + _sales.value
         persistLocal()
-        _actionFeedback.value = "Venta registrada por ${formatCurrency(total)} (${seller.name})."
+        val lowAlertNames = if (user.role.isStoreManager) {
+            updatedProducts.filter { qtyMap.containsKey(it.id) && (it.isOutOfStock || it.isLowStock) }.map { "${it.name} (${it.stock} u.)" }
+        } else emptyList()
+        _actionFeedback.value = if (lowAlertNames.isNotEmpty()) {
+            "Venta registrada (${formatCurrency(total)}). ⚠️ Stock bajo: ${lowAlertNames.joinToString(", ")}"
+        } else {
+            "Venta registrada por ${formatCurrency(total)} (${seller.name})."
+        }
 
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
@@ -3587,6 +3822,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _preOrders.value = previousPreOrders.map { if (it.id == preOrderId) updatedPo else it }
         if (updatedProd != null) {
             _products.value = previousProducts.map { if (it.id == updatedProd.id) updatedProd else it }
+            if (prod != null) {
+                notifyLowStockIfManager(user, updatedProd, prod.stock)
+            }
         }
         if (seller != null) {
             val updatedSeller = seller.copy(
@@ -3597,7 +3835,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         _sales.value = listOf(sale) + _sales.value
         persistLocal()
-        _actionFeedback.value = "Encargo entregado. Ganancia acreditada a ${existing.sellerName}."
+        _actionFeedback.value = if (user.role.isStoreManager && updatedProd != null && (updatedProd.isOutOfStock || updatedProd.isLowStock)) {
+            "Encargo entregado. ⚠️ Stock bajo de ${updatedProd.name}: ${updatedProd.stock} u."
+        } else {
+            "Encargo entregado. Ganancia acreditada a ${existing.sellerName}."
+        }
 
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {

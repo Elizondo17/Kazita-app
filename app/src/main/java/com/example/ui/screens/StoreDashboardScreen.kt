@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
@@ -30,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,8 +49,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.KazitaRole
+import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatShortDate
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.theme.LocalKazitaBrand
@@ -75,6 +80,8 @@ fun StoreDashboardScreen(
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
     val restockBanner by viewModel.restockAlertBanner.collectAsState()
+    val expiryWarnings by viewModel.storeExpiryWarnings.collectAsState()
+    val teamNotifications by viewModel.teamNotifications.collectAsState()
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
@@ -149,6 +156,302 @@ fun StoreDashboardScreen(
                         ) {
                             Text("Avisar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
+                    }
+                }
+            }
+        }
+
+        if (isAdminView && expiryWarnings.isNotEmpty()) {
+            items(expiryWarnings, key = { it.dedupeKey }) { warning ->
+                val isUrgent = warning.milestoneDays <= 3
+                val alertColor = if (isUrgent) brand.errorRed else StockAmber
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = alertColor.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.5.dp, alertColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_expiry_warning_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = "Aviso de vencimiento",
+                            tint = alertColor
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = if (isUrgent) {
+                                    "⚠️ Vencimiento inminente: ${warning.remainingDays} día(s)"
+                                } else {
+                                    "Aviso de vencimiento: faltan ${warning.remainingDays} día(s)"
+                                },
+                                color = alertColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Tu tienda vence el ${formatShortDate(warning.expiresAtMs)}. Contacta a ${KazitaSampleData.SUPERUSER_EMAIL} para renovar y evitar bloqueo.",
+                                color = brand.textPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (teamNotifications.isNotEmpty()) {
+            val unreadTeam = teamNotifications.filter { !it.read }
+            val visibleNotifs = if (unreadTeam.isNotEmpty()) unreadTeam.take(3) else teamNotifications.take(2)
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, if (unreadTeam.isNotEmpty()) brand.accent else brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_team_notifications_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = null,
+                                    tint = if (unreadTeam.isNotEmpty()) brand.accent else brand.primaryContent
+                                )
+                                Text(
+                                    text = if (unreadTeam.isNotEmpty()) {
+                                        "Avisos del Equipo (${unreadTeam.size} sin leer)"
+                                    } else {
+                                        "Avisos del Equipo"
+                                    },
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                        }
+                        visibleNotifs.forEach { notif ->
+                            Surface(
+                                color = brand.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (!notif.read) brand.accent.copy(alpha = 0.55f) else brand.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = notif.title.ifBlank { "Aviso de Kazita" },
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        if (notif.body.isNotBlank()) {
+                                            Text(
+                                                text = notif.body,
+                                                color = brand.textSecondary,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = formatShortDate(notif.createdAtMs),
+                                            color = brand.textMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    if (!notif.read) {
+                                        IconButton(
+                                            onClick = { viewModel.markTeamNotificationRead(notif.id) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("mark_team_notif_read_${notif.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MarkEmailRead,
+                                                contentDescription = "Marcar aviso como leído",
+                                                tint = brand.primaryContent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Modo sin servidor (plan Spark): las alertas de vencimiento, avisos y stock llegan al abrir la app o en revisiones periódicas en segundo plano; si la app está cerrada por completo no llegan push automáticos.",
+                            color = brand.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isAdminView && expiryWarnings.isNotEmpty()) {
+            items(expiryWarnings, key = { it.dedupeKey }) { warning ->
+                val isUrgent = warning.milestoneDays <= 3
+                val alertColor = if (isUrgent) brand.errorRed else StockAmber
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = alertColor.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.5.dp, alertColor),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_expiry_warning_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = "Aviso de vencimiento",
+                            tint = alertColor
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = if (isUrgent) {
+                                    "⚠️ Vencimiento inminente: ${warning.remainingDays} día(s)"
+                                } else {
+                                    "Aviso de vencimiento: faltan ${warning.remainingDays} día(s)"
+                                },
+                                color = alertColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Tu tienda vence el ${formatShortDate(warning.expiresAtMs)}. Contacta a ${KazitaSampleData.SUPERUSER_EMAIL} para renovar y evitar bloqueo.",
+                                color = brand.textPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (teamNotifications.isNotEmpty()) {
+            val unreadTeam = teamNotifications.filter { !it.read }
+            val visibleNotifs = if (unreadTeam.isNotEmpty()) unreadTeam.take(3) else teamNotifications.take(2)
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, if (unreadTeam.isNotEmpty()) brand.accent else brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_team_notifications_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = null,
+                                    tint = if (unreadTeam.isNotEmpty()) brand.accent else brand.primaryContent
+                                )
+                                Text(
+                                    text = if (unreadTeam.isNotEmpty()) {
+                                        "Avisos del Equipo (${unreadTeam.size} sin leer)"
+                                    } else {
+                                        "Avisos del Equipo"
+                                    },
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                        }
+                        visibleNotifs.forEach { notif ->
+                            Surface(
+                                color = brand.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (!notif.read) brand.accent.copy(alpha = 0.55f) else brand.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = notif.title.ifBlank { "Aviso de Kazita" },
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        if (notif.body.isNotBlank()) {
+                                            Text(
+                                                text = notif.body,
+                                                color = brand.textSecondary,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = formatShortDate(notif.createdAtMs),
+                                            color = brand.textMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    if (!notif.read) {
+                                        IconButton(
+                                            onClick = { viewModel.markTeamNotificationRead(notif.id) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("mark_team_notif_read_${notif.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MarkEmailRead,
+                                                contentDescription = "Marcar aviso como leído",
+                                                tint = brand.primaryContent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Modo sin servidor (plan Spark): las alertas de vencimiento, avisos y stock llegan al abrir la app o en revisiones periódicas en segundo plano; si la app está cerrada por completo no llegan push automáticos.",
+                            color = brand.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
                     }
                 }
             }
