@@ -23,16 +23,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PublicOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -43,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -61,8 +64,10 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.CartLineItem
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
+import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.StoreMember
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatDateTimeShort
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.ui.components.ProductColorChipsRow
 import com.example.ui.components.ProductThumbnailBox
@@ -88,9 +93,16 @@ fun LiveCatalogScreen(
     val members by viewModel.activeStoreMembers.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
     val isBlocked by viewModel.isActiveStoreBlocked.collectAsState()
+    val publishedSnapshot by viewModel.publishedCatalogSnapshot.collectAsState()
+    val isPublishingCatalog by viewModel.isPublishingCatalog.collectAsState()
+    val isGeneratingCatalogPdf by viewModel.isGeneratingCatalogPdf.collectAsState()
 
     val currentStore = store
     if (isBlocked || currentStore == null) return
+
+    LaunchedEffect(currentStore.id) {
+        viewModel.refreshPublishedCatalogSnapshot()
+    }
 
     val isSellerRole = session?.role == KazitaRole.SELLER
     val isManagerRole = session?.role?.isStoreManager == true
@@ -100,18 +112,69 @@ fun LiveCatalogScreen(
     val selectedSeller = if (isSellerRole) activeSeller else chosenSeller
     val sellerHasWhatsapp = selectedSeller != null && hasValidWhatsappNumber(selectedSeller.whatsappPhone)
 
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("Todos") }
     var buyerName by remember { mutableStateOf("") }
     var buyerNotes by remember { mutableStateOf("") }
     val cartQty = remember { mutableStateMapOf<String, Int>() }
     var preOrderProduct by remember { mutableStateOf<KazitaProduct?>(null) }
 
-    val cartLines = remember(products, cartQty.toMap()) {
+    val activePublishedSnapshot = publishedSnapshot?.takeIf { it.storeId == currentStore.id }
+    val displayItems: List<PublicCatalogSnapshotItem> = remember(activePublishedSnapshot, products) {
+        if (activePublishedSnapshot != null) {
+            activePublishedSnapshot.items
+        } else {
+            products
+                .filter { it.active && it.visible }
+                .sortedBy { it.name.lowercase() }
+                .map { prod ->
+                    PublicCatalogSnapshotItem(
+                        id = prod.id,
+                        name = prod.name,
+                        category = prod.category.ifBlank { "General" },
+                        photoUrl = prod.photoUrl,
+                        salePrice = prod.salePrice,
+                        stock = prod.stock.coerceAtLeast(0),
+                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                    )
+                }
+        }
+    }
+
+    val categories = remember(displayItems) {
+        listOf("Todos") + displayItems
+            .map { it.category.trim().ifBlank { "General" } }
+            .distinct()
+            .sortedBy { it.lowercase() }
+    }
+
+    val filteredItems = remember(displayItems, searchQuery, selectedCategory) {
+        val q = searchQuery.trim().lowercase()
+        displayItems.filter { item ->
+            val cat = item.category.trim().ifBlank { "General" }
+            val matchesCat = selectedCategory == "Todos" || cat.equals(selectedCategory, ignoreCase = true)
+            val matchesQuery = q.isBlank() ||
+                item.name.lowercase().contains(q) ||
+                cat.lowercase().contains(q)
+            matchesCat && matchesQuery
+        }
+    }
+
+    val cartLines = remember(displayItems, products, cartQty.toMap()) {
         cartQty.entries.mapNotNull { (id, q) ->
-            val p = products.firstOrNull { it.id == id }
-            if (p != null && q > 0 && !p.isOutOfStock) {
-                val maxQty = p.stock.coerceAtLeast(0)
-                CartLineItem(p, q.coerceAtMost(maxQty))
-            } else null
+            val snapItem = displayItems.firstOrNull { it.id == id } ?: return@mapNotNull null
+            if (q <= 0 || snapItem.stock <= 0) return@mapNotNull null
+            val liveProd = products.firstOrNull { it.id == id } ?: KazitaProduct(
+                id = snapItem.id,
+                storeId = currentStore.id,
+                name = snapItem.name,
+                category = snapItem.category,
+                photoUrl = snapItem.photoUrl,
+                stock = snapItem.stock,
+                salePrice = snapItem.salePrice,
+                inStock = snapItem.stock > 0
+            )
+            CartLineItem(liveProd, q.coerceAtMost(snapItem.stock.coerceAtLeast(0)))
         }
     }
     val cartTotal = cartLines.sumOf { it.subtotal }
@@ -149,15 +212,36 @@ fun LiveCatalogScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Catálogo en Vivo • ${currentStore.name}",
+                                    text = "Catálogo • ${currentStore.name}",
                                     color = brand.onPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp
                                 )
                                 Text(
-                                    text = "Los pedidos y encargos (con previa seña) llegan exclusivamente a tu WhatsApp.",
-                                    color = brand.onPrimary.copy(alpha = 0.85f),
-                                    fontSize = 11.5.sp
+                                    text = if (activePublishedSnapshot != null && activePublishedSnapshot.updatedAtMs > 0L) {
+                                        "Actualizado: ${formatDateTimeShort(activePublishedSnapshot.updatedAtMs)}"
+                                    } else {
+                                        "Sin publicar aún • Vista previa de productos visibles"
+                                    },
+                                    color = brand.onPrimary.copy(alpha = 0.9f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("catalog_updated_at_label")
+                                )
+                                Text(
+                                    text = "Instantánea pública económica (sin tiempo real). Los pedidos llegan por WhatsApp.",
+                                    color = brand.onPrimary.copy(alpha = 0.78f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.refreshPublishedCatalogSnapshot() },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Recargar catálogo publicado",
+                                    tint = brand.onPrimary
                                 )
                             }
                         }
@@ -229,7 +313,7 @@ fun LiveCatalogScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Sin WhatsApp propio: al compartir se abrirá el menú del dispositivo.",
+                                                text = "Sin WhatsApp propio: se usará el del dueño en la web o el menú compartir.",
                                                 color = brand.onPrimary.copy(alpha = 0.85f),
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.weight(1f)
@@ -239,28 +323,69 @@ fun LiveCatalogScreen(
                                             }
                                         }
                                     }
+
+                                    Button(
+                                        onClick = {
+                                            viewModel.publishAndShareCatalog(selectedSeller) { shareMsg ->
+                                                sharePlainText(context, shareMsg, "Compartir catálogo")
+                                            }
+                                        },
+                                        enabled = currentStore.publicCatalogEnabled && !isPublishingCatalog,
+                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag(
+                                                if (isManagerRole) "publish_and_share_catalog_button"
+                                                else "share_catalog_native_button"
+                                            )
+                                    ) {
+                                        if (isPublishingCatalog) {
+                                            CircularProgressIndicator(
+                                                color = brand.onAccent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Actualizando...", color = brand.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isManagerRole) "Actualizar y compartir catálogo" else "Compartir enlace del catálogo",
+                                                color = brand.onAccent,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Button(
-                                            onClick = {
-                                                val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
-                                                if (shareMsg.isNotBlank()) {
-                                                    sharePlainText(context, shareMsg, "Compartir mi catálogo")
-                                                }
-                                            },
-                                            enabled = currentStore.publicCatalogEnabled,
-                                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                        OutlinedButton(
+                                            onClick = { viewModel.shareCatalogAsPdf(context, selectedSeller) },
+                                            enabled = !isGeneratingCatalogPdf,
+                                            border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
-                                                .testTag("share_catalog_native_button")
+                                                .testTag("share_catalog_pdf_button")
                                         ) {
-                                            Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                            if (isGeneratingCatalogPdf) {
+                                                CircularProgressIndicator(
+                                                    color = brand.onPrimary,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                                            }
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Compartir mi catálogo", color = brand.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("Compartir como PDF", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                         }
                                         OutlinedButton(
                                             onClick = {
@@ -298,7 +423,7 @@ fun LiveCatalogScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Catálogo asignado al vendedor:",
+                            text = "Enlace personalizado para vendedor:",
                             color = brand.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp
@@ -326,110 +451,190 @@ fun LiveCatalogScreen(
                 }
             }
 
-            items(products, key = { it.id }) { prod ->
-                val qty = cartQty[prod.id] ?: 0
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.dp, if (qty > 0) brand.accent else brand.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("Buscar producto o categoría") },
+                        singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ProductThumbnailBox(
-                            photoUrl = prod.photoUrl,
-                            productName = prod.name,
-                            category = prod.category,
-                            size = 56.dp
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = prod.name,
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                            Text(
-                                text = formatCurrency(prod.salePrice),
-                                color = brand.accent,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp
-                            )
-                            StockBadgeChip(
-                                stock = prod.stock,
-                                minStock = prod.minStock,
-                                isOutOfStock = prod.isOutOfStock
-                            )
-                            if (prod.detectedColors.isNotEmpty()) {
-                                ProductColorChipsRow(colors = prod.detectedColors)
+                            .testTag("catalog_search_input")
+                    )
+                    if (categories.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            categories.forEach { cat ->
+                                FilterChip(
+                                    selected = selectedCategory.equals(cat, ignoreCase = true),
+                                    onClick = { selectedCategory = cat },
+                                    label = { Text(cat, fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    )
+                                )
                             }
                         }
+                    }
+                }
+            }
 
-                        if (prod.isOutOfStock) {
-                            if (prod.allowPreOrderWithoutStock) {
-                                Button(
-                                    onClick = { preOrderProduct = prod },
-                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("catalog_preorder_button_${prod.id}")
-                                ) {
-                                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Encargar (c/ seña)", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                                }
-                            } else {
-                                Surface(
-                                    color = brand.errorRed.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("catalog_outofstock_disabled_${prod.id}")
-                                ) {
-                                    Text(
-                                        text = "Sin encargo",
-                                        color = brand.errorRed,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            val maxQty = prod.stock.coerceAtLeast(0)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        if (qty > 0) {
-                                            if (qty == 1) cartQty.remove(prod.id) else cartQty[prod.id] = qty - 1
-                                        }
-                                    },
-                                    enabled = qty > 0,
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Quitar", tint = brand.secondaryContent)
-                                }
+            if (filteredItems.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (displayItems.isEmpty()) {
+                                    "Aún no hay productos visibles en el catálogo."
+                                } else {
+                                    "No encontramos productos con ese filtro."
+                                },
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = if (isManagerRole && activePublishedSnapshot == null) {
+                                    "Pulsa 'Actualizar y compartir catálogo' para publicar la primera instantánea."
+                                } else {
+                                    "Prueba con otra búsqueda o categoría."
+                                },
+                                color = brand.textMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredItems, key = { it.id }) { item ->
+                    val qty = cartQty[item.id] ?: 0
+                    val liveProd = products.firstOrNull { it.id == item.id }
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, if (qty > 0) brand.accent else brand.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ProductThumbnailBox(
+                                photoUrl = item.photoUrl,
+                                productName = item.name,
+                                category = item.category,
+                                size = 56.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = qty.toString(),
+                                    text = item.name,
                                     color = brand.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
                                 )
-                                IconButton(
-                                    onClick = { if (qty < maxQty) cartQty[prod.id] = qty + 1 },
-                                    enabled = qty < maxQty,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("catalog_add_${prod.id}")
+                                Text(
+                                    text = item.category.ifBlank { "General" },
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    text = formatCurrency(item.salePrice),
+                                    color = brand.accent,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp
+                                )
+                                StockBadgeChip(
+                                    stock = item.stock,
+                                    minStock = if (item.isLowStock) item.stock else 0,
+                                    isOutOfStock = item.isOutOfStock
+                                )
+                                if (liveProd != null && liveProd.detectedColors.isNotEmpty()) {
+                                    ProductColorChipsRow(colors = liveProd.detectedColors)
+                                }
+                            }
+
+                            if (item.isOutOfStock) {
+                                val canPreOrder = item.availabilityStatus == "POR_ENCARGO" ||
+                                    (liveProd?.allowPreOrderWithoutStock == true)
+                                if (canPreOrder && liveProd != null) {
+                                    Button(
+                                        onClick = { preOrderProduct = liveProd },
+                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("catalog_preorder_button_${item.id}")
+                                    ) {
+                                        Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Encargar (c/ seña)", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                    }
+                                } else {
+                                    Surface(
+                                        color = if (canPreOrder) StockAmber.copy(alpha = 0.14f) else brand.errorRed.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("catalog_outofstock_disabled_${item.id}")
+                                    ) {
+                                        Text(
+                                            text = if (canPreOrder) "Por encargo" else "Sin encargo",
+                                            color = if (canPreOrder) StockAmber else brand.errorRed,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                val maxQty = item.stock.coerceAtLeast(0)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Agregar", tint = brand.accent)
+                                    IconButton(
+                                        onClick = {
+                                            if (qty > 0) {
+                                                if (qty == 1) cartQty.remove(item.id) else cartQty[item.id] = qty - 1
+                                            }
+                                        },
+                                        enabled = qty > 0,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Quitar", tint = brand.secondaryContent)
+                                    }
+                                    Text(
+                                        text = qty.toString(),
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                    IconButton(
+                                        onClick = { if (qty < maxQty) cartQty[item.id] = qty + 1 },
+                                        enabled = qty < maxQty,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("catalog_add_${item.id}")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Agregar", tint = brand.accent)
+                                    }
                                 }
                             }
                         }

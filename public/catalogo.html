@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Catálogo Público — Kazita</title>
+  <title>Catálogo — Kazita</title>
   <meta name="theme-color" content="#064E3B">
   <link rel="icon" type="image/png" href="./kazita-logo.png">
   <style>
@@ -18,50 +18,59 @@
       --wa: #16A34A;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { background: var(--bg); color: var(--text); min-height: 100vh; padding: 16px 14px 104px; display: flex; justify-content: center; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; padding: 16px 14px 132px; display: flex; justify-content: center; }
     .container { width: 100%; max-width: 640px; }
     .hero { background: var(--primary); color: #fff; border-radius: 22px; padding: 20px; margin-bottom: 14px; box-shadow: 0 12px 26px -10px rgba(6,78,59,0.35); }
     .hero h1 { font-size: 22px; font-weight: 800; }
-    .seller-pill { display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.18); font-size: 13px; font-weight: 700; }
+    .updated-pill { display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.14); font-size: 11.5px; font-weight: 700; color: #D1FAE5; }
+    .seller-pill { display: inline-block; margin-top: 8px; margin-left: 4px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.2); font-size: 12.5px; font-weight: 700; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
     .blocked-card { background: #FEF2F2; border: 1.5px solid #DC2626; color: #991B1B; text-align: center; padding: 28px 18px; border-radius: 20px; }
+    .controls-box { display: none; margin-bottom: 12px; }
+    .controls-box.visible { display: block; }
+    .search-input { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--border); font-size: 14px; background: #fff; margin-bottom: 10px; }
+    .chips-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+    .chip { border: 1px solid var(--border); background: #fff; color: var(--text); border-radius: 999px; padding: 7px 13px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+    .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
     .prod-row { display: flex; gap: 12px; align-items: center; }
-    .prod-img { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; background: #E2E8F0; border: 1px solid var(--border); flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--muted); }
+    .prod-img { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; background: #E2E8F0; border: 1px solid var(--border); flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--muted); font-size: 18px; }
     .prod-info { flex: 1; min-width: 0; }
-    .prod-title { font-size: 15.5px; font-weight: 800; margin-bottom: 2px; }
+    .prod-title { font-size: 15.5px; font-weight: 800; margin-bottom: 2px; word-break: break-word; }
     .prod-cat { font-size: 11.5px; color: var(--muted); }
     .prod-price { font-size: 16.5px; font-weight: 900; color: var(--accent); margin: 4px 0; }
-    .colors-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0; }
-    .color-chip { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #F1F5F9; border: 1px solid #CBD5E1; color: #334155; }
     .badge { display: inline-block; font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
     .badge-ok { background: #DCFCE7; color: #15803D; }
     .badge-low { background: #FEF3C7; color: #B45309; }
     .badge-pre { background: #FFEDD5; color: #C2410C; }
     .badge-out { background: #FEE2E2; color: #B91C1C; }
+    .stock-qty { font-size: 11.5px; font-weight: 700; color: #334155; margin-left: 6px; }
     .btn { border: none; border-radius: 12px; min-height: 44px; padding: 10px 14px; font-weight: 800; cursor: pointer; font-size: 13px; }
-    .btn-primary { background: var(--accent); color: #fff; }
     .btn-wa { background: var(--wa); color: #fff; width: 100%; font-size: 14.5px; min-height: 50px; }
-    .qty-box { display: flex; align-items: center; gap: 8px; }
+    .qty-box { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .qty-btn { width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--border); background: #F8FAFC; font-weight: 900; font-size: 16px; cursor: pointer; }
-    .cart-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; border-top: 1px solid var(--border); padding: 12px 16px; display: none; justify-content: center; box-shadow: 0 -8px 20px rgba(0,0,0,0.08); }
+    .cart-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; border-top: 1px solid var(--border); padding: 12px 16px; display: none; justify-content: center; box-shadow: 0 -8px 20px rgba(0,0,0,0.08); z-index: 40; }
     .cart-bar.visible { display: flex; }
     .cart-inner { width: 100%; max-width: 640px; }
     .input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); font-size: 13.5px; margin-bottom: 8px; }
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,0.55); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
-    .modal-backdrop.open { display: flex; }
-    .modal { background: #fff; border-radius: 20px; padding: 18px; width: 100%; max-width: 440px; }
-    .warn-box { background: #FFFBEB; border: 1px solid #F59E0B; border-radius: 10px; padding: 10px; font-size: 12px; color: #92400E; margin: 8px 0 12px; font-weight: 600; }
   </style>
 </head>
 <body>
   <main class="container">
     <div id="heroArea" class="hero" style="display:none;">
       <h1 id="storeTitle">Catálogo Kazita</h1>
-      <p style="font-size:12.5px;opacity:0.9;margin-top:4px;" id="storeSubtitle">Catálogo público en vivo</p>
-      <div id="sellerGreeting" class="seller-pill" style="display:none;"></div>
+      <p style="font-size:12px;opacity:0.88;margin-top:4px;" id="storeSubtitle">Catálogo público de productos • Pedidos directos por WhatsApp</p>
+      <div>
+        <span id="storeUpdatedLabel" class="updated-pill">Actualizado: --</span>
+        <span id="sellerGreeting" class="seller-pill" style="display:none;"></span>
+      </div>
     </div>
 
-    <div id="statusBox" class="card">Cargando catálogo en vivo...</div>
+    <div id="controlsBox" class="controls-box">
+      <input id="searchInput" class="search-input" type="search" placeholder="Buscar producto o categoría..." autocomplete="off">
+      <div id="categoryFilter" class="chips-row"></div>
+    </div>
+
+    <div id="statusBox" class="card">Cargando catálogo...</div>
     <div id="productsList"></div>
   </main>
 
@@ -71,28 +80,8 @@
         <strong id="cartSummaryText" style="font-size:13.5px;"></strong>
         <button type="button" id="clearCartBtn" style="background:none;border:none;color:#DC2626;font-weight:700;cursor:pointer;">Vaciar</button>
       </div>
-      <input class="input" id="cartBuyerName" placeholder="Tu nombre para el pedido (opcional)">
-      <button type="button" class="btn btn-wa" id="sendCartWaBtn">📲 Enviar Pedido por WhatsApp</button>
-    </div>
-  </div>
-
-  <div id="preOrderModal" class="modal-backdrop">
-    <div class="modal">
-      <h2 style="font-size:18px;font-weight:800;margin-bottom:4px;">Pedir por Encargo</h2>
-      <p id="poProductLabel" style="font-size:13px;color:var(--accent);font-weight:700;"></p>
-      <div class="warn-box">
-        ⚠️ Todo encargo requiere previa seña para confirmarse. Tu solicitud se enviará de forma segura al equipo asignado.
-      </div>
-      <input class="input" id="poCustomerName" placeholder="Tu nombre completo *">
-      <input class="input" id="poCustomerPhone" placeholder="Tu WhatsApp (ej: +5491155551234) *">
-      <input class="input" id="poQuantity" type="number" min="1" max="50" value="1" placeholder="Cantidad">
-      <input class="input" id="poSellerCodeInput" placeholder="Código del vendedor (opcional)">
-      <input class="input" id="poNotes" placeholder="Color, talle o comentarios (opcional)">
-      <p id="poErrorMsg" style="color:#DC2626;font-size:12px;font-weight:700;margin-bottom:8px;display:none;"></p>
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button type="button" class="btn" id="poCancelBtn" style="background:#E2E8F0;color:#334155;">Cancelar</button>
-        <button type="button" class="btn btn-primary" id="poSubmitBtn">Enviar Encargo</button>
-      </div>
+      <input class="input" id="cartBuyerName" placeholder="Tu nombre para el pedido (recomendado)">
+      <button type="button" class="btn btn-wa" id="sendCartWaBtn">📲 Pedir por WhatsApp</button>
     </div>
   </div>
 
@@ -100,7 +89,6 @@
     (function () {
       var PROJECT_ID = "gen-lang-client-0791441970";
       var DATABASE_ID = "ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983";
-      // Plan Spark (sin Cloud Functions / Blaze): encargos públicos escriben directo por Firestore REST (:commit).
       var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents";
 
       var params = new URLSearchParams(window.location.search);
@@ -110,16 +98,41 @@
       var statusBox = document.getElementById("statusBox");
       var heroArea = document.getElementById("heroArea");
       var storeTitle = document.getElementById("storeTitle");
+      var storeUpdatedLabel = document.getElementById("storeUpdatedLabel");
       var sellerGreeting = document.getElementById("sellerGreeting");
+      var controlsBox = document.getElementById("controlsBox");
+      var searchInput = document.getElementById("searchInput");
+      var categoryFilter = document.getElementById("categoryFilter");
       var productsList = document.getElementById("productsList");
       var cartBar = document.getElementById("cartBar");
       var cartSummaryText = document.getElementById("cartSummaryText");
+      var sendCartWaBtn = document.getElementById("sendCartWaBtn");
 
       var activeStore = null;
       var activeSeller = null;
       var allItems = [];
       var cart = {};
-      var activePreOrderItem = null;
+      var selectedCategory = "Todos";
+      var searchQuery = "";
+
+      function escapeHtml(raw) {
+        return String(raw || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function sanitizePhoneDigits(raw) {
+        return String(raw || "").replace(/[^0-9]/g, "").slice(0, 20);
+      }
+
+      function resolveTargetWhatsapp() {
+        var sellerDigits = activeSeller && activeSeller.waDigits ? sanitizePhoneDigits(activeSeller.waDigits) : "";
+        if (sellerDigits) return sellerDigits;
+        return activeStore && activeStore.ownerWhatsapp ? sanitizePhoneDigits(activeStore.ownerWhatsapp) : "";
+      }
 
       function decodeValue(val) {
         if (!val || typeof val !== "object") return null;
@@ -148,12 +161,65 @@
         return "$" + Number(n || 0).toLocaleString("es-AR");
       }
 
+      function formatUpdatedDate(epochMs) {
+        var ms = Number(epochMs || 0);
+        if (!ms || ms <= 0) return "Sin fecha de publicación";
+        var d = new Date(ms);
+        return d.toLocaleString("es-AR", {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit"
+        });
+      }
+
       function renderBlocked(msg) {
         heroArea.style.display = "none";
+        controlsBox.classList.remove("visible");
         productsList.innerHTML = "";
         cartBar.classList.remove("visible");
+        statusBox.style.display = "block";
         statusBox.className = "blocked-card";
         statusBox.textContent = msg;
+      }
+
+      function resolveItemStatus(item) {
+        var stockNum = typeof item.stock === "number" ? Math.max(0, Math.floor(item.stock)) : (item.inStock === false ? 0 : 1);
+        if (item.availabilityStatus === "POR_ENCARGO") return "POR_ENCARGO";
+        if (stockNum <= 0 || item.availabilityStatus === "AGOTADO" || item.inStock === false) {
+          return item.allowPreOrderWithoutStock === true ? "POR_ENCARGO" : "AGOTADO";
+        }
+        if (item.availabilityStatus === "POCO_STOCK") return "POCO_STOCK";
+        return "DISPONIBLE";
+      }
+
+      function renderCategoryChips() {
+        var visibleItems = allItems.filter(function (p) { return p.visible !== false; });
+        var catsMap = {};
+        var cats = ["Todos"];
+        visibleItems.forEach(function (p) {
+          var c = String(p.category || "General").trim() || "General";
+          if (!catsMap[c.toLowerCase()]) {
+            catsMap[c.toLowerCase()] = c;
+            cats.push(c);
+          }
+        });
+
+        categoryFilter.innerHTML = "";
+        if (cats.length <= 1) return;
+        cats.forEach(function (cat) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "chip" + (selectedCategory.toLowerCase() === cat.toLowerCase() ? " active" : "");
+          btn.textContent = cat;
+          btn.addEventListener("click", function () {
+            selectedCategory = cat;
+            renderCategoryChips();
+            renderProducts();
+          });
+          categoryFilter.appendChild(btn);
+        });
       }
 
       function renderCart() {
@@ -164,7 +230,7 @@
           var q = cart[item.id] || 0;
           if (q > 0) {
             units += q;
-            total += item.salePrice * q;
+            total += Number(item.salePrice || 0) * q;
             lines.push({ item: item, qty: q });
           }
         });
@@ -173,21 +239,39 @@
           return;
         }
         cartSummaryText.textContent = "Pedido (" + units + " u.) • Total " + formatMoney(total);
-        var waBtn = document.getElementById("sendCartWaBtn");
-        if (waBtn) {
-          waBtn.textContent = (activeSeller && activeSeller.waDigits)
-            ? "📲 Enviar Pedido por WhatsApp"
-            : "📋 Copiar / Compartir Pedido";
-        }
+        var waTarget = resolveTargetWhatsapp();
+        sendCartWaBtn.textContent = waTarget
+          ? "📲 Pedir por WhatsApp"
+          : "📋 Copiar / Compartir Pedido";
         cartBar.classList.add("visible");
       }
 
       function renderProducts() {
         productsList.innerHTML = "";
-        var visibleItems = allItems.filter(function (p) { return p.visible !== false; });
+        var q = searchQuery.trim().toLowerCase();
+        var visibleItems = allItems.filter(function (p) {
+          if (p.visible === false) return false;
+          var cat = String(p.category || "General").trim() || "General";
+          var catMatch = selectedCategory === "Todos" || cat.toLowerCase() === selectedCategory.toLowerCase();
+          var qMatch = !q ||
+            String(p.name || "").toLowerCase().indexOf(q) >= 0 ||
+            cat.toLowerCase().indexOf(q) >= 0;
+          return catMatch && qMatch;
+        });
+
+        if (allItems.length === 0) {
+          controlsBox.classList.remove("visible");
+          statusBox.style.display = "block";
+          statusBox.className = "card";
+          statusBox.textContent = "Esta tienda aún no publicó productos en el catálogo.";
+          return;
+        }
+
+        controlsBox.classList.add("visible");
         if (visibleItems.length === 0) {
           statusBox.style.display = "block";
-          statusBox.textContent = "Esta tienda aún no tiene productos visibles en el catálogo.";
+          statusBox.className = "card";
+          statusBox.textContent = "No hay productos que coincidan con tu búsqueda o categoría.";
           return;
         }
         statusBox.style.display = "none";
@@ -195,49 +279,37 @@
         visibleItems.forEach(function (item) {
           var card = document.createElement("div");
           card.className = "card";
-          var hasNumericStock = typeof item.stock === "number";
-          var numericStock = hasNumericStock ? item.stock : (item.inStock === false ? 0 : 1);
-          var status;
-          if (item.inStock === false || numericStock <= 0) {
-            status = item.allowPreOrderWithoutStock === true ? "POR_ENCARGO" : "AGOTADO";
-          } else if (item.availabilityStatus === "POCO_STOCK") {
-            status = "POCO_STOCK";
-          } else {
-            status = "DISPONIBLE";
-          }
+          var stockNum = typeof item.stock === "number" ? Math.max(0, Math.floor(item.stock)) : (item.inStock === false ? 0 : 1);
+          var status = resolveItemStatus(item);
           var badgeHtml = "";
           if (status === "DISPONIBLE") {
-            badgeHtml = '<span class="badge badge-ok">Disponible</span>' + (hasNumericStock ? ' · ' + item.stock + ' disp.' : '');
+            badgeHtml = '<span class="badge badge-ok">Disponible</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
           } else if (status === "POCO_STOCK") {
-            badgeHtml = '<span class="badge badge-low">Poco stock</span>' + (hasNumericStock ? ' · ' + item.stock + ' disp.' : '');
+            badgeHtml = '<span class="badge badge-low">Poco stock</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
           } else if (status === "POR_ENCARGO") {
-            badgeHtml = '<span class="badge badge-pre">Por encargo (requiere seña)</span>' + (item.preOrderDepositAmount ? ' · Seña ' + formatMoney(item.preOrderDepositAmount) : '');
+            badgeHtml = '<span class="badge badge-pre">Por encargo (requiere seña)</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
           } else {
-            badgeHtml = '<span class="badge badge-out">Agotado</span>' + (hasNumericStock ? ' · 0 disp.' : '');
+            badgeHtml = '<span class="badge badge-out">Agotado</span><span class="stock-qty">Stock: 0 u.</span>';
           }
 
-          var colorsHtml = "";
-          if (Array.isArray(item.detectedColors) && item.detectedColors.length > 0) {
-            colorsHtml = '<div class="colors-row">' +
-              item.detectedColors.map(function (c) { return '<span class="color-chip">' + c + '</span>'; }).join("") +
-              '</div>';
-          }
-
-          var imgHtml = item.photoUrl
-            ? '<img class="prod-img" src="' + item.photoUrl + '" alt="' + item.name + '">'
-            : '<div class="prod-img">KZ</div>';
+          var safeName = escapeHtml(item.name || "Producto");
+          var safeCategory = escapeHtml(item.category || "General");
+          var initial = escapeHtml((String(item.name || "K").trim().charAt(0) || "K").toUpperCase());
+          var safePhotoUrl = String(item.photoUrl || "").trim();
+          var isSafeImgUrl = /^https?:\/\//i.test(safePhotoUrl);
+          var imgHtml = isSafeImgUrl
+            ? '<img class="prod-img" src="' + escapeHtml(safePhotoUrl) + '" alt="' + safeName + '">'
+            : '<div class="prod-img">' + initial + '</div>';
 
           var actionHtml = "";
-          var isAvailableForCart = (status === "DISPONIBLE" || status === "POCO_STOCK") && item.inStock !== false;
-          if (isAvailableForCart) {
-            var q = cart[item.id] || 0;
+          var canSelect = status === "DISPONIBLE" || status === "POCO_STOCK" || status === "POR_ENCARGO";
+          if (canSelect) {
+            var qtyInCart = cart[item.id] || 0;
             actionHtml = '<div class="qty-box">' +
-              '<button type="button" class="qty-btn" data-act="dec" data-id="' + item.id + '">-</button>' +
-              '<strong>' + q + '</strong>' +
-              '<button type="button" class="qty-btn" data-act="inc" data-id="' + item.id + '">+</button>' +
+              '<button type="button" class="qty-btn" data-act="dec" data-id="' + escapeHtml(item.id) + '" aria-label="Quitar">-</button>' +
+              '<strong>' + qtyInCart + '</strong>' +
+              '<button type="button" class="qty-btn" data-act="inc" data-id="' + escapeHtml(item.id) + '" aria-label="Agregar">+</button>' +
               '</div>';
-          } else if (status === "POR_ENCARGO" || item.allowPreOrderWithoutStock === true) {
-            actionHtml = '<button type="button" class="btn btn-primary" data-act="po" data-id="' + item.id + '">Por encargo</button>';
           } else {
             actionHtml = '<span style="font-size:11.5px;color:#94A3B8;font-weight:700;">Agotado</span>';
           }
@@ -246,11 +318,10 @@
             '<div class="prod-row">' +
               imgHtml +
               '<div class="prod-info">' +
-                '<div class="prod-title">' + item.name + '</div>' +
-                '<div class="prod-cat">' + (item.category || "General") + '</div>' +
+                '<div class="prod-title">' + safeName + '</div>' +
+                '<div class="prod-cat">' + safeCategory + '</div>' +
                 '<div class="prod-price">' + formatMoney(item.salePrice) + '</div>' +
-                colorsHtml +
-                badgeHtml +
+                '<div>' + badgeHtml + '</div>' +
               '</div>' +
               actionHtml +
             '</div>';
@@ -258,15 +329,26 @@
         });
       }
 
+      searchInput.addEventListener("input", function () {
+        searchQuery = searchInput.value || "";
+        renderProducts();
+      });
+
       productsList.addEventListener("click", function (ev) {
         var btn = ev.target.closest("button");
         if (!btn) return;
         var act = btn.getAttribute("data-act");
         var id = btn.getAttribute("data-id");
         if (!act || !id) return;
+        var targetItem = allItems.find(function (x) { return x.id === id; });
+        if (!targetItem) return;
+        var status = resolveItemStatus(targetItem);
+
         if (act === "inc") {
-          var targetItem = allItems.find(function (x) { return x.id === id; });
-          var maxAllowed = (targetItem && typeof targetItem.stock === "number") ? Math.max(1, targetItem.stock) : 50;
+          var maxAllowed = status === "POR_ENCARGO"
+            ? 50
+            : (typeof targetItem.stock === "number" ? Math.max(0, Math.floor(targetItem.stock)) : 50);
+          if (maxAllowed <= 0) return;
           cart[id] = Math.min(maxAllowed, (cart[id] || 0) + 1);
           renderProducts();
           renderCart();
@@ -274,20 +356,6 @@
           cart[id] = Math.max(0, (cart[id] || 0) - 1);
           renderProducts();
           renderCart();
-        } else if (act === "po") {
-          activePreOrderItem = allItems.find(function (x) { return x.id === id; }) || null;
-          if (!activePreOrderItem) return;
-          document.getElementById("poProductLabel").textContent =
-            activePreOrderItem.name + " • " + formatMoney(activePreOrderItem.salePrice) + " c/u";
-          var codeInput = document.getElementById("poSellerCodeInput");
-          if (sellerCodeParam && activeSeller) {
-            codeInput.value = sellerCodeParam;
-            codeInput.style.display = "none";
-          } else {
-            codeInput.style.display = "block";
-          }
-          document.getElementById("poErrorMsg").style.display = "none";
-          document.getElementById("preOrderModal").classList.add("open");
         }
       });
 
@@ -297,30 +365,40 @@
         renderCart();
       });
 
-      document.getElementById("sendCartWaBtn").addEventListener("click", function () {
+      sendCartWaBtn.addEventListener("click", function () {
         var lines = [];
         var total = 0;
+        var hasPreOrder = false;
         allItems.forEach(function (item) {
           var q = cart[item.id] || 0;
           if (q > 0) {
-            var sub = q * item.salePrice;
+            var price = Number(item.salePrice || 0);
+            var sub = q * price;
             total += sub;
-            lines.push("• " + q + "x " + item.name + " (" + formatMoney(item.salePrice) + ") = " + formatMoney(sub));
+            var status = resolveItemStatus(item);
+            var note = status === "POR_ENCARGO" ? " (Por encargo - requiere seña)" : "";
+            if (status === "POR_ENCARGO") hasPreOrder = true;
+            lines.push("• " + q + "x " + item.name + note + " (" + formatMoney(price) + ") = " + formatMoney(sub));
           }
         });
         if (lines.length === 0) return;
+
         var buyer = (document.getElementById("cartBuyerName").value || "").trim();
         var sellerLabel = activeSeller ? activeSeller.name : "el equipo";
         var msg = "Hola " + sellerLabel + "! Nuevo pedido desde el catálogo de *" + activeStore.name + "*:\n\n" +
-          (buyer ? ("*Cliente:* " + buyer + "\n\n") : "") +
-          "*Detalle:*\n" + lines.join("\n") + "\n\n*Total:* " + formatMoney(total);
-        if (activeSeller && activeSeller.waDigits) {
-          window.open("https://wa.me/" + activeSeller.waDigits + "?text=" + encodeURIComponent(msg), "_blank");
+          (buyer ? ("*Cliente:* " + buyer + "\n") : "") +
+          (sellerCodeParam && activeSeller ? ("*Vendedor:* " + activeSeller.name + " (" + sellerCodeParam + ")\n") : "") +
+          "\n*Detalle:*\n" + lines.join("\n") + "\n\n*Total estimado:* " + formatMoney(total) +
+          (hasPreOrder ? "\n\n_Incluye productos por encargo (requieren previa seña)._" : "");
+
+        var waTarget = resolveTargetWhatsapp();
+        if (waTarget) {
+          window.open("https://wa.me/" + waTarget + "?text=" + encodeURIComponent(msg), "_blank");
         } else if (navigator.share) {
-          navigator.share({ title: "Pedido Kazita", text: msg }).catch(function () {});
+          navigator.share({ title: "Pedido " + (activeStore.name || "Kazita"), text: msg }).catch(function () {});
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(msg).then(function () {
-            alert("Resumen del pedido copiado al portapapeles para compartirlo.");
+            alert("Resumen del pedido copiado al portapapeles para compartirlo por WhatsApp.");
           }).catch(function () {
             alert(msg);
           });
@@ -329,83 +407,11 @@
         }
       });
 
-      document.getElementById("poCancelBtn").addEventListener("click", function () {
-        document.getElementById("preOrderModal").classList.remove("open");
-      });
-
-      document.getElementById("poSubmitBtn").addEventListener("click", function () {
-        if (!activePreOrderItem || !activeStore) return;
-        var errEl = document.getElementById("poErrorMsg");
-        errEl.style.display = "none";
-        var qty = Math.max(1, Math.min(50, parseInt(document.getElementById("poQuantity").value || "1", 10) || 1));
-        var customerName = document.getElementById("poCustomerName").value.trim().slice(0, 80);
-        var customerPhone = document.getElementById("poCustomerPhone").value.trim().slice(0, 25);
-        var resolvedSellerCode = (sellerCodeParam || document.getElementById("poSellerCodeInput").value.trim().toUpperCase()).slice(0, 16);
-        var notes = document.getElementById("poNotes").value.trim().slice(0, 300);
-
-        if (customerName.length < 2 || customerPhone.length < 6) {
-          errEl.textContent = "Completa tu nombre (mínimo 2 letras) y teléfono/WhatsApp válido.";
-          errEl.style.display = "block";
-          return;
-        }
-
-        var orderId = "ord_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-        var docName = "projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents/public_catalog/" + encodeURIComponent(activeStore.id) + "/orders/" + orderId;
-
-        fetch(FIRESTORE_BASE + ":commit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            writes: [
-              {
-                update: {
-                  name: docName,
-                  fields: {
-                    storeId: { stringValue: activeStore.id },
-                    storeCode: { stringValue: activeStore.storeCode },
-                    productId: { stringValue: activePreOrderItem.id },
-                    productName: { stringValue: String(activePreOrderItem.name || "").slice(0, 80) },
-                    quantity: { integerValue: String(qty) },
-                    unitPrice: { doubleValue: Number(activePreOrderItem.salePrice || 0) },
-                    customerName: { stringValue: customerName },
-                    customerPhone: { stringValue: customerPhone },
-                    sellerCode: { stringValue: resolvedSellerCode },
-                    notes: { stringValue: notes },
-                    statusRaw: { stringValue: "PENDIENTE" },
-                    sourceRaw: { stringValue: "PUBLIC_WEB" },
-                    createdAtMs: { integerValue: String(Date.now()) }
-                  }
-                },
-                updateTransforms: [
-                  { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }
-                ],
-                currentDocument: { exists: false }
-              }
-            ]
-          })
-        })
-          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
-          .then(function (res) {
-            if (!res.ok) {
-              errEl.textContent = (res.data && res.data.error && res.data.error.message) || "No se pudo enviar el encargo.";
-              errEl.style.display = "block";
-              return;
-            }
-            document.getElementById("preOrderModal").classList.remove("open");
-            alert("Encargo enviado correctamente. Recuerda coordinar la seña previa con el equipo de " + activeStore.name + ".");
-          })
-          .catch(function () {
-            errEl.textContent = "Error de conexión al registrar el encargo.";
-            errEl.style.display = "block";
-          });
-      });
-
       if (!storeCode) {
         renderBlocked("Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.");
         return;
       }
 
-      // Query public_catalog where storeCode == storeCode
       fetch(FIRESTORE_BASE + ":runQuery", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -431,28 +437,41 @@
             return null;
           }
           activeStore = decodeDoc(first.document);
-          if (!activeStore.active || !activeStore.publicCatalogEnabled) {
-            renderBlocked("Catálogo público desactivado o tienda suspendida.");
+          var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
+          if (!activeStore.active || !activeStore.publicCatalogEnabled || isExpired) {
+            renderBlocked("Catálogo público desactivado o tienda vencida / suspendida.");
             return null;
           }
 
           heroArea.style.display = "block";
           storeTitle.textContent = activeStore.name || "Kazita";
+          storeUpdatedLabel.textContent = "Actualizado: " + formatUpdatedDate(activeStore.updatedAtMs);
+
           if (sellerCodeParam && activeStore.publicSellers && activeStore.publicSellers[sellerCodeParam]) {
             activeSeller = activeStore.publicSellers[sellerCodeParam];
             sellerGreeting.textContent = "Te atiende: " + activeSeller.name;
             sellerGreeting.style.display = "inline-block";
           } else if (sellerCodeParam) {
-            sellerGreeting.textContent = "Vendedor anterior inactivo • Atiende: Equipo General";
+            sellerGreeting.textContent = "Atiende: Equipo General";
             sellerGreeting.style.display = "inline-block";
           }
 
+          // Nuevo formato Spark: items incrustados en el documento único public_catalog/{storeId}
+          if (Array.isArray(activeStore.items)) {
+            allItems = activeStore.items;
+            renderCategoryChips();
+            renderProducts();
+            return null;
+          }
+
+          // Compatibilidad de lectura si el catálogo aún no fue republicado tras el rediseño
           return fetch(FIRESTORE_BASE + "/public_catalog/" + encodeURIComponent(activeStore.id) + "/items");
         })
         .then(function (r) { return r ? r.json() : null; })
         .then(function (itemsData) {
           if (!itemsData) return;
           allItems = (itemsData.documents || []).map(decodeDoc);
+          renderCategoryChips();
           renderProducts();
         })
         .catch(function () {

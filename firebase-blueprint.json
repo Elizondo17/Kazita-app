@@ -227,7 +227,7 @@
     },
     "PublicCatalogStore": {
       "title": "PublicCatalogStore",
-      "description": "Unauthenticated public catalog store header without private emails, UIDs, or unshared phone numbers.",
+      "description": "Single-document public catalog snapshot readable without auth and written once per publish by Store Owner/Admin/Superuser.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
@@ -237,17 +237,22 @@
         "publicCatalogEnabled": { "type": "boolean" },
         "expiresAtMs": { "type": "integer" },
         "publicSellers": { "type": "object" },
+        "ownerWhatsapp": { "type": "string" },
+        "items": {
+          "type": "array",
+          "description": "Max 500 sanitized public items {id, name, category, photoUrl, salePrice, stock, availabilityStatus}"
+        },
         "updatedAtMs": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "storeId", "storeCode", "name", "active", "publicCatalogEnabled",
-        "expiresAtMs", "publicSellers", "updatedAtMs", "updatedAt"
+        "expiresAtMs", "publicSellers", "ownerWhatsapp", "items", "updatedAtMs", "updatedAt"
       ]
     },
     "PublicCatalogItem": {
       "title": "PublicCatalogItem",
-      "description": "Sanitized public catalog item excluding unitCost and commission, always including exact stock and availability.",
+      "description": "Legacy subcollection catalog item kept read-only for backwards compatibility; writes disabled.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -272,7 +277,7 @@
     },
     "PublicCatalogOrder": {
       "title": "PublicCatalogOrder",
-      "description": "Bounded public catalog pre-order created unauthenticated only when publicCatalogEnabled is true; no public read/update/delete.",
+      "description": "Historical public catalog orders readable by managers; public writes disabled (WhatsApp checkout).",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },

@@ -299,11 +299,21 @@ fun StoreSettingsScreen(
                             color = brand.textMuted,
                             fontSize = 12.sp
                         )
+                        val phoneValidation = normalizeAndValidateWhatsappPhone(myWhatsapp)
+                        val phoneErrorMsg = when (phoneValidation) {
+                            is WhatsappNormalizationResult.Valid -> null
+                            is WhatsappNormalizationResult.MissingCountryCode -> phoneValidation.message
+                            is WhatsappNormalizationResult.Invalid -> phoneValidation.message
+                        }
                         OutlinedTextField(
                             value = myWhatsapp,
                             onValueChange = { myWhatsapp = it },
                             label = { Text("WhatsApp personal (opcional, ej: 5491155551234)") },
                             placeholder = { Text("5491155551234") },
+                            isError = phoneErrorMsg != null,
+                            supportingText = phoneErrorMsg?.let { msg ->
+                                { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             singleLine = true,
                             modifier = Modifier
@@ -340,9 +350,7 @@ fun StoreSettingsScreen(
                                     checked = myShowContactInCatalog,
                                     onCheckedChange = { checked ->
                                         myShowContactInCatalog = checked
-                                        if (normalizeAndValidateWhatsappPhone(myWhatsapp) is WhatsappNormalizationResult.Valid) {
-                                            viewModel.updateOwnMemberProfile(myWhatsapp, checked, myHideProfitInUi)
-                                        }
+                                        viewModel.updateOwnMemberProfile(myWhatsapp, checked, myHideProfitInUi)
                                     },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White,
@@ -383,9 +391,7 @@ fun StoreSettingsScreen(
                                         checked = myHideProfitInUi,
                                         onCheckedChange = { checked ->
                                             myHideProfitInUi = checked
-                                            if (normalizeAndValidateWhatsappPhone(myWhatsapp) is WhatsappNormalizationResult.Valid) {
-                                                viewModel.updateOwnMemberProfile(myWhatsapp, myShowContactInCatalog, checked)
-                                            }
+                                            viewModel.updateOwnMemberProfile(myWhatsapp, myShowContactInCatalog, checked)
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = Color.White,

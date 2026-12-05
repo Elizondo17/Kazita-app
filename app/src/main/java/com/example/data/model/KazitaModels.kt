@@ -338,6 +338,55 @@ data class PublicCatalogOrder(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+data class PublicCatalogSellerInfo(
+    val sellerCode: String = "",
+    val sellerId: String = "",
+    val name: String = "",
+    val waDigits: String = ""
+)
+
+data class PublicCatalogSnapshotItem(
+    val id: String = "",
+    val name: String = "",
+    val category: String = "General",
+    val photoUrl: String = "",
+    val salePrice: Double = 0.0,
+    val stock: Int = 0,
+    val availabilityStatus: String = "DISPONIBLE"
+) {
+    val isOutOfStock: Boolean get() = stock <= 0
+    val isLowStock: Boolean get() = availabilityStatus == "POCO_STOCK"
+
+    fun availabilityLabel(): String = when (availabilityStatus) {
+        "POR_ENCARGO" -> "Por encargo"
+        "AGOTADO" -> "Agotado"
+        "POCO_STOCK" -> "Poco stock"
+        else -> if (stock > 0) "Disponible" else "Agotado"
+    }
+}
+
+data class PublicCatalogSnapshot(
+    val storeId: String = "",
+    val storeCode: String = "",
+    val name: String = "",
+    val active: Boolean = true,
+    val publicCatalogEnabled: Boolean = false,
+    val expiresAtMs: Long = 0L,
+    val ownerWhatsapp: String = "",
+    val publicSellers: Map<String, PublicCatalogSellerInfo> = emptyMap(),
+    val items: List<PublicCatalogSnapshotItem> = emptyList(),
+    val updatedAtMs: Long = 0L,
+    val isFromLegacySubcollection: Boolean = false
+)
+
+data class CatalogPublishResult(
+    val snapshot: PublicCatalogSnapshot,
+    val estimatedBytes: Int,
+    val photosStripped: Boolean = false,
+    val truncatedItems: Boolean = false,
+    val warningMessage: String? = null
+)
+
 @Keep
 @IgnoreExtraProperties
 data class KazitaProduct(
@@ -743,6 +792,11 @@ fun formatCurrency(amount: Double): String {
 fun formatShortDate(epochMs: Long): String {
     if (epochMs <= 0L) return "Sin vencimiento"
     return SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")).format(Date(epochMs))
+}
+
+fun formatDateTimeShort(epochMs: Long): String {
+    if (epochMs <= 0L) return "Sin publicar aún"
+    return SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("es-AR")).format(Date(epochMs))
 }
 
 fun sanitizeWhatsappNumber(rawPhone: String): String =

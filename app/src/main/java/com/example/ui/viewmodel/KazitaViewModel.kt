@@ -13,6 +13,7 @@ import com.example.data.model.AppUpdateGateState
 import com.example.data.model.AppVersionUtils
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.CartLineItem
+import com.example.data.model.CatalogPublishResult
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
@@ -24,6 +25,8 @@ import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.PublicCatalogOrder
+import com.example.data.model.PublicCatalogSnapshot
+import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreClient
@@ -46,6 +49,8 @@ import com.example.data.repository.SandboxSnapshot
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
+import com.example.util.CatalogPdfGenerator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,6 +60,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class KazitaViewModel(application: Application) : AndroidViewModel(application) {
@@ -155,6 +161,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _actionFeedback = MutableStateFlow<String?>(null)
     val actionFeedback: StateFlow<String?> = _actionFeedback.asStateFlow()
+
+    private val _publishedCatalogSnapshot = MutableStateFlow<PublicCatalogSnapshot?>(null)
+    val publishedCatalogSnapshot: StateFlow<PublicCatalogSnapshot?> = _publishedCatalogSnapshot.asStateFlow()
+
+    private val _isPublishingCatalog = MutableStateFlow(false)
+    val isPublishingCatalog: StateFlow<Boolean> = _isPublishingCatalog.asStateFlow()
+
+    private val _isGeneratingCatalogPdf = MutableStateFlow(false)
+    val isGeneratingCatalogPdf: StateFlow<Boolean> = _isGeneratingCatalogPdf.asStateFlow()
 
     private val _restockAlertBanner = MutableStateFlow<String?>(null)
     val restockAlertBanner: StateFlow<String?> = _restockAlertBanner.asStateFlow()
@@ -1117,7 +1132,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             KazitaSampleData.initialClients().filter { it.storeId == ownStore.id }.forEach { client ->
                 cloudRepo.saveClient(ownStore.id, client, isNew = true)
             }
-            cloudRepo.syncPublicCatalogForStore(ownStore, ownMembers, ownProducts)
+            cloudRepo.publishPublicCatalogSnapshot(ownStore, ownMembers, ownProducts)
         }
     }
 
@@ -1127,6 +1142,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         observedSubcollectionKey = key
         storeSubcollectionsJob?.cancel()
         storeSubcollectionsJob = viewModelScope.launch {
+            launch {
+                val res = cloudRepo.fetchPublicCatalogSnapshot(storeId)
+                if (res.isSuccess) {
+                    _publishedCatalogSnapshot.value = res.getOrNull()
+                }
+            }
             launch {
                 cloudRepo.observeProducts(storeId, isSellerOnly)
                     .catch { }
@@ -2112,10 +2133,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     memberId = ownMember.id,
                     whatsappPhone = normalizedDigits,
                     showContactInCatalog = showContactInCatalog,
-                    hideProfitInUi = effectiveHideProfit,
-                    isManager = user.role.isStoreManager,
-                    storeForPublicSync = store,
-                    membersForPublicSync = nextMembers.filter { it.storeId == store.id }
+                    hideProfitInUi = effectiveHideProfit
                 )
                 if (res.isFailure) {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu perfil en la nube."
@@ -2172,7 +2190,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     members = storeMembers,
                     products = storeProducts
                 )
-                if (res.isFailure) {
+                if (res.isSuccess) {
+                    val publishResult = res.getOrNull()
+                    if (publishResult != null) {
+                        _publishedCatalogSnapshot.value = publishResult.snapshot
+                        if (!publishResult.warningMessage.isNullOrBlank()) {
+                            _actionFeedback.value = publishResult.warningMessage
+                        }
+                    }
+                } else {
                     _stores.value = _stores.value.map { if (it.id == store.id) store else it }
                     persistLocal()
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar catálogo público."
@@ -2209,13 +2235,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _actionFeedback.value = "Marca y colores de '$cleanName' guardados."
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
-            val storeMembers = _members.value.filter { it.storeId == store.id }
             viewModelScope.launch {
                 cloudRepo.updateStoreBrandSettings(
                     store.id, cleanName, logoPresetId, customLogoUri,
                     paletteId, primaryColorHex, accentColorHex, useLogoColors
                 )
-                cloudRepo.syncPublicCatalogForStore(updated, storeMembers)
             }
         }
     }
@@ -2339,7 +2363,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _stores.value = _stores.value.map {
                         if (it.id == store.id) syncedStore else it
                     }
-                    cloudRepo.syncPublicCatalogForStore(syncedStore, nextMembers.filter { m -> m.storeId == store.id })
                     emitStoreAudit(store.id, "MEMBER_ADDED", savedMember.id, "${role.label} '$cleanName' (${savedMember.sellerCode}).")
                     persistLocal()
                     _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${savedMember.sellerCode})."
@@ -2403,7 +2426,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = _members.value.filterNot { it.id == memberId }
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersAfter)
                     val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
                     emitStoreAudit(
                         store.id,
@@ -2520,7 +2542,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             if (res.isSuccess) {
                                 _members.value = _members.value + newOwner
                                 _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-                                cloudRepo.syncPublicCatalogForStore(rebuiltStore, nextStoreMembers)
                                 emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
                                 persistLocal()
                                 _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
@@ -2622,7 +2643,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = allNextMembers
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, candidateMembers)
                     emitStoreAudit(
                         store.id,
                         "MEMBER_UPDATED",
@@ -2668,9 +2688,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
                 val res = cloudRepo.saveMember(store.id, updated, isNew = false)
-                if (res.isSuccess) {
-                    cloudRepo.syncPublicCatalogForStore(store, nextMembers.filter { it.storeId == store.id })
-                } else {
+                if (res.isFailure) {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar código en la nube."
                 }
             }
@@ -2742,7 +2760,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.isSuccess) {
                     _members.value = _members.value.map { if (it.id == memberId) updatedMember else it }
                     _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-                    cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersNow)
                     val movedCount = if (!updatedMember.active) movePendingPreOrdersToGeneralPool(store.id, target, user.email) else 0
                     emitStoreAudit(
                         store.id,
@@ -2813,7 +2830,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         if (res.isSuccess) {
                             _members.value = _members.value.filterNot { it.id == memberId }
                             _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
-                            cloudRepo.syncPublicCatalogForStore(rebuiltStore, storeMembersAfter)
                             val movedCount = movePendingPreOrdersToGeneralPool(store.id, target, user.email)
                             emitStoreAudit(store.id, "MEMBER_REMOVED", memberId, "${target.name} quitado de la tienda ($movedCount encargos al grupo general).")
                             persistLocal()
@@ -3273,6 +3289,164 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    fun buildCatalogShareText(
+        store: StoreSummary,
+        seller: StoreMember?
+    ): String {
+        val publicCatalogUrl = buildPublicCatalogUrl(store, seller)
+        return buildString {
+            append("¡Hola! Mira el catálogo actualizado de *${store.name}*.\n")
+            if (seller != null) {
+                append("Te atiende: *${seller.name}* (${seller.effectiveSellerCode()})\n")
+            }
+            append(publicCatalogUrl)
+        }
+    }
+
+    /**
+     * Publica el documento único `public_catalog/{storeId}` (solo Dueño/Admin/Superusuario)
+     * con una única escritura en Firestore y luego abre el menú compartir con el enlace.
+     * Un Vendedor no publica en Firestore; solo comparte el enlace si el catálogo ya está activo.
+     */
+    fun publishAndShareCatalog(
+        seller: StoreMember?,
+        onShareReady: (String) -> Unit
+    ) {
+        val user = _sessionUser.value ?: return
+        val store = resolveActiveUnblockedStore() ?: return
+        if (!store.publicCatalogEnabled) {
+            _actionFeedback.value = "Un dueño o admin debe activar el catálogo público en Ajustes antes de compartirlo."
+            return
+        }
+        val shareText = buildCatalogShareText(store, seller)
+
+        if (!user.role.isStoreManager) {
+            onShareReady(shareText)
+            return
+        }
+
+        val storeMembers = _members.value.filter { it.storeId == store.id }
+        val storeProducts = _products.value.filter { it.storeId == store.id }
+
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val localItems = storeProducts
+                .filter { it.active && it.visible }
+                .sortedBy { it.name.lowercase() }
+                .take(500)
+                .map { prod ->
+                    PublicCatalogSnapshotItem(
+                        id = prod.id,
+                        name = prod.name.trim().ifBlank { "Producto" }.take(80),
+                        category = prod.category.trim().ifBlank { "General" }.take(40),
+                        photoUrl = prod.photoUrl.trim().take(600),
+                        salePrice = prod.salePrice.coerceAtLeast(0.0),
+                        stock = prod.stock.coerceAtLeast(0),
+                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                    )
+                }
+            _publishedCatalogSnapshot.value = PublicCatalogSnapshot(
+                storeId = store.id,
+                storeCode = store.effectiveStoreCode(),
+                name = store.name,
+                active = store.active,
+                publicCatalogEnabled = store.publicCatalogEnabled,
+                expiresAtMs = store.expiresAtMs,
+                items = localItems,
+                updatedAtMs = nowMs
+            )
+            _actionFeedback.value = "Catálogo actualizado (${localItems.size} producto(s))."
+            onShareReady(shareText)
+            return
+        }
+
+        if (_isPublishingCatalog.value) return
+        _isPublishingCatalog.value = true
+        viewModelScope.launch {
+            try {
+                val res = cloudRepo.publishPublicCatalogSnapshot(
+                    store = store,
+                    members = storeMembers,
+                    products = storeProducts
+                )
+                if (res.isSuccess) {
+                    val publishResult = res.getOrNull()
+                    if (publishResult != null) {
+                        _publishedCatalogSnapshot.value = publishResult.snapshot
+                        _actionFeedback.value = publishResult.warningMessage
+                            ?: "Catálogo actualizado (${publishResult.snapshot.items.size} producto(s))."
+                    }
+                    onShareReady(shareText)
+                } else {
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo actualizar el catálogo público."
+                }
+            } finally {
+                _isPublishingCatalog.value = false
+            }
+        }
+    }
+
+    fun refreshPublishedCatalogSnapshot() {
+        val user = _sessionUser.value ?: return
+        val store = resolveActiveUnblockedStore() ?: return
+        if (!user.isCloudAuthenticated) return
+        viewModelScope.launch {
+            val res = cloudRepo.fetchPublicCatalogSnapshot(store.id)
+            if (res.isSuccess) {
+                _publishedCatalogSnapshot.value = res.getOrNull()
+            }
+        }
+    }
+
+    fun shareCatalogAsPdf(
+        context: Context,
+        seller: StoreMember?
+    ) {
+        val store = resolveActiveUnblockedStore() ?: return
+        if (_isGeneratingCatalogPdf.value) return
+        val existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id }
+        val snapshotToExport = existingSnapshot ?: PublicCatalogSnapshot(
+            storeId = store.id,
+            storeCode = store.effectiveStoreCode(),
+            name = store.name,
+            active = store.active,
+            publicCatalogEnabled = store.publicCatalogEnabled,
+            expiresAtMs = store.expiresAtMs,
+            items = _products.value
+                .filter { it.storeId == store.id && it.active && it.visible }
+                .sortedBy { it.name.lowercase() }
+                .map { prod ->
+                    PublicCatalogSnapshotItem(
+                        id = prod.id,
+                        name = prod.name,
+                        category = prod.category.ifBlank { "General" },
+                        photoUrl = prod.photoUrl,
+                        salePrice = prod.salePrice,
+                        stock = prod.stock.coerceAtLeast(0),
+                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                    )
+                },
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _isGeneratingCatalogPdf.value = true
+        viewModelScope.launch {
+            try {
+                val pdfFile = withContext(Dispatchers.IO) {
+                    CatalogPdfGenerator.generateCatalogPdf(
+                        context = context,
+                        snapshot = snapshotToExport,
+                        seller = seller
+                    )
+                }
+                CatalogPdfGenerator.shareCatalogPdf(context, pdfFile, store.name)
+            } catch (e: Exception) {
+                _actionFeedback.value = "No se pudo generar el PDF del catálogo: ${e.message ?: "error inesperado"}"
+            } finally {
+                _isGeneratingCatalogPdf.value = false
+            }
+        }
+    }
+
     fun buildCatalogShareWhatsappMessage(
         seller: StoreMember,
         products: List<KazitaProduct>
@@ -3293,9 +3467,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val hasWa = seller.showContactInCatalog && hasValidWhatsappNumber(seller.whatsappPhone)
         val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
         return buildString {
-            append("¡Hola! Mira el catálogo en vivo de *${store.name}* (Kazita).\n")
+            append("¡Hola! Mira el catálogo de *${store.name}* (Kazita).\n")
             append("Te atiende: *${seller.name}* (código ${seller.effectiveSellerCode()})\n")
-            append("Catálogo web interactivo:\n$publicCatalogUrl\n\n")
+            append("Catálogo web:\n$publicCatalogUrl\n\n")
             if (inStockLines.isNotBlank()) {
                 append("*Disponibles ahora:*\n$inStockLines\n\n")
             }
@@ -3305,7 +3479,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (hasWa) {
                 append("También puedes enviarme tu pedido por WhatsApp aquí:\n$waDirectLink")
             } else {
-                append("Ingresa al catálogo web para enviar tu encargo o contáctame por mensaje.")
+                append("Ingresa al catálogo web para enviar tu pedido por WhatsApp.")
             }
         }
     }

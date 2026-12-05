@@ -587,7 +587,7 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   );
 });
 
-test("Phase 6B Public Catalog: Public read (no login), manager-only write, and bounded unauthenticated orders creation", async () => {
+test("Phase 6B Public Catalog: Spark single-doc public read, manager-only publish, legacy items read-only, and orders disabled for public", async () => {
   const storeId = "store_public_test";
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
@@ -608,26 +608,52 @@ test("Phase 6B Public Catalog: Public read (no login), manager-only write, and b
       active: true,
       publicCatalogEnabled: true,
       expiresAtMs: futureMs(10),
+      ownerWhatsapp: "5491144445566",
       publicSellers: {
-        SOF777: { name: "Sofía", sellerCode: "SOF777", whatsappPhone: "" },
+        SOF777: { name: "Sofía", sellerId: "mem_s1", waDigits: "" },
       },
+      items: [
+        {
+          id: "item_vis",
+          name: "Termo",
+          category: "Bazar",
+          photoUrl: "",
+          salePrice: 24500,
+          stock: 6,
+          availabilityStatus: "DISPONIBLE",
+        },
+      ],
       updatedAtMs: Date.now() - 1000,
       updatedAt: pastDate(1000),
     });
+    // Legacy subcollection item kept for read-compatibility + cleanup tests
     await db.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").set({
       name: "Termo",
       category: "Bazar",
       photoUrl: "",
-      detectedColors: ["Verde"],
       salePrice: 24500,
       stock: 6,
       inStock: true,
       availabilityStatus: "DISPONIBLE",
       visible: true,
-      allowPreOrderWithoutStock: true,
-      preOrderDepositAmount: 5000,
       updatedAtMs: Date.now() - 1000,
       updatedAt: pastDate(1000),
+    });
+    await db.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_hist").set({
+      storeId,
+      storeCode: "PUB123",
+      productId: "item_vis",
+      productName: "Termo",
+      quantity: 2,
+      unitPrice: 24500,
+      customerName: "Lucía Gómez",
+      customerPhone: "5491155551234",
+      sellerCode: "SOF777",
+      notes: "Histórico",
+      statusRaw: "PENDIENTE",
+      sourceRaw: "PUBLIC_WEB",
+      createdAtMs: Date.now() - 500,
+      createdAt: pastDate(500),
     });
   });
 
@@ -636,11 +662,11 @@ test("Phase 6B Public Catalog: Public read (no login), manager-only write, and b
   const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
   const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
 
-  // Unauthenticated read succeeds without login
+  // Unauthenticated read succeeds on single doc AND legacy /items
   await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).get());
   await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).collection("items").get());
 
-  // Only Owner/Admin/Super can write public_catalog; Visitor and Seller fail
+  // Only Owner/Admin/Super can write public_catalog/{storeId}; Visitor and Seller fail
   await assertFails(visitorDb.collection("public_catalog").doc(storeId).set({ storeId, active: true }));
   await assertFails(sellerDb.collection("public_catalog").doc(storeId).update({ publicCatalogEnabled: false }));
   await assertSucceeds(
@@ -650,7 +676,36 @@ test("Phase 6B Public Catalog: Public read (no login), manager-only write, and b
       updatedAt: pastDate(200),
     })
   );
-  await assertSucceeds(
+
+  // Sensitive fields (unitCost, commission, fixedSellerProfit) are rejected inside public_catalog items
+  await assertFails(
+    ownerDb.collection("public_catalog").doc(storeId).update({
+      items: [
+        {
+          id: "item_bad",
+          name: "Termo",
+          category: "Bazar",
+          photoUrl: "",
+          salePrice: 24500,
+          stock: 6,
+          availabilityStatus: "DISPONIBLE",
+          unitCost: 10000,
+        },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(180),
+    })
+  );
+
+  // Legacy /items create/update MUST fail; delete succeeds only for store manager cleanup
+  await assertFails(
+    ownerDb.collection("public_catalog").doc(storeId).collection("items").doc("item_new").set({
+      name: "Mate",
+      salePrice: 12000,
+      stock: 5,
+    })
+  );
+  await assertFails(
     ownerDb.collection("public_catalog").doc(storeId).collection("items").doc("item_vis").update({
       stock: 5,
       updatedAtMs: Date.now(),
@@ -662,66 +717,34 @@ test("Phase 6B Public Catalog: Public read (no login), manager-only write, and b
   );
   await assertFails(visitorDb.collection("public_rate_limits").doc("bucket_1").get());
 
-  // Bounded unauthenticated order create succeeds when catalog is enabled
-  const validOrder = {
-    storeId,
-    storeCode: "PUB123",
-    productId: "item_vis",
-    productName: "Termo",
-    quantity: 2,
-    unitPrice: 24500,
-    customerName: "Lucía Gómez",
-    customerPhone: "5491155551234",
-    sellerCode: "SOF777",
-    notes: "Retiro tarde",
-    statusRaw: "PENDIENTE",
-    sourceRaw: "PUBLIC_WEB",
-    createdAtMs: Date.now() - 500,
-    createdAt: pastDate(500),
-  };
+  // Public orders creation is disabled (checkout moved to WhatsApp)
   const orderRef = visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1");
-  await assertSucceeds(orderRef.set(validOrder));
-
-  // Unauthenticated read, update, delete on orders MUST fail
+  await assertFails(
+    orderRef.set({
+      storeId,
+      storeCode: "PUB123",
+      productId: "item_vis",
+      productName: "Termo",
+      quantity: 2,
+      unitPrice: 24500,
+      customerName: "Lucía Gómez",
+      customerPhone: "5491155551234",
+      sellerCode: "SOF777",
+      notes: "Retiro tarde",
+      statusRaw: "PENDIENTE",
+      sourceRaw: "PUBLIC_WEB",
+      createdAtMs: Date.now() - 500,
+      createdAt: pastDate(500),
+    })
+  );
   await assertFails(orderRef.get());
   await assertFails(visitorDb.collection("public_catalog").doc(storeId).collection("orders").get());
-  await assertFails(orderRef.update({ statusRaw: "ENTREGADO" }));
-  await assertFails(orderRef.delete());
 
-  // Invalid / oversized / spoofed status order fails
-  await assertFails(
-    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_1").set({
-      ...validOrder,
-      statusRaw: "ENTREGADO",
-    })
-  );
-  await assertFails(
-    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_2").set({
-      ...validOrder,
-      quantity: 500,
-    })
-  );
-  await assertFails(
-    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_bad_3").set({
-      ...validOrder,
-      extraHackField: true,
-    })
-  );
-
-  // Store Owner & Admin CAN read orders; Seller CANNOT read or update/delete orders
-  await assertSucceeds(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1").get());
+  // Store Owner & Admin CAN still read historical orders; Seller CANNOT read or delete
+  await assertSucceeds(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_hist").get());
   await assertSucceeds(adminDb.collection("public_catalog").doc(storeId).collection("orders").get());
   await assertFails(sellerDb.collection("public_catalog").doc(storeId).collection("orders").get());
-  await assertFails(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_1").delete());
-
-  // Disable publicCatalogEnabled -> public order create denied, while catalog metadata read stays true
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("public_catalog").doc(storeId).update({ publicCatalogEnabled: false });
-  });
-  await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).get());
-  await assertFails(
-    visitorDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_disabled").set(validOrder)
-  );
+  await assertFails(ownerDb.collection("public_catalog").doc(storeId).collection("orders").doc("pub_order_hist").delete());
 });
 
 test("Phase 4: App announcements can be read by signed-in users and written ONLY by Superuser", async () => {
@@ -1175,7 +1198,7 @@ test("Quotas, Store validity lock, Owner vs Admin member permissions, hierarchy_
   await assertSucceeds(requesterDb.collection("team_notifications").doc("tn_hr_1").update({ read: true }));
 });
 
-test("Public Catalog creation, optional preOrderDepositAmount, private pinCode isolation, and Superuser single-batch cleanup", async () => {
+test("Public Catalog single-doc publish, private pinCode isolation, and Superuser single-batch cleanup", async () => {
   const path = require("path");
   const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
   const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
@@ -1210,48 +1233,40 @@ test("Public Catalog creation, optional preOrderDepositAmount, private pinCode i
   const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
   const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
 
-  const pubPayload = (storeId, storeCode, name, enabled) => ({
+  const singleDocPayload = (storeId, storeCode, name, enabled, itemsOverride) => ({
     storeId,
     storeCode,
     name,
     active: true,
     publicCatalogEnabled: enabled,
     expiresAtMs: futureMs(30),
+    ownerWhatsapp: "5491144445566",
     publicSellers: {
       CAMI789: { sellerId: "mem_s1", name: "Camila", waDigits: "" },
     },
+    items: itemsOverride || [
+      {
+        id: "prod_mate_1",
+        name: "Mate Acero",
+        category: "Bazar",
+        photoUrl: "",
+        salePrice: 24500,
+        stock: 4,
+        availabilityStatus: "DISPONIBLE",
+      },
+      {
+        id: "prod_termo_2",
+        name: "Termo Clásico",
+        category: "Bazar",
+        photoUrl: "",
+        salePrice: 31000,
+        stock: 2,
+        availabilityStatus: "POCO_STOCK",
+      },
+    ],
     updatedAtMs: Date.now(),
     updatedAt: pastDate(100),
   });
-  const itemPayloadWithDeposit = {
-    name: "Mate Acero",
-    category: "Bazar",
-    photoUrl: "",
-    detectedColors: ["Verde"],
-    salePrice: 24500,
-    stock: 4,
-    inStock: true,
-    availabilityStatus: "DISPONIBLE",
-    visible: true,
-    allowPreOrderWithoutStock: true,
-    preOrderDepositAmount: 5000,
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(100),
-  };
-  const itemPayloadWithoutDeposit = {
-    name: "Termo Clásico",
-    category: "Bazar",
-    photoUrl: "",
-    detectedColors: ["Negro"],
-    salePrice: 31000,
-    stock: 2,
-    inStock: true,
-    availabilityStatus: "POCO_STOCK",
-    visible: true,
-    allowPreOrderWithoutStock: false,
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(100),
-  };
 
   // 1) OWNER/ADMIN CANNOT write or delete showStockQuantityInCatalog or pinCode on stores/{storeId}
   await assertFails(
@@ -1293,7 +1308,7 @@ test("Public Catalog creation, optional preOrderDepositAmount, private pinCode i
   });
   await assertSucceeds(cleanupBatch.commit());
 
-  // 4) After cleanup, OWNER activates public catalog on legacyStoreId WITHOUT touching showStockQuantityInCatalog or pinCode
+  // 4) After cleanup, OWNER activates & publishes single-doc public catalog in 1 batch (without /items subcollection)
   const ownerBatch = ownerDb.batch();
   ownerBatch.update(ownerDb.collection("stores").doc(legacyStoreId), {
     publicCatalogEnabled: true,
@@ -1302,27 +1317,11 @@ test("Public Catalog creation, optional preOrderDepositAmount, private pinCode i
   });
   ownerBatch.set(
     ownerDb.collection("public_catalog").doc(legacyStoreId),
-    pubPayload(legacyStoreId, "LEG123", "Tienda Legacy", true)
-  );
-  ownerBatch.set(
-    ownerDb.collection("public_catalog").doc(legacyStoreId).collection("items").doc("prod_mate_1"),
-    itemPayloadWithDeposit
-  );
-  ownerBatch.set(
-    ownerDb.collection("public_catalog").doc(legacyStoreId).collection("items").doc("prod_termo_2"),
-    itemPayloadWithoutDeposit
+    singleDocPayload(legacyStoreId, "LEG123", "Tienda Legacy", true)
   );
   await assertSucceeds(ownerBatch.commit());
 
-  // Negative preOrderDepositAmount still fails
-  await assertFails(
-    ownerDb.collection("public_catalog").doc(legacyStoreId).collection("items").doc("prod_bad").set({
-      ...itemPayloadWithDeposit,
-      preOrderDepositAmount: -1,
-    })
-  );
-
-  // 5) ADMIN activates public catalog on freshStoreId cleanly
+  // 5) ADMIN publishes single-doc public catalog on freshStoreId cleanly
   const adminBatch = adminDb.batch();
   adminBatch.update(adminDb.collection("stores").doc(freshStoreId), {
     publicCatalogEnabled: true,
@@ -1331,13 +1330,26 @@ test("Public Catalog creation, optional preOrderDepositAmount, private pinCode i
   });
   adminBatch.set(
     adminDb.collection("public_catalog").doc(freshStoreId),
-    pubPayload(freshStoreId, "FRSH45", "Tienda Nueva", true)
-  );
-  adminBatch.set(
-    adminDb.collection("public_catalog").doc(freshStoreId).collection("items").doc("prod_nuevo_1"),
-    itemPayloadWithoutDeposit
+    singleDocPayload(freshStoreId, "FRSH45", "Tienda Nueva", true)
   );
   await assertSucceeds(adminBatch.commit());
+
+  // Negative stock or sensitive field in items[0] fails
+  await assertFails(
+    ownerDb.collection("public_catalog").doc(freshStoreId).set(
+      singleDocPayload(freshStoreId, "FRSH45", "Tienda Nueva", true, [
+        {
+          id: "prod_bad",
+          name: "Mate",
+          category: "Bazar",
+          photoUrl: "",
+          salePrice: 15000,
+          stock: -1,
+          availabilityStatus: "AGOTADO",
+        },
+      ])
+    )
+  );
 
   // 6) Private store pinCode in stores/{storeId}/private/data: OWNER/ADMIN read & write, SELLER DENIED
   await assertSucceeds(
@@ -1361,21 +1373,15 @@ test("Public Catalog creation, optional preOrderDepositAmount, private pinCode i
     })
   );
 
-  // 7) SELLER CANNOT activate or create public_catalog
-  const sellerBatch = sellerDb.batch();
-  sellerBatch.update(sellerDb.collection("stores").doc(freshStoreId), {
-    publicCatalogEnabled: false,
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(50),
-  });
-  sellerBatch.set(
-    sellerDb.collection("public_catalog").doc(freshStoreId),
-    pubPayload(freshStoreId, "FRSH45", "Tienda Nueva", false)
+  // 7) SELLER CANNOT activate or publish public_catalog
+  await assertFails(
+    sellerDb.collection("public_catalog").doc(freshStoreId).set(
+      singleDocPayload(freshStoreId, "FRSH45", "Tienda Nueva", false)
+    )
   );
-  await assertFails(sellerBatch.commit());
 });
 
-test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER rules, and direct public web orders", async () => {
+test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER rules, and disabled public orders", async () => {
   const path = require("path");
   const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
   const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
@@ -1402,7 +1408,9 @@ test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER
       active: true,
       publicCatalogEnabled: true,
       expiresAtMs: futureMs(30),
+      ownerWhatsapp: "",
       publicSellers: {},
+      items: [],
       updatedAtMs: Date.now(),
       updatedAt: pastDate(60),
     });
@@ -1474,8 +1482,8 @@ test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER
   await assertSucceeds(sellerDb.collection("team_notifications").doc("tn_seller_direct").get());
   await assertSucceeds(sellerDb.collection("team_notifications").doc("tn_seller_direct").update({ read: true }));
 
-  // Public catalog web writes directly to public_catalog/{storeId}/orders without Cloud Functions
-  await assertSucceeds(
+  // Public catalog web cannot write public_catalog/{storeId}/orders (checkout goes directly via WhatsApp)
+  await assertFails(
     anonDb.collection("public_catalog").doc(numPinStoreId).collection("orders").doc("pub_order_spark_1").set({
       storeId: numPinStoreId,
       storeCode: "NUM432",
@@ -1495,125 +1503,100 @@ test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER
   );
 });
 
-test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER rules, and direct public web orders", async () => {
-  const path = require("path");
-  const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
-  const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
-  const firebaseCompat = firebaseCompatMod.default || firebaseCompatMod;
-  require(require.resolve("firebase/compat/firestore", { paths: [rutDir] }));
-  const FieldValue = firebaseCompat.firestore.FieldValue;
-
-  const numPinStoreId = "store_num_pin";
+test("Member whatsappPhone self-update works for OWNER, ADMIN, SELLER, and legacy member docs missing newer fields", async () => {
+  const storeId = "store_legacy_members";
+  const legacySellerEmail = "Legacy.Seller@Gmail.com";
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await db.collection("stores").doc(numPinStoreId).set({
-      ...buildStoreDoc({
-        storeCode: "NUM432",
-        name: "Tienda Pin Numérico",
-        publicCatalogEnabled: true,
-      }),
-      pinCode: 4321,
-      showStockQuantityInCatalog: false,
-    });
-    await db.collection("public_catalog").doc(numPinStoreId).set({
-      storeId: numPinStoreId,
-      storeCode: "NUM432",
-      name: "Tienda Pin Numérico",
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        storeCode: "MEM999",
+        sellerEmails: [legacySellerEmail.toLowerCase()],
+        currentSellersCount: 1,
+        memberEmails: [OWNER_MODA_EMAIL, ADMIN_MODA_EMAIL, legacySellerEmail.toLowerCase()],
+      })
+    );
+    // Owner with standard doc
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, { uid: "uid-owner", email: OWNER_MODA_EMAIL, roleRaw: "OWNER", sellerCode: "OWN001" })
+    );
+    // Admin with legacy doc (missing createdAt, sellerCode, todaySalesTotal, empty uid)
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin_old").set({
+      storeId,
+      uid: "",
+      name: "Admin Antiguo",
+      email: ADMIN_MODA_EMAIL,
+      roleRaw: "ADMIN",
+      whatsappPhone: "",
       active: true,
-      publicCatalogEnabled: true,
-      expiresAtMs: futureMs(30),
-      publicSellers: {},
-      updatedAtMs: Date.now(),
-      updatedAt: pastDate(60),
+      enabled: true,
     });
-    await db.collection("team_notifications").doc("tn_all_spark").set({
-      type: "SUPERUSER_DIRECT",
-      priority: "IMPORTANT",
-      targetMode: "ALL",
-      targetEmail: "",
-      senderEmail: SUPERUSER_EMAIL,
-      senderName: "Kazita",
-      senderUid: "uid-super",
-      title: "Aviso Spark global",
-      body: "Todo funciona sin Cloud Functions",
-      actionUrl: "",
-      requiredVersionCode: 0,
-      read: false,
-      createdAtMs: Date.now(),
-      createdAt: pastDate(60),
-    });
-    await db.collection("team_notifications").doc("tn_seller_direct").set({
-      type: "SUPERUSER_DIRECT",
-      priority: "INFO",
-      targetMode: "USER",
-      targetEmail: SELLER_MODA_EMAIL,
-      senderEmail: SUPERUSER_EMAIL,
-      senderName: "Kazita",
-      senderUid: "uid-super",
-      title: "Aviso directo vendedor",
-      body: "Mensaje puntual",
-      actionUrl: "",
-      requiredVersionCode: 0,
-      read: false,
-      createdAtMs: Date.now(),
-      createdAt: pastDate(60),
+    // Seller with legacy doc (mixed-case email, missing createdAt/catalogCode/todaySalesTotal, empty uid)
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_old").set({
+      storeId,
+      uid: "",
+      name: "Vendedor Antiguo",
+      email: legacySellerEmail,
+      roleRaw: "SELLER",
+      whatsappPhone: "",
+      active: true,
+      enabled: true,
     });
   });
 
-  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
-  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
   const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
-  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin-old", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const legacySellerDb = testEnv
+    .authenticatedContext("uid-seller-old", { email: legacySellerEmail.toLowerCase(), email_verified: true })
+    .firestore();
 
-  // Superuser migrates numeric legacy pinCode -> 4-char string in stores/{id}/private/data and strips legacy store fields
-  const cleanBatch = superDb.batch();
-  cleanBatch.set(
-    superDb.collection("stores").doc(numPinStoreId).collection("private").doc("data"),
-    { pinCode: "4321", updatedAtMs: Date.now(), updatedAt: pastDate(50) }
-  );
-  cleanBatch.update(superDb.collection("stores").doc(numPinStoreId), {
-    pinCode: FieldValue.delete(),
-    showStockQuantityInCatalog: FieldValue.delete(),
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(50),
-  });
-  await assertSucceeds(cleanBatch.commit());
-
-  // Subsequent owner update works cleanly without touching removed legacy fields
+  // Owner updates own whatsappPhone
   await assertSucceeds(
-    ownerDb.collection("stores").doc(numPinStoreId).update({
-      publicCatalogEnabled: true,
-      updatedAtMs: Date.now(),
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_owner").update({
+      uid: "uid-owner",
+      whatsappPhone: "5491144441111",
+      showContactInCatalog: true,
+      hideProfitInUi: false,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Legacy Admin updates own whatsappPhone even without createdAt/sellerCode/todaySalesTotal
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_old").update({
+      uid: "uid-admin-old",
+      whatsappPhone: "5491155552222",
+      showContactInCatalog: true,
+      hideProfitInUi: false,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Legacy Seller (mixed-case email + missing newer fields) reads & updates own whatsappPhone
+  await assertSucceeds(
+    legacySellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_old").get()
+  );
+  await assertSucceeds(
+    legacySellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_old").update({
+      uid: "uid-seller-old",
+      whatsappPhone: "5491166663333",
+      showContactInCatalog: true,
+      hideProfitInUi: true,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Seller still CANNOT modify roleRaw or another member's whatsappPhone
+  await assertFails(
+    legacySellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_old").update({
+      roleRaw: "ADMIN",
       updatedAt: pastDate(40),
     })
   );
-
-  // team_notifications: seller reads ALL broadcast + own USER doc, can mark own USER read remotely, cannot mutate shared ALL doc
-  await assertSucceeds(sellerDb.collection("team_notifications").doc("tn_all_spark").get());
-  await assertFails(sellerDb.collection("team_notifications").doc("tn_all_spark").update({ read: true }));
-  await assertSucceeds(sellerDb.collection("team_notifications").doc("tn_seller_direct").get());
-  await assertSucceeds(sellerDb.collection("team_notifications").doc("tn_seller_direct").update({ read: true }));
-
-  // Public catalog web writes directly to public_catalog/{storeId}/orders without Cloud Functions
-  await assertSucceeds(
-    anonDb.collection("public_catalog").doc(numPinStoreId).collection("orders").doc("pub_order_spark_1").set({
-      storeId: numPinStoreId,
-      storeCode: "NUM432",
-      productId: "prod_1",
-      productName: "Mate",
-      quantity: 2,
-      unitPrice: 12000,
-      customerName: "Cliente Web",
-      customerPhone: "5491155551234",
-      sellerCode: "",
-      notes: "Sin envío",
-      statusRaw: "PENDIENTE",
-      sourceRaw: "PUBLIC_WEB",
-      createdAtMs: Date.now(),
-      createdAt: pastDate(40),
+  await assertFails(
+    legacySellerDb.collection("stores").doc(storeId).collection("members").doc("mem_owner").update({
+      whatsappPhone: "5491100000000",
+      updatedAt: pastDate(40),
     })
   );
 });
-
-
-

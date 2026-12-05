@@ -12,4 +12,7 @@
     <cache-path
         name="shared_apk"
         path="shared_apk/" />
+    <cache-path
+        name="catalog_pdfs"
+        path="catalog_pdfs/" />
 </paths>
