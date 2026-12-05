@@ -45,7 +45,7 @@ service cloud.firestore {
 
     function isValidStoreSummary(data) {
       return data.keys().hasAll([
-               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active', 'publicCatalogEnabled',
+               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
                'maxOwners', 'maxAdmins', 'maxSellers',
                'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
                'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
@@ -71,7 +71,7 @@ service cloud.firestore {
              data.ownerName is string && data.ownerName.size() <= 60 &&
              data.ownerUid is string && data.ownerUid.size() <= 128 &&
              data.active is bool &&
-             data.publicCatalogEnabled is bool &&
+             (!('publicCatalogEnabled' in data) || data.publicCatalogEnabled is bool) &&
              data.maxOwners is int && data.maxOwners >= 1 && data.maxOwners <= 20 &&
              data.maxAdmins is int && data.maxAdmins >= 0 && data.maxAdmins <= 50 &&
              data.maxSellers is int && data.maxSellers >= 0 && data.maxSellers <= 150 &&
@@ -115,8 +115,8 @@ service cloud.firestore {
     }
 
     function isStoreNotExpiredData(s) {
-      return s.active == true &&
-             (s.expiresAtMs == 0 || request.time.toMillis() <= s.expiresAtMs);
+      return ('active' in s) && s.active == true &&
+             (!('expiresAtMs' in s) || !(s.expiresAtMs is int) || s.expiresAtMs == 0 || request.time.toMillis() <= s.expiresAtMs);
     }
 
     function isActiveStore(storeId) {
@@ -124,20 +124,49 @@ service cloud.firestore {
              isStoreNotExpiredData(storeDoc(storeId));
     }
 
+    function listHasEmailIgnoreCase(items, lowerEmail) {
+      return (items.size() > 0 && items[0] is string && items[0].lower() == lowerEmail) ||
+             (items.size() > 1 && items[1] is string && items[1].lower() == lowerEmail) ||
+             (items.size() > 2 && items[2] is string && items[2].lower() == lowerEmail);
+    }
+
+    function emailExactInList(s, listKey, lowerEmail, origEmail) {
+      return (listKey in s) && (s[listKey] is list) &&
+             (lowerEmail in s[listKey] || origEmail in s[listKey]);
+    }
+
+    function emailMatchInList(s, listKey, lowerEmail, origEmail) {
+      return (listKey in s) && (s[listKey] is list) &&
+             (lowerEmail in s[listKey] ||
+              origEmail in s[listKey] ||
+              listHasEmailIgnoreCase(s[listKey], lowerEmail));
+    }
+
+    function emailInStoreList(s, listKey, email) {
+      return (listKey in s) && (s[listKey] is list) &&
+             (email in s[listKey] ||
+              (request.auth != null && request.auth.token.email != null && request.auth.token.email in s[listKey]) ||
+              listHasEmailIgnoreCase(s[listKey], email));
+    }
+
     function isStoreOwnerInData(s, email) {
-      return s.ownerEmail == email || email in s.ownerEmails;
+      return (('ownerEmail' in s) && s.ownerEmail is string && s.ownerEmail.lower() == email) ||
+             emailMatchInList(s, 'ownerEmails', email, request.auth.token.email);
     }
 
     function isStoreAdminOnlyInData(s, email) {
-      return !isStoreOwnerInData(s, email) && email in s.adminEmails;
+      return !isStoreOwnerInData(s, email) &&
+             emailMatchInList(s, 'adminEmails', email, request.auth.token.email);
     }
 
     function isStoreManagerInData(s, email) {
-      return isStoreOwnerInData(s, email) || email in s.adminEmails;
+      return isStoreOwnerInData(s, email) ||
+             emailMatchInList(s, 'adminEmails', email, request.auth.token.email);
     }
 
     function isStoreSellerOnlyInData(s, email) {
-      return !isStoreManagerInData(s, email) && email in s.sellerEmails;
+      return !isStoreManagerInData(s, email) &&
+             emailMatchInList(s, 'sellerEmails', email, request.auth.token.email);
     }
 
     function isActiveStoreOwner(storeId) {
@@ -172,8 +201,114 @@ service cloud.firestore {
              isStoreSellerOnlyInData(storeDoc(storeId), authEmail());
     }
 
-    function isActiveStoreMember(storeId) {
-      return isActiveStoreManager(storeId) || isActiveStoreSellerOnly(storeId);
+    function isActiveStoreSellerList(storeId) {
+      return isSignedIn() &&
+             isActiveStore(storeId) &&
+             emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email);
+    }
+
+    function validStoreUpdateTimestamp() {
+      return request.resource.data.updatedAt is timestamp &&
+             request.resource.data.updatedAt <= request.time &&
+             (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+              (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0));
+    }
+
+    function isStoreManagerOrSuperOnDoc(prev) {
+      return isSuper() || (isStoreNotExpiredData(prev) && isStoreManagerInData(prev, authEmail()));
+    }
+
+    function canUpdateStoreAppearanceOrCleanup(next, changed) {
+      return (
+               (changed.hasOnly(['name', 'updatedAtMs', 'updatedAt']) &&
+                'name' in changed && next.name is string && next.name.size() >= 2 && next.name.size() <= 60) ||
+               (changed.hasOnly(['logoPresetId', 'customLogoUri', 'updatedAtMs', 'updatedAt']) &&
+                (!('logoPresetId' in changed) || (next.logoPresetId is string && next.logoPresetId.size() <= 40)) &&
+                (!('customLogoUri' in changed) || (next.customLogoUri is string && next.customLogoUri.size() <= 500))) ||
+               (changed.hasOnly(['paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors', 'updatedAtMs', 'updatedAt']) &&
+                (!('paletteId' in changed) || (next.paletteId is string && next.paletteId.size() <= 40)) &&
+                (!('primaryColorHex' in changed) || next.primaryColorHex is int) &&
+                (!('accentColorHex' in changed) || next.accentColorHex is int) &&
+                (!('useLogoColors' in changed) || next.useLogoColors is bool)) ||
+               (changed.hasAny(['pinCode', 'showStockQuantityInCatalog']) &&
+                changed.hasOnly(['pinCode', 'showStockQuantityInCatalog', 'updatedAtMs', 'updatedAt']) &&
+                !('pinCode' in next) &&
+                !('showStockQuantityInCatalog' in next))
+             ) &&
+             isStoreManagerOrSuperOnDoc(resource.data);
+    }
+
+    function storePrevCount(prev, countKey, listKey) {
+      return (countKey in prev && prev[countKey] is int)
+             ? prev[countKey]
+             : ((listKey in prev && prev[listKey] is list) ? prev[listKey].size() : 0);
+    }
+
+    function validRoleQuotaCount(next, prev, countKey, listKey, maxVal) {
+      return next[countKey] is int &&
+             next[countKey] >= 0 &&
+             (next[countKey] <= maxVal || next[countKey] < storePrevCount(prev, countKey, listKey)) &&
+             (next[countKey] - storePrevCount(prev, countKey, listKey)) in [-1, 0, 1];
+    }
+
+    function validRoleQuotaList(next, prev, listKey, maxVal) {
+      return next[listKey] is list &&
+             (next[listKey].size() <= maxVal ||
+              (listKey in prev && prev[listKey] is list && next[listKey].size() < prev[listKey].size()));
+    }
+
+    function canUpdateStoreTeam() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let next = request.resource.data;
+      let prev = resource.data;
+      let maxO = ('maxOwners' in prev && prev.maxOwners is int) ? prev.maxOwners : 20;
+      let maxA = ('maxAdmins' in prev && prev.maxAdmins is int) ? prev.maxAdmins : 50;
+      let maxS = ('maxSellers' in prev && prev.maxSellers is int) ? prev.maxSellers : 150;
+      return changed.size() > 0 &&
+             changed.hasOnly([
+               'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
+               'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             (!('memberEmails' in changed) ||
+              (next.memberEmails is list && next.memberEmails.size() >= 1 && next.memberEmails.size() <= 220)) &&
+             (!('ownerEmails' in changed) ||
+              (next.ownerEmails is list && next.ownerEmails.size() >= 1 && next.ownerEmails.size() <= maxO)) &&
+             (!('currentOwnersCount' in changed) ||
+              (next.currentOwnersCount is int && next.currentOwnersCount >= 1 &&
+               (next.currentOwnersCount <= maxO || next.currentOwnersCount < storePrevCount(prev, 'currentOwnersCount', 'ownerEmails')))) &&
+             (!('currentAdminsCount' in changed) || validRoleQuotaCount(next, prev, 'currentAdminsCount', 'adminEmails', maxA)) &&
+             (!('adminEmails' in changed) || validRoleQuotaList(next, prev, 'adminEmails', maxA)) &&
+             (!('currentSellersCount' in changed) || validRoleQuotaCount(next, prev, 'currentSellersCount', 'sellerEmails', maxS)) &&
+             (!('sellerEmails' in changed) || validRoleQuotaList(next, prev, 'sellerEmails', maxS)) &&
+             (
+               isSuper() ||
+               (isStoreNotExpiredData(prev) &&
+                (
+                  (isStoreOwnerInData(prev, authEmail()) && !changed.hasAny(['ownerEmails', 'currentOwnersCount'])) ||
+                  (changed.hasOnly(['sellerEmails', 'memberEmails', 'currentSellersCount', 'updatedAtMs', 'updatedAt']) &&
+                   emailMatchInList(prev, 'adminEmails', authEmail(), request.auth.token.email))
+                ))
+             );
+    }
+
+    function canSuperUpdateStore() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let next = request.resource.data;
+      return changed.size() > 0 &&
+             changed.hasOnly([
+               'active', 'maxOwners', 'maxAdmins', 'maxSellers',
+               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             isSuper() &&
+             (!('active' in changed) || next.active is bool) &&
+             (!('maxOwners' in changed) || (next.maxOwners is int && next.maxOwners >= 1 && next.maxOwners <= 20)) &&
+             (!('maxAdmins' in changed) || (next.maxAdmins is int && next.maxAdmins >= 0 && next.maxAdmins <= 50)) &&
+             (!('maxSellers' in changed) || (next.maxSellers is int && next.maxSellers >= 0 && next.maxSellers <= 150)) &&
+             (!('expiresAtMs' in changed) || (next.expiresAtMs is int && next.expiresAtMs >= 0)) &&
+             (!('expiryNotice5dSentForMs' in changed) || (next.expiryNotice5dSentForMs is int && next.expiryNotice5dSentForMs >= 0)) &&
+             (!('expiryNotice3dSentForMs' in changed) || (next.expiryNotice3dSentForMs is int && next.expiryNotice3dSentForMs >= 0));
     }
 
     function isValidUserAccessDoc(data, uid) {
@@ -239,82 +374,135 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function memberMatchesStoreQuotaState(data, storeId) {
-      let s = storeAfterDoc(storeId);
-      return s.currentOwnersCount >= 1 && s.currentOwnersCount <= s.maxOwners &&
-             s.currentAdminsCount >= 0 && s.currentAdminsCount <= s.maxAdmins &&
-             s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers &&
-             (!data.active ||
-              (data.roleRaw == 'OWNER' && data.email in s.ownerEmails) ||
-              (data.roleRaw == 'ADMIN' && data.email in s.adminEmails) ||
-              (data.roleRaw == 'SELLER' && data.email in s.sellerEmails));
+    function memberRoleRaw(data) {
+      return ('roleRaw' in data && data.roleRaw is string)
+             ? data.roleRaw.upper()
+             : (('role' in data && data.role is string) ? data.role.upper() : 'SELLER');
     }
 
-    function canUpdateMember(storeId, memberId) {
-      let hasStore = exists(/databases/$(database)/documents/stores/$(storeId));
-      let store = hasStore ? storeDoc(storeId) : {};
-      let isStoreActive = hasStore && isStoreNotExpiredData(store);
-      let email = isSignedIn() ? authEmail() : '';
-      let isOwner = isStoreActive && email != '' && isStoreOwnerInData(store, email);
-      let isAdmin = isStoreActive && email != '' && isStoreAdminOnlyInData(store, email);
-      let isManager = isOwner || isAdmin;
-      let isAnyMember = isManager || (isStoreActive && email != '' && email in store.sellerEmails);
+    function memberIsActive(data) {
+      return (!('active' in data) || data.active == true) &&
+             (!('enabled' in data) || data.enabled == true);
+    }
+
+    function memberMatchesStoreQuotaState(data, storeId) {
+      let s = storeAfterDoc(storeId);
+      let emailLower = ('email' in data && data.email is string) ? data.email.lower() : '';
+      let roleUp = memberRoleRaw(data);
+      return (!('currentOwnersCount' in s) || !('maxOwners' in s) || (s.currentOwnersCount >= 1 && s.currentOwnersCount <= s.maxOwners)) &&
+             (!('currentAdminsCount' in s) || !('maxAdmins' in s) || (s.currentAdminsCount >= 0 && s.currentAdminsCount <= s.maxAdmins)) &&
+             (!('currentSellersCount' in s) || !('maxSellers' in s) || (s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers)) &&
+             (!memberIsActive(data) ||
+              (roleUp == 'OWNER' && emailExactInList(s, 'ownerEmails', emailLower, data.email)) ||
+              (roleUp == 'ADMIN' && emailExactInList(s, 'adminEmails', emailLower, data.email)) ||
+              (roleUp == 'SELLER' && emailExactInList(s, 'sellerEmails', emailLower, data.email)));
+    }
+
+    function canCreateStoreMember(storeId) {
+      let d = request.resource.data;
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             (
+               isSuper() ||
+               (
+                 isStoreNotExpiredData(storeDoc(storeId)) &&
+                 (
+                   (d.roleRaw in ['ADMIN', 'SELLER'] && isStoreOwnerInData(storeDoc(storeId), authEmail())) ||
+                   (d.roleRaw == 'SELLER' && emailMatchInList(storeDoc(storeId), 'adminEmails', authEmail(), request.auth.token.email)) ||
+                   (d.email.lower() == authEmail() && d.uid == request.auth.uid &&
+                    ((d.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(storeId), authEmail())) ||
+                     (d.roleRaw == 'ADMIN' && emailMatchInList(storeDoc(storeId), 'adminEmails', authEmail(), request.auth.token.email)) ||
+                     (d.roleRaw == 'SELLER' && emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email))))
+                 )
+               )
+             );
+    }
+
+    function validChangedMemberFields(next, changed) {
+      return next.updatedAt is timestamp &&
+             next.updatedAt <= request.time &&
+             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+             (!('name' in changed) || (next.name is string && next.name.size() >= 2 && next.name.size() <= 60)) &&
+             (!('whatsappPhone' in changed) || (next.whatsappPhone is string && next.whatsappPhone.size() <= 20)) &&
+             (!('showContactInCatalog' in changed) || next.showContactInCatalog is bool) &&
+             (!('hideProfitInUi' in changed) || next.hideProfitInUi is bool) &&
+             (!('sellerCode' in changed) || (next.sellerCode is string && next.sellerCode.size() >= 4 && next.sellerCode.size() <= 16)) &&
+             (!('catalogCode' in changed) || (next.catalogCode is string && next.catalogCode.size() <= 30)) &&
+             (!('active' in changed) || next.active is bool) &&
+             (!('enabled' in changed) || next.enabled is bool) &&
+             (!('todaySalesTotal' in changed) || (next.todaySalesTotal is number && next.todaySalesTotal >= 0)) &&
+             (!('todayFixedProfitTotal' in changed) || (next.todayFixedProfitTotal is number && next.todayFixedProfitTotal >= 0));
+    }
+
+    function isSelfMemberDoc(data, memberId, email) {
+      return ('email' in data && data.email is string && data.email.lower() == email) ||
+             ('uid' in data && data.uid == request.auth.uid) ||
+             memberId == request.auth.uid;
+    }
+
+    function canMemberSelfUpdate(storeId, memberId, changed) {
+      return changed.hasOnly([
+               'uid', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
+               'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt'
+             ]) &&
+             (!('uid' in changed) ||
+              (request.resource.data.uid is string &&
+               request.resource.data.uid.size() <= 128 &&
+               (request.resource.data.uid == '' || request.resource.data.uid == request.auth.uid))) &&
+             isSelfMemberDoc(resource.data, memberId, authEmail()) &&
+             isActiveStore(storeId) &&
+             (memberIsActive(resource.data) ||
+              isStoreManagerInData(storeDoc(storeId), authEmail()) ||
+              emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email));
+    }
+
+    function canManagerUpdateMember(storeId, changed) {
+      return changed.hasOnly([
+               'uid', 'name', 'roleRaw', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
+               'sellerCode', 'catalogCode', 'active', 'enabled',
+               'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt'
+             ]) &&
+             (!('uid' in changed) || (request.resource.data.uid is string && request.resource.data.uid.size() <= 128)) &&
+             (!('roleRaw' in changed) || request.resource.data.roleRaw in ['OWNER', 'ADMIN', 'SELLER']) &&
+             (
+               isSuper() ||
+               (isActiveStore(storeId) &&
+                (
+                  (isStoreOwnerInData(storeDoc(storeId), authEmail()) &&
+                   (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
+                    (memberRoleRaw(resource.data) in ['ADMIN', 'SELLER'] &&
+                     (!('roleRaw' in changed) || request.resource.data.roleRaw in ['ADMIN', 'SELLER'])))) ||
+                  (emailMatchInList(storeDoc(storeId), 'adminEmails', authEmail(), request.auth.token.email) &&
+                   (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
+                    (memberRoleRaw(resource.data) == 'SELLER' &&
+                     !changed.hasAny(['roleRaw', 'sellerCode', 'catalogCode']))))
+                ))
+             );
+    }
+
+    function canUpdateStoreMemberDoc(storeId, memberId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      let isSelfDoc = (email != '' && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == email) ||
-                      ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
-                      memberId == request.auth.uid;
-      return (isAnyMember && isSelfDoc &&
-              changed.hasOnly([
-                'uid', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
-                'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAt'
-              ]) &&
-              (!('uid' in changed) ||
-               (request.resource.data.uid is string &&
-                request.resource.data.uid.size() <= 128 &&
-                (request.resource.data.uid == '' || request.resource.data.uid == request.auth.uid))) &&
-              (!('whatsappPhone' in changed) ||
-               (request.resource.data.whatsappPhone is string && request.resource.data.whatsappPhone.size() <= 20)) &&
-              (!('showContactInCatalog' in changed) ||
-               request.resource.data.showContactInCatalog is bool) &&
-              (!('hideProfitInUi' in changed) ||
-               request.resource.data.hideProfitInUi is bool) &&
-              (!('todaySalesTotal' in changed) ||
-               (request.resource.data.todaySalesTotal is number && request.resource.data.todaySalesTotal >= 0)) &&
-              (!('todayFixedProfitTotal' in changed) ||
-               (request.resource.data.todayFixedProfitTotal is number && request.resource.data.todayFixedProfitTotal >= 0)) &&
-              request.resource.data.updatedAt is timestamp &&
-              request.resource.data.updatedAt <= request.time) ||
-             (isManager &&
-              changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAt']) &&
-              (!('todaySalesTotal' in changed) ||
-               (request.resource.data.todaySalesTotal is number && request.resource.data.todaySalesTotal >= 0)) &&
-              (!('todayFixedProfitTotal' in changed) ||
-               (request.resource.data.todayFixedProfitTotal is number && request.resource.data.todayFixedProfitTotal >= 0)) &&
-              request.resource.data.updatedAt is timestamp &&
-              request.resource.data.updatedAt <= request.time) ||
-             (isValidStoreMemberDoc(request.resource.data, storeId) &&
-              request.resource.data.storeId == resource.data.storeId &&
-              request.resource.data.email == resource.data.email &&
-              request.resource.data.createdAt == resource.data.createdAt &&
-              memberMatchesStoreQuotaState(request.resource.data, storeId) &&
-              (
-                isSuper() ||
-                (isOwner &&
-                 resource.data.roleRaw in ['ADMIN', 'SELLER'] &&
-                 request.resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
-                (isAdmin &&
-                 resource.data.roleRaw == 'SELLER' &&
-                 request.resource.data.roleRaw == 'SELLER' &&
-                 request.resource.data.sellerCode == resource.data.sellerCode &&
-                 request.resource.data.catalogCode == resource.data.catalogCode)
-              ));
+      return changed.size() > 0 &&
+             validChangedMemberFields(request.resource.data, changed) &&
+             (canMemberSelfUpdate(storeId, memberId, changed) ||
+              canManagerUpdateMember(storeId, changed));
     }
 
     function storeQuotaBoundsAfterValid(storeId) {
-      let s = storeAfterDoc(storeId);
-      return s.currentOwnersCount >= 1 && s.currentOwnersCount <= s.maxOwners &&
-             s.currentAdminsCount >= 0 && s.currentAdminsCount <= s.maxAdmins &&
-             s.currentSellersCount >= 0 && s.currentSellersCount <= s.maxSellers;
+      let sAfter = storeAfterDoc(storeId);
+      let sBefore = storeDoc(storeId);
+      return (!('currentOwnersCount' in sAfter) || !('maxOwners' in sAfter) ||
+              (sAfter.currentOwnersCount is int && sAfter.currentOwnersCount >= 1 &&
+               (sAfter.currentOwnersCount <= sAfter.maxOwners ||
+                ('currentOwnersCount' in sBefore && sAfter.currentOwnersCount <= sBefore.currentOwnersCount)))) &&
+             (!('currentAdminsCount' in sAfter) || !('maxAdmins' in sAfter) ||
+              (sAfter.currentAdminsCount is int && sAfter.currentAdminsCount >= 0 &&
+               (sAfter.currentAdminsCount <= sAfter.maxAdmins ||
+                ('currentAdminsCount' in sBefore && sAfter.currentAdminsCount <= sBefore.currentAdminsCount)))) &&
+             (!('currentSellersCount' in sAfter) || !('maxSellers' in sAfter) ||
+              (sAfter.currentSellersCount is int && sAfter.currentSellersCount >= 0 &&
+               (sAfter.currentSellersCount <= sAfter.maxSellers ||
+                ('currentSellersCount' in sBefore && sAfter.currentSellersCount <= sBefore.currentSellersCount))));
     }
 
     function isValidCommissionMap(c) {
@@ -370,7 +558,7 @@ service cloud.firestore {
 
     function isValidPublicCatalogStore(data, storeId) {
       return data.keys().hasAll([
-               'storeId', 'storeCode', 'name', 'active', 'publicCatalogEnabled',
+               'storeId', 'storeCode', 'name', 'active',
                'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items',
                'updatedAtMs', 'updatedAt'
              ]) &&
@@ -383,7 +571,7 @@ service cloud.firestore {
              isValidStoreCode(data.storeCode) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              data.active is bool &&
-             data.publicCatalogEnabled is bool &&
+             (!('publicCatalogEnabled' in data) || data.publicCatalogEnabled is bool) &&
              data.expiresAtMs is int && data.expiresAtMs >= 0 &&
              data.publicSellers is map &&
              data.ownerWhatsapp is string && data.ownerWhatsapp.size() <= 20 &&
@@ -398,6 +586,7 @@ service cloud.firestore {
                data.items[0].stock is int && data.items[0].stock >= 0 &&
                data.items[0].salePrice is number && data.items[0].salePrice >= 0 &&
                !('unitCost' in data.items[0]) &&
+               !('stockValue' in data.items[0]) &&
                !('commission' in data.items[0]) &&
                !('fixedSellerProfit' in data.items[0]))) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
@@ -683,40 +872,22 @@ service cloud.firestore {
     // ==================== STORES ====================
     match /stores/{storeId} {
       allow get, list: if isSuper() ||
-                          (isSignedIn() && authEmail() in resource.data.memberEmails);
+                          (isSignedIn() && emailInStoreList(resource.data, 'memberEmails', authEmail()));
       allow create: if isValidId(storeId) &&
                        isSuper() &&
                        isValidStoreSummary(request.resource.data);
       allow delete: if isValidId(storeId) && isSuper();
-      allow update: if isSignedIn() &&
-                       isValidId(storeId) &&
-                       isValidStoreSummary(request.resource.data) &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
-                       (
-                         isSuper() ||
-                         (isStoreNotExpiredData(resource.data) &&
-                          isStoreOwnerInData(resource.data, authEmail()) &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                            'name', 'publicCatalogEnabled',
-                            'logoPresetId', 'customLogoUri',
-                            'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
-                            'adminEmails', 'sellerEmails', 'memberEmails',
-                            'currentAdminsCount', 'currentSellersCount',
-                            'updatedAtMs', 'updatedAt'
-                          ]) &&
-                          (request.resource.data.currentAdminsCount - resource.data.currentAdminsCount) in [-1, 0, 1] &&
-                          (request.resource.data.currentSellersCount - resource.data.currentSellersCount) in [-1, 0, 1]) ||
-                         (isStoreNotExpiredData(resource.data) &&
-                          isStoreAdminOnlyInData(resource.data, authEmail()) &&
-                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                            'name', 'publicCatalogEnabled',
-                            'logoPresetId', 'customLogoUri',
-                            'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors',
-                            'sellerEmails', 'memberEmails', 'currentSellersCount',
-                            'updatedAtMs', 'updatedAt'
-                          ]) &&
-                          (request.resource.data.currentSellersCount - resource.data.currentSellersCount) in [-1, 0, 1])
-                       );
+      allow update: if isSignedIn() && isValidId(storeId) && validStoreUpdateTimestamp() &&
+                       (canUpdateStoreAppearanceOrCleanup(request.resource.data, request.resource.data.diff(resource.data).affectedKeys()) ||
+                        canSuperUpdateStore());
+      allow update: if isSignedIn() && isValidId(storeId) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
+                         'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
+                         'updatedAtMs', 'updatedAt'
+                       ]) &&
+                       validStoreUpdateTimestamp() &&
+                       canUpdateStoreTeam();
 
       match /private/{docId} {
         allow get, list: if isValidId(storeId) &&
@@ -734,47 +905,34 @@ service cloud.firestore {
       match /members/{memberId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
-                            (isActiveStoreSellerOnly(storeId) &&
-                             (('email' in resource.data && resource.data.email is string && resource.data.email.lower() == authEmail()) ||
+                            (isActiveStore(storeId) &&
+                             memberIsActive(resource.data) &&
+                             (('email' in resource.data && resource.data.email is string &&
+                               (resource.data.email == authEmail() || resource.data.email.lower() == authEmail())) ||
                               ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
                               memberId == request.auth.uid));
         allow create: if isValidId(memberId) &&
                          isValidStoreMemberDoc(request.resource.data, storeId) &&
-                         memberMatchesStoreQuotaState(request.resource.data, storeId) &&
-                         (
-                           isSuper() ||
-                           (isActiveStoreOwner(storeId) &&
-                            request.resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
-                           (isActiveStoreAdminOnly(storeId) &&
-                            request.resource.data.roleRaw == 'SELLER') ||
-                           (isSignedIn() &&
-                            isActiveStore(storeId) &&
-                            request.resource.data.email == authEmail() &&
-                            request.resource.data.uid == request.auth.uid &&
-                            (
-                              (request.resource.data.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(storeId), authEmail())) ||
-                              (request.resource.data.roleRaw == 'ADMIN' && isStoreAdminOnlyInData(storeDoc(storeId), authEmail())) ||
-                              (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(storeId), authEmail()))
-                            ))
-                         );
-        allow update: if request.auth != null &&
+                         canCreateStoreMember(storeId) &&
+                         memberMatchesStoreQuotaState(request.resource.data, storeId);
+        allow update: if isSignedIn() &&
                          isValidId(memberId) &&
-                         canUpdateMember(storeId, memberId);
+                         canUpdateStoreMemberDoc(storeId, memberId);
         allow delete: if isValidId(memberId) &&
-                         storeQuotaBoundsAfterValid(storeId) &&
                          (
                            isSuper() ||
                            (isActiveStoreOwner(storeId) &&
-                            resource.data.roleRaw in ['ADMIN', 'SELLER']) ||
+                            memberRoleRaw(resource.data) in ['ADMIN', 'SELLER']) ||
                            (isActiveStoreAdminOnly(storeId) &&
-                            resource.data.roleRaw == 'SELLER')
-                         );
+                            memberRoleRaw(resource.data) == 'SELLER')
+                         ) &&
+                         storeQuotaBoundsAfterValid(storeId);
       }
 
       match /products/{productId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
-                            (isActiveStoreSellerOnly(storeId) && resource.data.visible == true);
+                            (isActiveStoreSellerList(storeId) && resource.data.visible == true);
         allow create: if isValidId(productId) &&
                          isValidProductDoc(request.resource.data, storeId) &&
                          (
@@ -790,17 +948,23 @@ service cloud.firestore {
                            isSuper() ||
                            isActiveStoreOwner(storeId) ||
                            (isActiveStoreAdminOnly(storeId) &&
-                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock) ||
-                           (isActiveStoreSellerOnly(storeId) &&
-                            resource.data.active == true &&
-                            resource.data.visible == true &&
-                            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                              'stock', 'inStock', 'updatedAt', 'updatedAtMs'
-                            ]) &&
-                            request.resource.data.stock < resource.data.stock &&
-                            request.resource.data.stock >= 0 &&
-                            request.resource.data.inStock == (request.resource.data.stock > 0))
+                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock)
                          );
+        allow update: if isValidId(productId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'stock', 'inStock', 'updatedAt', 'updatedAtMs'
+                         ]) &&
+                         resource.data.active == true &&
+                         resource.data.visible == true &&
+                         request.resource.data.stock is int &&
+                         request.resource.data.stock < resource.data.stock &&
+                         request.resource.data.stock >= 0 &&
+                         request.resource.data.inStock == (request.resource.data.stock > 0) &&
+                         request.resource.data.updatedAtMs is int &&
+                         request.resource.data.updatedAtMs >= 0 &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         isActiveStoreSellerOnly(storeId);
         allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
 
         match /private/{docId} {
@@ -820,24 +984,24 @@ service cloud.firestore {
       match /sales/{saleId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
-                            (isActiveStoreSellerOnly(storeId) && resource.data.sellerEmail == authEmail());
+                            (isActiveStoreSellerList(storeId) && resource.data.sellerEmail == authEmail());
         allow create: if isValidId(saleId) &&
                          isValidSaleDoc(request.resource.data, storeId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) && request.resource.data.sellerEmail == authEmail()));
+                          (isActiveStoreSellerList(storeId) && request.resource.data.sellerEmail == authEmail()));
         allow update, delete: if false;
       }
 
       match /pre_orders/{preOrderId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
-                            (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfPreOrder(resource.data));
+                            (isActiveStoreSellerList(storeId) && isSellerOwnerOfPreOrder(resource.data));
         allow create: if isValidId(preOrderId) &&
                          isValidPreOrderDoc(request.resource.data, storeId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) &&
+                          (isActiveStoreSellerList(storeId) &&
                            request.resource.data.vendedorId == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(preOrderId) &&
@@ -846,7 +1010,7 @@ service cloud.firestore {
                          request.resource.data.createdAt == resource.data.createdAt &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) &&
+                          (isActiveStoreSellerList(storeId) &&
                            isSellerOwnerOfPreOrder(resource.data) &&
                            request.resource.data.vendedorId == resource.data.vendedorId &&
                            request.resource.data.sellerEmail == resource.data.sellerEmail &&
@@ -858,12 +1022,12 @@ service cloud.firestore {
         // Regla estricta: vendedor solo lee, crea, edita y elimina clientes con createdBy == su uid; dueño/admin/super ven todos los de la tienda.
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
-                            (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfClient(resource.data));
+                            (isActiveStoreSellerList(storeId) && isSellerOwnerOfClient(resource.data));
         allow create: if isValidId(clientId) &&
                          isValidClientDoc(request.resource.data, storeId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) &&
+                          (isActiveStoreSellerList(storeId) &&
                            request.resource.data.createdBy == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(clientId) &&
@@ -872,7 +1036,7 @@ service cloud.firestore {
                          request.resource.data.createdAt == resource.data.createdAt &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) &&
+                          (isActiveStoreSellerList(storeId) &&
                            isSellerOwnerOfClient(resource.data) &&
                            request.resource.data.createdBy == resource.data.createdBy &&
                            request.resource.data.vendedorId == resource.data.vendedorId &&
@@ -881,7 +1045,7 @@ service cloud.firestore {
         allow delete: if isValidId(clientId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerOnly(storeId) && isSellerOwnerOfClient(resource.data)));
+                          (isActiveStoreSellerList(storeId) && isSellerOwnerOfClient(resource.data)));
       }
 
       match /audit_logs/{logId} {

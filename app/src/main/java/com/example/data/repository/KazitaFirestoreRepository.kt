@@ -152,7 +152,12 @@ class KazitaFirestoreRepository(context: Context) {
             put("providerInfo", JSONArray(providerInfoList))
         }
 
+        val errorCodeName = (rootError as? FirebaseFirestoreException)?.code?.name ?: "UNKNOWN"
+        val isPermissionDenied =
+            (rootError as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+
         val errorInfoJson = JSONObject().apply {
+            put("code", errorCodeName)
             put("error", rootError.message ?: rootError.toString())
             put("operationType", operationType.value)
             put("path", path)
@@ -162,8 +167,33 @@ class KazitaFirestoreRepository(context: Context) {
         }
 
         val jsonString = errorInfoJson.toString()
+        if (isPermissionDenied) {
+            Log.e(
+                "KazitaFirestorePermission",
+                "PERMISSION_DENIED op=${operationType.value} ruta=${path ?: "<desconocida>"} uid=${currentUser?.uid} email=${currentUser?.email}: ${rootError.message}"
+            )
+        }
         Log.e("FirestoreError", "Firestore Error: $jsonString")
         return jsonString
+    }
+
+    private fun wrapFirestoreFailure(
+        exception: Throwable,
+        operationType: OperationType,
+        path: String?
+    ): Throwable {
+        val json = handleFirestoreError(exception, operationType, path)
+        val rootFs = generateSequence(exception) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return if (rootFs?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            KazitaFirestoreWriteException(
+                "PERMISSION_DENIED en ${operationType.value} ($path): ${rootFs.message ?: "sin permisos"}",
+                exception
+            )
+        } else {
+            KazitaFirestoreWriteException(json, exception)
+        }
     }
 
     private fun resolveWebClientId(): String? {
@@ -1488,7 +1518,7 @@ class KazitaFirestoreRepository(context: Context) {
             "ownerName" to store.ownerName.trim().take(60),
             "ownerUid" to store.ownerUid.ifBlank { if (ownerEmail == requireVerifiedEmail()) requireUserId() else "" },
             "active" to store.active,
-            "publicCatalogEnabled" to store.publicCatalogEnabled,
+            "publicCatalogEnabled" to true,
             "maxOwners" to store.maxOwners.coerceIn(1, 20),
             "maxAdmins" to store.maxAdmins.coerceIn(0, 50),
             "maxSellers" to store.maxSellers.coerceIn(0, 150),
@@ -1628,8 +1658,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
         }
     }
 
@@ -1735,7 +1764,7 @@ class KazitaFirestoreRepository(context: Context) {
             "storeCode" to cleanCode,
             "name" to cleanName,
             "active" to store.active,
-            "publicCatalogEnabled" to store.publicCatalogEnabled,
+            "publicCatalogEnabled" to true,
             "expiresAtMs" to store.expiresAtMs.coerceAtLeast(0L),
             "ownerWhatsapp" to ownerWhatsapp,
             "publicSellers" to publicSellersMap,
@@ -1784,7 +1813,7 @@ class KazitaFirestoreRepository(context: Context) {
             storeCode = cleanCode,
             name = cleanName,
             active = store.active,
-            publicCatalogEnabled = store.publicCatalogEnabled,
+            publicCatalogEnabled = true,
             expiresAtMs = store.expiresAtMs.coerceAtLeast(0L),
             ownerWhatsapp = ownerWhatsapp,
             publicSellers = publicSellersModels,
@@ -1913,7 +1942,7 @@ class KazitaFirestoreRepository(context: Context) {
                     storeCode = snap.getString("storeCode").orEmpty(),
                     name = snap.getString("name").orEmpty(),
                     active = snap.getBoolean("active") ?: true,
-                    publicCatalogEnabled = snap.getBoolean("publicCatalogEnabled") ?: false,
+                    publicCatalogEnabled = snap.getBoolean("publicCatalogEnabled") ?: true,
                     expiresAtMs = snap.getLong("expiresAtMs") ?: 0L,
                     ownerWhatsapp = snap.getString("ownerWhatsapp").orEmpty(),
                     publicSellers = sellers,
@@ -1929,65 +1958,21 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun updateStorePublicCatalogSettings(
-        store: StoreSummary,
-        publicCatalogEnabled: Boolean,
-        members: List<StoreMember>,
-        products: List<KazitaProduct>
-    ): Result<CatalogPublishResult> {
-        val storeRef = db.collection("stores").document(store.id)
-        val pubRef = db.collection("public_catalog").document(store.id)
-        val batchWritePaths = listOf(storeRef.path, pubRef.path)
-        return try {
-            requireUserId()
-            val resolvedMembers = if (members.isNotEmpty()) {
-                members
-            } else {
-                runCatching {
-                    storeRef.collection("members").get().await()
-                        .toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.getOrDefault(emptyList())
-            }
-            val nowMs = System.currentTimeMillis()
-            val updatedStore = store.copy(
-                publicCatalogEnabled = publicCatalogEnabled,
-                updatedAtMs = nowMs
-            )
-            val (pubPayload, publishResult) = buildSingleDocPublicCatalog(
-                store = updatedStore,
-                members = resolvedMembers,
-                products = products,
-                nowMs = nowMs
-            )
-            val batch = db.batch()
-            batch.update(
-                storeRef,
-                mapOf(
-                    "publicCatalogEnabled" to publicCatalogEnabled,
-                    "updatedAtMs" to nowMs,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            batch.set(pubRef, pubPayload)
-            batch.commit().await()
-            Result.success(publishResult)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val json = handleFirestoreError(e, OperationType.WRITE, batchWritePaths.joinToString(";"))
-            Result.failure(KazitaFirestoreWriteException(json, e))
+    suspend fun updateStoreName(
+        storeId: String,
+        name: String
+    ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        val cleanName = name.trim().take(60)
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("El nombre debe tener al menos 2 caracteres."))
         }
-    }
-
-    suspend fun updateStorePublicCatalogEnabled(storeId: String, enabled: Boolean): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
         return try {
             requireUserId()
-            val nowMs = System.currentTimeMillis()
-            storeRef.update(
+            db.document(docPath).update(
                 mapOf(
-                    "publicCatalogEnabled" to enabled,
-                    "updatedAtMs" to nowMs,
+                    "name" to cleanName,
+                    "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -1995,16 +1980,36 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, storeRef.path)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
         }
     }
 
-    suspend fun updateStoreBrandSettings(
+    suspend fun updateStoreLogo(
         storeId: String,
-        name: String,
         logoPresetId: String,
-        customLogoUri: String,
+        customLogoUri: String
+    ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        return try {
+            requireUserId()
+            db.document(docPath).update(
+                mapOf(
+                    "logoPresetId" to logoPresetId.take(40),
+                    "customLogoUri" to customLogoUri.take(500),
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    suspend fun updateStorePaletteAndColors(
+        storeId: String,
         paletteId: String,
         primaryColorHex: Long,
         accentColorHex: Long,
@@ -2015,10 +2020,7 @@ class KazitaFirestoreRepository(context: Context) {
             requireUserId()
             db.document(docPath).update(
                 mapOf(
-                    "name" to name.trim().take(60),
-                    "logoPresetId" to logoPresetId,
-                    "customLogoUri" to customLogoUri.take(500),
-                    "paletteId" to paletteId,
+                    "paletteId" to paletteId.take(40),
                     "primaryColorHex" to primaryColorHex,
                     "accentColorHex" to accentColorHex,
                     "useLogoColors" to useLogoColors,
@@ -2030,8 +2032,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
         }
     }
 
@@ -2157,8 +2158,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, memberRef.path)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.WRITE, "${memberRef.path};${storeRef.path}"))
         }
     }
 
@@ -2272,8 +2272,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, memberRef.path)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.WRITE, "${memberRef.path};${storeRef.path}"))
         }
     }
 
@@ -2296,15 +2295,18 @@ class KazitaFirestoreRepository(context: Context) {
                 if (!memberSnap.exists()) {
                     throw IllegalStateException("Integrante no encontrado ($memberId).")
                 }
-                val actualRoleRaw = memberSnap.getString("roleRaw").orEmpty()
-                if (actualRoleRaw != expectedRole.name) {
-                    throw IllegalStateException("El rol del integrante ($actualRoleRaw) no coincide con ${expectedRole.name}.")
+                val rawRole = (memberSnap.getString("roleRaw") ?: memberSnap.getString("role"))
+                    ?.trim()
+                    ?.uppercase()
+                    .orEmpty()
+                    .ifBlank { StoreMemberRole.SELLER.name }
+                if (rawRole != expectedRole.name) {
+                    throw IllegalStateException("El rol del integrante ($rawRole) no coincide con ${expectedRole.name}.")
                 }
 
                 val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
                 val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
 
-                val currentCount = (storeSnap.getLong(countField) ?: 0L).toInt()
                 val isActive = memberSnap.getBoolean("active") ?: true
                 val cleanEmail = memberSnap.getString("email")?.trim()?.lowercase().orEmpty()
 
@@ -2316,6 +2318,7 @@ class KazitaFirestoreRepository(context: Context) {
                 val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
 
                 val currentRoleEmails = if (expectedRole == StoreMemberRole.ADMIN) adminEmails else sellerEmails
+                val currentCount = (storeSnap.getLong(countField) ?: currentRoleEmails.size.toLong()).toInt()
                 val wasInList = cleanEmail in currentRoleEmails
                 val nextRoleEmails = currentRoleEmails.filterNot { it == cleanEmail }
                 val nextCount = if (isActive || wasInList) (currentCount - 1).coerceAtLeast(0) else currentCount
@@ -2342,8 +2345,32 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, memberRef.path)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.DELETE, "${memberRef.path};${storeRef.path}"))
+        }
+    }
+
+    suspend fun updateMemberSellerCode(
+        storeId: String,
+        memberId: String,
+        newCode: String
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
+        val cleanCode = newCode.trim().uppercase().take(16)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "sellerCode" to cleanCode,
+                    "catalogCode" to cleanCode,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docRef.path))
         }
     }
 
@@ -2389,6 +2416,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "enabled" to member.enabled,
                         "todaySalesTotal" to member.todaySalesTotal,
                         "todayFixedProfitTotal" to member.todayFixedProfitTotal,
+                        "updatedAtMs" to System.currentTimeMillis(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -2397,8 +2425,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath))
         }
     }
 
@@ -2411,7 +2438,7 @@ class KazitaFirestoreRepository(context: Context) {
     ): Result<Unit> {
         val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
         val docPath = docRef.path
-        val normalizedDigits = sanitizeWhatsappNumber(whatsappPhone)
+        val normalizedDigits = sanitizeWhatsappNumber(whatsappPhone).take(20)
         return try {
             val uid = requireUserId()
             docRef.update(
@@ -2420,6 +2447,7 @@ class KazitaFirestoreRepository(context: Context) {
                     "whatsappPhone" to normalizedDigits,
                     "showContactInCatalog" to showContactInCatalog,
                     "hideProfitInUi" to hideProfitInUi,
+                    "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -2427,19 +2455,31 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
         }
     }
 
-    suspend fun updateOwnMemberWhatsapp(storeId: String, memberId: String, whatsappPhone: String): Result<Unit> =
-        updateOwnMemberProfile(
-            storeId = storeId,
-            memberId = memberId,
-            whatsappPhone = whatsappPhone,
-            showContactInCatalog = false,
-            hideProfitInUi = false
-        )
+    suspend fun updateOwnMemberWhatsapp(storeId: String, memberId: String, whatsappPhone: String): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
+        val docPath = docRef.path
+        val normalizedDigits = sanitizeWhatsappNumber(whatsappPhone).take(20)
+        return try {
+            val uid = requireUserId()
+            docRef.update(
+                mapOf(
+                    "uid" to uid,
+                    "whatsappPhone" to normalizedDigits,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
 
     // ==================== PRODUCTS, TRANSACTIONS, SALES, PRE-ORDERS, CLIENTS, AUDIT ====================
 
@@ -2731,7 +2771,51 @@ class KazitaFirestoreRepository(context: Context) {
     }
 
     /**
-     * Migración única de Superusuario (`isSuper()`):
+     * Limpieza idempotente por tienda (puede ejecutarla Dueño, Admin o Superusuario):
+     * elimina `showStockQuantityInCatalog` y `pinCode` de `stores/{storeId}` en un batch
+     * y resguarda `pinCode` en `stores/{storeId}/private/data` si no existe allí aún.
+     */
+    suspend fun cleanupLegacyStoreFieldsForStore(storeId: String): Result<Boolean> {
+        val storeRef = db.collection("stores").document(storeId)
+        return try {
+            requireUserId()
+            val doc = storeRef.get().await()
+            if (!doc.exists()) return Result.success(false)
+            val hasLegacyStockFlag = doc.contains("showStockQuantityInCatalog")
+            val hasLegacyPin = doc.contains("pinCode")
+            if (!hasLegacyStockFlag && !hasLegacyPin) {
+                return Result.success(false)
+            }
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+            val updates = mutableMapOf<String, Any>(
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (hasLegacyStockFlag) {
+                updates["showStockQuantityInCatalog"] = FieldValue.delete()
+            }
+            if (hasLegacyPin) {
+                val rawPin = doc.get("pinCode")?.toString().orEmpty()
+                val privateRef = storeRef.collection("private").document("data")
+                val privSnap = runCatching { privateRef.get().await() }.getOrNull()
+                if (privSnap == null || !privSnap.exists()) {
+                    batch.set(privateRef, buildStorePrivatePayload(pinCode = rawPin, nowMs = nowMs))
+                }
+                updates["pinCode"] = FieldValue.delete()
+            }
+            batch.update(storeRef, updates)
+            batch.commit().await()
+            Result.success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.WRITE, storeRef.path))
+        }
+    }
+
+    /**
+     * Migración global de Superusuario (`isSuper()`):
      * elimina campos legados (`showStockQuantityInCatalog` y `pinCode`) de todos los `stores/{storeId}`
      * existentes en un batch y resguarda `pinCode` en `stores/{storeId}/private/data`.
      */
@@ -2765,7 +2849,10 @@ class KazitaFirestoreRepository(context: Context) {
                     if (hasLegacyPin) {
                         val rawPin = doc.get("pinCode")?.toString().orEmpty()
                         val privateRef = doc.reference.collection("private").document("data")
-                        batch.set(privateRef, buildStorePrivatePayload(pinCode = rawPin, nowMs = nowMs))
+                        val privSnap = runCatching { privateRef.get().await() }.getOrNull()
+                        if (privSnap == null || !privSnap.exists()) {
+                            batch.set(privateRef, buildStorePrivatePayload(pinCode = rawPin, nowMs = nowMs))
+                        }
                         updates["pinCode"] = FieldValue.delete()
                     }
                     batch.update(doc.reference, updates)
@@ -2778,8 +2865,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "stores")
-            Result.failure(e)
+            Result.failure(wrapFirestoreFailure(e, OperationType.WRITE, "stores"))
         }
     }
 

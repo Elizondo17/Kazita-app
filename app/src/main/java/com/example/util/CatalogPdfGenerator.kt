@@ -380,7 +380,20 @@ object CatalogPdfGenerator {
                 }
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
-            BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts)
+            val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts) ?: return null
+            val maxThumbDim = targetSizePx.coerceAtMost(96)
+            if (decoded.width <= maxThumbDim && decoded.height <= maxThumbDim) {
+                decoded
+            } else {
+                val scale = maxThumbDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
+                if (scaled !== decoded && !decoded.isRecycled) {
+                    decoded.recycle()
+                }
+                scaled
+            }
         }.getOrNull()
     }
 }

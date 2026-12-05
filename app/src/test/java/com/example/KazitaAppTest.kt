@@ -265,30 +265,34 @@ class KazitaAppTest {
     }
 
     @Test
-    fun phase6B_ownerOnlySellerCodeRegenerationPublicCatalogToggleAndReassignmentAudits() {
-        // Seller CANNOT toggle publicCatalogEnabled
+    fun phase6B_ownerOnlySellerCodeRegenerationAlwaysActiveCatalogAndReassignmentAudits() {
+        // Seller CANNOT publish catalog snapshot or edit store metadata
         viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.MODA_SUR_STORE_ID, "mem_diego")
         ShadowLooper.idleMainLooper()
-        assertFalse(viewModel.updateStorePublicCatalogEnabled(false))
+        assertFalse(viewModel.publishCatalogSnapshotOnly())
+        assertFalse(viewModel.updateStoreName("Nombre Prohibido"))
 
-        // Admin CANNOT regenerate sellerCode, CAN toggle publicCatalogEnabled
+        // Admin CANNOT regenerate sellerCode, CAN publish catalog snapshot and edit store logo
         viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertFalse(viewModel.regenerateSellerCode("mem_diego"))
-        assertTrue(viewModel.updateStorePublicCatalogEnabled(false))
+        assertTrue(viewModel.publishCatalogSnapshotOnly())
+        assertTrue(viewModel.updateStoreLogo("kazita_boutique", ""))
         ShadowLooper.idleMainLooper()
-        assertFalse(viewModel.activeStore.value!!.publicCatalogEnabled)
+        assertEquals("kazita_boutique", viewModel.activeStore.value!!.logoPresetId)
 
-        // Owner CAN regenerate sellerCode & re-enable publicCatalogEnabled
+        // Owner CAN regenerate sellerCode & independently edit store name / palette
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
         ShadowLooper.idleMainLooper()
         val oldCode = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }.effectiveSellerCode()
         assertTrue(viewModel.regenerateSellerCode("mem_diego"))
         val newCode = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }.effectiveSellerCode()
         assertTrue(newCode.length >= 6 && newCode != oldCode)
-        assertTrue(viewModel.updateStorePublicCatalogEnabled(true))
+        assertTrue(viewModel.updateStoreName("Moda Sur Renovada"))
+        assertTrue(viewModel.updateStorePaletteAndColors("modelo_2", 0xFF1E3A8AL, 0xFF0EA5E9L, false))
         ShadowLooper.idleMainLooper()
-        assertTrue(viewModel.activeStore.value!!.publicCatalogEnabled)
+        assertEquals("Moda Sur Renovada", viewModel.activeStore.value!!.name)
+        assertEquals("modelo_2", viewModel.activeStore.value!!.paletteId)
 
         // Reassign pre-order & client on Kazita Central emits audit logs visible only to Superuser
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)

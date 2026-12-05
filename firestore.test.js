@@ -368,10 +368,10 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
   const seller1Db = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
 
-  // 1) Owner CAN toggle publicCatalogEnabled, regenerate sellerCode, and toggle allowPreOrderWithoutStock
+  // 1) Owner CAN edit store name independently, regenerate sellerCode, and toggle allowPreOrderWithoutStock
   await assertSucceeds(
     ownerDb.collection("stores").doc(storeId).update({
-      publicCatalogEnabled: false,
+      name: "Moda Sur Centro",
       updatedAtMs: Date.now(),
       updatedAt: pastDate(200),
     })
@@ -391,10 +391,10 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
     })
   );
 
-  // 2) Admin CAN toggle publicCatalogEnabled, CANNOT set removed showStockQuantityInCatalog, CANNOT regenerate sellerCode or toggle allowPreOrderWithoutStock; Seller CANNOT toggle publicCatalogEnabled
+  // 2) Admin CAN edit store logoPresetId, CANNOT set removed showStockQuantityInCatalog or publicCatalogEnabled, CANNOT regenerate sellerCode or toggle allowPreOrderWithoutStock; Seller CANNOT edit store
   await assertSucceeds(
     adminDb.collection("stores").doc(storeId).update({
-      publicCatalogEnabled: true,
+      logoPresetId: "kazita_boutique",
       updatedAtMs: Date.now(),
       updatedAt: pastDate(150),
     })
@@ -408,7 +408,7 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   );
   await assertFails(
     seller1Db.collection("stores").doc(storeId).update({
-      publicCatalogEnabled: false,
+      name: "Intento Vendedor",
       updatedAtMs: Date.now(),
       updatedAt: pastDate(150),
     })
@@ -1268,15 +1268,7 @@ test("Public Catalog single-doc publish, private pinCode isolation, and Superuse
     updatedAt: pastDate(100),
   });
 
-  // 1) OWNER/ADMIN CANNOT write or delete showStockQuantityInCatalog or pinCode on stores/{storeId}
-  await assertFails(
-    ownerDb.collection("stores").doc(legacyStoreId).update({
-      publicCatalogEnabled: true,
-      showStockQuantityInCatalog: FieldValue.delete(),
-      updatedAtMs: Date.now(),
-      updatedAt: pastDate(100),
-    })
-  );
+  // 1) OWNER/ADMIN CANNOT set/restore showStockQuantityInCatalog or pinCode on stores/{storeId}
   await assertFails(
     ownerDb.collection("stores").doc(freshStoreId).update({
       pinCode: "9999",
@@ -1284,10 +1276,17 @@ test("Public Catalog single-doc publish, private pinCode isolation, and Superuse
       updatedAt: pastDate(100),
     })
   );
-
-  // 2) Legacy store doc with showStockQuantityInCatalog + pinCode fails OWNER update until Superuser cleans it in 1 batch
   await assertFails(
-    ownerDb.collection("stores").doc(legacyStoreId).update({
+    adminDb.collection("stores").doc(freshStoreId).update({
+      showStockQuantityInCatalog: true,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 2) OWNER/ADMIN CANNOT write publicCatalogEnabled directly on stores (el catálogo siempre está activo)
+  await assertFails(
+    ownerDb.collection("stores").doc(freshStoreId).update({
       publicCatalogEnabled: true,
       updatedAtMs: Date.now(),
       updatedAt: pastDate(100),
@@ -1308,31 +1307,19 @@ test("Public Catalog single-doc publish, private pinCode isolation, and Superuse
   });
   await assertSucceeds(cleanupBatch.commit());
 
-  // 4) After cleanup, OWNER activates & publishes single-doc public catalog in 1 batch (without /items subcollection)
-  const ownerBatch = ownerDb.batch();
-  ownerBatch.update(ownerDb.collection("stores").doc(legacyStoreId), {
-    publicCatalogEnabled: true,
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(100),
-  });
-  ownerBatch.set(
-    ownerDb.collection("public_catalog").doc(legacyStoreId),
-    singleDocPayload(legacyStoreId, "LEG123", "Tienda Legacy", true)
+  // 4) OWNER publishes single-doc public catalog directly (1 write to public_catalog/{storeId}, sin tocar stores)
+  await assertSucceeds(
+    ownerDb.collection("public_catalog").doc(legacyStoreId).set(
+      singleDocPayload(legacyStoreId, "LEG123", "Tienda Legacy", true)
+    )
   );
-  await assertSucceeds(ownerBatch.commit());
 
   // 5) ADMIN publishes single-doc public catalog on freshStoreId cleanly
-  const adminBatch = adminDb.batch();
-  adminBatch.update(adminDb.collection("stores").doc(freshStoreId), {
-    publicCatalogEnabled: true,
-    updatedAtMs: Date.now(),
-    updatedAt: pastDate(100),
-  });
-  adminBatch.set(
-    adminDb.collection("public_catalog").doc(freshStoreId),
-    singleDocPayload(freshStoreId, "FRSH45", "Tienda Nueva", true)
+  await assertSucceeds(
+    adminDb.collection("public_catalog").doc(freshStoreId).set(
+      singleDocPayload(freshStoreId, "FRSH45", "Tienda Nueva", true)
+    )
   );
-  await assertSucceeds(adminBatch.commit());
 
   // Negative stock or sensitive field in items[0] fails
   await assertFails(
@@ -1467,10 +1454,10 @@ test("Spark mode: numeric legacy pinCode cleanup, team_notifications ALL vs USER
   });
   await assertSucceeds(cleanBatch.commit());
 
-  // Subsequent owner update works cleanly without touching removed legacy fields
+  // Subsequent owner partial update (store name) works cleanly without touching removed legacy fields
   await assertSucceeds(
     ownerDb.collection("stores").doc(numPinStoreId).update({
-      publicCatalogEnabled: true,
+      name: "Tienda Pin Limpia",
       updatedAtMs: Date.now(),
       updatedAt: pastDate(40),
     })
@@ -1600,3 +1587,265 @@ test("Member whatsappPhone self-update works for OWNER, ADMIN, SELLER, and legac
     })
   );
 });
+
+test("Realistic legacy docs (missing optional fields, extra legacy fields, over-quota, mixed-case emails): independent partial updates and deletes succeed without PERMISSION_DENIED", async () => {
+  const path = require("path");
+  const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
+  const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
+  const firebaseCompat = firebaseCompatMod.default || firebaseCompatMod;
+  require(require.resolve("firebase/compat/firestore", { paths: [rutDir] }));
+  const FieldValue = firebaseCompat.firestore.FieldValue;
+
+  const storeId = "store_malformed_real";
+  const mixedOwnerEmail = "Dueno.Real@Gmail.com";
+  const mixedAdminEmail = "Admin.Real@Gmail.com";
+  const mixedSellerEmail = "Vendedor.Real@Gmail.com";
+  const secondSellerEmail = "Vendedor2.Real@Gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    // Tienda realista legada: faltan ownerUid/createdAt/useLogoColors/expiryNotice*,
+    // tiene campos extra/legados (pinCode, showStockQuantityInCatalog, customExtraField),
+    // correos con mayúsculas, y contadores desfasados + sobre-cupo legado (3 > maxSellers 2)
+    await db.collection("stores").doc(storeId).set({
+      name: "Tienda Legada Real",
+      storeCode: "REAL99",
+      ownerEmail: mixedOwnerEmail,
+      ownerName: "Dueño Real",
+      active: true,
+      maxOwners: 1,
+      maxAdmins: 1,
+      maxSellers: 2,
+      currentOwnersCount: 2, // desfasado respecto a ownerEmails (1)
+      currentAdminsCount: 1,
+      currentSellersCount: 3, // sobre cupo legado (3 > maxSellers 2)
+      ownerEmails: [mixedOwnerEmail],
+      adminEmails: [mixedAdminEmail],
+      sellerEmails: [mixedSellerEmail, secondSellerEmail],
+      memberEmails: [mixedOwnerEmail, mixedAdminEmail, mixedSellerEmail, secondSellerEmail],
+      expiresAtMs: 0,
+      pinCode: "7788",
+      showStockQuantityInCatalog: false,
+      customExtraField: "legacy-metadata-v1",
+      updatedAtMs: Date.now() - 10000,
+    });
+
+    // Miembros legados: sin createdAt/sellerCode/todaySalesTotal, usando `role` en minúscula en vez de `roleRaw`, correos con mayúsculas
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner_real").set({
+      storeId,
+      name: "Dueño Real",
+      email: mixedOwnerEmail,
+      role: "owner",
+      active: true,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin_real").set({
+      storeId,
+      name: "Admin Real",
+      email: mixedAdminEmail,
+      roleRaw: "ADMIN",
+      active: true,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").set({
+      storeId,
+      name: "Vendedor Uno",
+      email: mixedSellerEmail,
+      role: "seller",
+      active: true,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_2").set({
+      storeId,
+      name: "Vendedor Dos",
+      email: secondSellerEmail,
+      roleRaw: "SELLER",
+      active: true,
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-own-r", { email: mixedOwnerEmail.toLowerCase(), email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-adm-r", { email: mixedAdminEmail.toLowerCase(), email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-sel-r", { email: mixedSellerEmail.toLowerCase(), email_verified: true }).firestore();
+
+  // (a) Cambiar whatsappPhone (partial update) funciona para OWNER, ADMIN, SELLER y Superuser
+  //     incluso con emails en mayúsculas, campos legados y faltantes en el miembro
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_owner_real").update({
+      uid: "uid-own-r",
+      whatsappPhone: "5491111111111",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(30),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_real").update({
+      uid: "uid-adm-r",
+      whatsappPhone: "5491122222222",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(30),
+    })
+  );
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").update({
+      uid: "uid-sel-r",
+      whatsappPhone: "5491133333333",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(30),
+    })
+  );
+
+  // (b) OWNER limpia campos legados en 1 batch (sin depender del Superuser)
+  const ownerCleanup = ownerDb.batch();
+  ownerCleanup.set(
+    ownerDb.collection("stores").doc(storeId).collection("private").doc("data"),
+    { pinCode: "7788", updatedAtMs: Date.now(), updatedAt: pastDate(30) },
+    { merge: true }
+  );
+  ownerCleanup.update(ownerDb.collection("stores").doc(storeId), {
+    pinCode: FieldValue.delete(),
+    showStockQuantityInCatalog: FieldValue.delete(),
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(30),
+  });
+  await assertSucceeds(ownerCleanup.commit());
+
+  // (c) Ediciones independientes de tienda (nombre, logo, paleta+colores) funcionan con doc legado/incompleto
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).update({
+      name: "Tienda Legada Editada",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).update({
+      logoPresetId: "kazita_boutique",
+      customLogoUri: "",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).update({
+      paletteId: "modelo_2",
+      primaryColorHex: 0xFF1E3A8A,
+      accentColorHex: 0xFF0EA5E9,
+      useLogoColors: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+  // SELLER NO puede editar tienda ni cuotas
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).update({
+      name: "Hack Seller",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+  // OWNER/ADMIN NO pueden cambiar cupos/vencimiento (solo Superuser)
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      maxSellers: 99,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      maxSellers: 5,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(25),
+    })
+  );
+
+  // (d) Eliminar vendedor en transacción (sobre-cupo previo, role:'seller' en minúscula, email mixto) funciona para OWNER/ADMIN
+  const ownerDelSellerBatch = ownerDb.batch();
+  ownerDelSellerBatch.delete(ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_1"));
+  ownerDelSellerBatch.update(ownerDb.collection("stores").doc(storeId), {
+    currentSellersCount: 2,
+    sellerEmails: [secondSellerEmail],
+    memberEmails: [mixedOwnerEmail, mixedAdminEmail, secondSellerEmail],
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(20),
+  });
+  await assertSucceeds(ownerDelSellerBatch.commit());
+
+  const adminDelSellerBatch = adminDb.batch();
+  adminDelSellerBatch.delete(adminDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_2"));
+  adminDelSellerBatch.update(adminDb.collection("stores").doc(storeId), {
+    currentSellersCount: 1,
+    sellerEmails: [],
+    memberEmails: [mixedOwnerEmail, mixedAdminEmail],
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(15),
+  });
+  await assertSucceeds(adminDelSellerBatch.commit());
+
+  // (e) Publicar catálogo único sin switch publicCatalogEnabled en store ni en payload
+  await assertSucceeds(
+    ownerDb.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "REAL99",
+      name: "Tienda Legada Editada",
+      active: true,
+      expiresAtMs: 0,
+      ownerWhatsapp: "5491111111111",
+      publicSellers: {},
+      items: [
+        {
+          id: "prod_1",
+          name: "Gorra",
+          category: "Ropa",
+          photoUrl: "",
+          salePrice: 15000,
+          stock: 6,
+          availabilityStatus: "DISPONIBLE",
+        },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+  // Rechaza costo/stockValue en public_catalog
+  await assertFails(
+    ownerDb.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "REAL99",
+      name: "Tienda Legada Editada",
+      active: true,
+      expiresAtMs: 0,
+      ownerWhatsapp: "5491111111111",
+      publicSellers: {},
+      items: [
+        {
+          id: "prod_1",
+          name: "Gorra",
+          category: "Ropa",
+          photoUrl: "",
+          salePrice: 15000,
+          stock: 6,
+          unitCost: 8000,
+          availabilityStatus: "DISPONIBLE",
+        },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+  // SELLER nunca escribe public_catalog
+  await assertFails(
+    sellerDb.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "REAL99",
+      name: "Hack",
+      active: true,
+      expiresAtMs: 0,
+      ownerWhatsapp: "",
+      publicSellers: {},
+      items: [],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+});
+

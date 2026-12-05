@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -123,71 +122,6 @@ fun ShareKazitaStoreCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Compartir Kazita", color = brand.onPrimary, fontWeight = FontWeight.Bold)
             }
-        }
-    }
-}
-
-@Composable
-fun OwnerPublicCatalogCard(
-    store: StoreSummary,
-    onTogglePublicCatalog: (Boolean) -> Unit
-) {
-    val brand = LocalKazitaBrand.current
-    val publicUrl = "${KazitaSampleData.effectivePublicCatalogBaseUrl()}?tienda=${store.effectiveStoreCode()}"
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = brand.surface),
-        border = BorderStroke(1.dp, brand.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Public, contentDescription = null, tint = brand.accent, modifier = Modifier.size(20.dp))
-                    Column {
-                        Text(
-                            text = "Catálogo Público Web",
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.5.sp
-                        )
-                        Text(
-                            text = if (store.publicCatalogEnabled) {
-                                "Activo • Tus vendedores pueden compartir su enlace"
-                            } else {
-                                "Desactivado • Los enlaces públicos no reciben encargos"
-                            },
-                            color = brand.textMuted,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                }
-                Switch(
-                    checked = store.publicCatalogEnabled,
-                    onCheckedChange = onTogglePublicCatalog,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = brand.accent
-                    ),
-                    modifier = Modifier.testTag("owner_public_catalog_switch")
-                )
-            }
-            Text(
-                text = "Enlace general: $publicUrl",
-                color = brand.textSecondary,
-                fontSize = 11.sp
-            )
         }
     }
 }

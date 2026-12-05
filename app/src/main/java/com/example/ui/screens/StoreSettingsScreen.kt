@@ -404,11 +404,7 @@ fun StoreSettingsScreen(
                         }
                         Button(
                             onClick = {
-                                viewModel.updateOwnMemberProfile(
-                                    newPhone = myWhatsapp,
-                                    showContactInCatalog = myShowContactInCatalog,
-                                    hideProfitInUi = myHideProfitInUi
-                                )
+                                viewModel.updateOwnWhatsappPhone(myWhatsapp)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                             shape = RoundedCornerShape(12.dp),
@@ -419,7 +415,7 @@ fun StoreSettingsScreen(
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Guardar Preferencias", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Guardar WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -434,18 +430,6 @@ fun StoreSettingsScreen(
                     shareUrl = viewModel.buildAppShareUrl(),
                     onShareClick = {
                         sharePlainText(context, viewModel.buildAppShareText(), "Compartir Kazita")
-                    }
-                )
-            }
-        }
-
-        // 4. Catálogo Público Web (Dueños y Administradores)
-        if (isAdmin) {
-            item {
-                OwnerPublicCatalogCard(
-                    store = currentStore,
-                    onTogglePublicCatalog = { enabled ->
-                        viewModel.updateStorePublicCatalogEnabled(enabled)
                     }
                 )
             }
@@ -475,7 +459,7 @@ fun StoreSettingsScreen(
             }
         }
 
-        // 6. Store Identity, Logo Picker & Palettes (No PIN field!)
+        // 5. Nombre de Tienda independiente + Logo independiente + Paleta independiente
         if (isAdmin) {
             item {
                 Card(
@@ -489,7 +473,59 @@ fun StoreSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Marca y Logo de tu Tienda",
+                            text = "Nombre de tu Tienda",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        OutlinedTextField(
+                            value = storeName,
+                            onValueChange = { storeName = it },
+                            label = { Text("Nombre editable del comercio") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_store_name_input")
+                        )
+                        Button(
+                            onClick = { viewModel.updateStoreName(storeName) },
+                            colors = ButtonDefaults.buttonColors(containerColor = previewPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_store_name_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Save,
+                                contentDescription = null,
+                                tint = LogoColorExtractor.contrastingContentColor(previewPrimary),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Guardar Nombre",
+                                color = LogoColorExtractor.contrastingContentColor(previewPrimary),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Logo de tu Tienda",
                             color = brand.textPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
@@ -535,16 +571,6 @@ fun StoreSettingsScreen(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = storeName,
-                            onValueChange = { storeName = it },
-                            label = { Text("Nombre editable del comercio") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_store_name_input")
-                        )
-
                         Text("Logos de ejemplo:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(
                             modifier = Modifier
@@ -571,6 +597,34 @@ fun StoreSettingsScreen(
                                     )
                                 )
                             }
+                        }
+
+                        Button(
+                            onClick = {
+                                viewModel.updateStoreLogo(
+                                    logoPresetId = logoPresetId,
+                                    customLogoUri = customLogoUri
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = previewPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_store_logo_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Save,
+                                contentDescription = null,
+                                tint = LogoColorExtractor.contrastingContentColor(previewPrimary),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Guardar Logo",
+                                color = LogoColorExtractor.contrastingContentColor(previewPrimary),
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -714,10 +768,7 @@ fun StoreSettingsScreen(
 
                         Button(
                             onClick = {
-                                viewModel.updateStoreBrandSettings(
-                                    name = storeName,
-                                    logoPresetId = logoPresetId,
-                                    customLogoUri = customLogoUri,
+                                viewModel.updateStorePaletteAndColors(
                                     paletteId = paletteId,
                                     primaryColorHex = primaryHex,
                                     accentColorHex = accentHex,
@@ -729,7 +780,7 @@ fun StoreSettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 50.dp)
-                                .testTag("save_brand_settings_button")
+                                .testTag("save_store_palette_button")
                         ) {
                             Icon(
                                 Icons.Default.Save,
@@ -739,7 +790,7 @@ fun StoreSettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Guardar Cambios de Tienda",
+                                text = "Guardar Paleta y Colores",
                                 color = LogoColorExtractor.contrastingContentColor(previewAccent),
                                 fontWeight = FontWeight.Bold
                             )

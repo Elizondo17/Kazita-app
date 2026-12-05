@@ -433,13 +433,13 @@
         .then(function (rows) {
           var first = Array.isArray(rows) ? rows.find(function (x) { return x.document; }) : null;
           if (!first) {
-            renderBlocked("Catálogo no disponible o tienda vencida / suspendida.");
+            renderBlocked("Catálogo todavía no publicado por la tienda.");
             return null;
           }
           activeStore = decodeDoc(first.document);
           var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
-          if (!activeStore.active || !activeStore.publicCatalogEnabled || isExpired) {
-            renderBlocked("Catálogo público desactivado o tienda vencida / suspendida.");
+          if (!activeStore.active || isExpired) {
+            renderBlocked("Catálogo no disponible: tienda vencida o suspendida.");
             return null;
           }
 

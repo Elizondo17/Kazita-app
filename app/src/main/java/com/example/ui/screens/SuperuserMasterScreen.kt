@@ -548,7 +548,7 @@ private fun StoreQuotaCard(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "Código tienda: ${store.effectiveStoreCode()} • Catálogo web: ${if (store.publicCatalogEnabled) "Activo" else "Oculto"}",
+                        text = "Código tienda: ${store.effectiveStoreCode()}",
                         color = brand.textMuted,
                         fontSize = 11.sp
                     )

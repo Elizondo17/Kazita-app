@@ -379,7 +379,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 ownerName = o.optString("ownerName", ""),
                 ownerUid = o.optString("ownerUid", ""),
                 active = o.optBoolean("active", true),
-                publicCatalogEnabled = o.optBoolean("publicCatalogEnabled", false),
+                publicCatalogEnabled = o.optBoolean("publicCatalogEnabled", true),
                 maxOwners = o.optInt("maxOwners", 2),
                 maxAdmins = o.optInt("maxAdmins", 2),
                 maxSellers = o.optInt("maxSellers", 5),

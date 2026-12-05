@@ -23,8 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.PublicOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -246,147 +246,123 @@ fun LiveCatalogScreen(
                             }
                         }
 
-                        if (!currentStore.publicCatalogEnabled) {
-                            Surface(
-                                color = Color.White.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
+                        if (isManagerRole) {
+                            Button(
+                                onClick = { viewModel.publishCatalogSnapshotOnly() },
+                                enabled = !isPublishingCatalog,
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("public_catalog_disabled_banner")
+                                    .heightIn(min = 48.dp)
+                                    .testTag("publish_catalog_button")
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.PublicOff, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = "El catálogo público web está desactivado. Actívalo en Ajustes para compartir enlaces.",
-                                            color = brand.onPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    if (isManagerRole) {
-                                        OutlinedButton(
-                                            onClick = onOpenSettings,
-                                            border = BorderStroke(1.dp, brand.onPrimary),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Text("Activar en Ajustes", color = brand.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
+                                if (isPublishingCatalog) {
+                                    CircularProgressIndicator(
+                                        color = brand.onAccent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Actualizando catálogo...", color = brand.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Actualizar catálogo", color = brand.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
 
-                        if (selectedSeller != null) {
-                            val publicCatalogUrl = viewModel.buildPublicCatalogUrl(currentStore, selectedSeller)
-                            Surface(
-                                color = Color.White.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                        val publicCatalogUrl = viewModel.buildPublicCatalogUrl(currentStore, selectedSeller)
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                if (selectedSeller != null) {
                                     Text(
                                         text = "Te atiende: ${selectedSeller.name} • Código: ${selectedSeller.effectiveSellerCode()}",
                                         color = brand.onPrimary,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp
                                     )
-                                    Text(
-                                        text = publicCatalogUrl,
-                                        color = brand.onPrimary.copy(alpha = 0.85f),
-                                        fontSize = 11.sp
-                                    )
-                                    if (!sellerHasWhatsapp) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Sin WhatsApp propio: se usará el del dueño en la web o el menú compartir.",
-                                                color = brand.onPrimary.copy(alpha = 0.85f),
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            TextButton(onClick = onOpenSettings) {
-                                                Text("Agregar", color = brand.onPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            }
+                                }
+                                Text(
+                                    text = publicCatalogUrl,
+                                    color = brand.onPrimary.copy(alpha = 0.85f),
+                                    fontSize = 11.sp
+                                )
+                                if (selectedSeller != null && !sellerHasWhatsapp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Sin WhatsApp propio: se usará el del dueño en la web o el menú compartir.",
+                                            color = brand.onPrimary.copy(alpha = 0.85f),
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = onOpenSettings) {
+                                            Text("Agregar", color = brand.onPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
+                                }
 
-                                    Button(
-                                        onClick = {
-                                            viewModel.publishAndShareCatalog(selectedSeller) { shareMsg ->
-                                                sharePlainText(context, shareMsg, "Compartir catálogo")
-                                            }
-                                        },
-                                        enabled = currentStore.publicCatalogEnabled && !isPublishingCatalog,
-                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                Button(
+                                    onClick = {
+                                        val shareMsg = viewModel.buildCatalogShareText(currentStore, selectedSeller)
+                                        sharePlainText(context, shareMsg, "Compartir enlace del catálogo")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.surface.copy(alpha = 0.22f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_catalog_native_button")
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Compartir enlace",
+                                        color = brand.onPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.shareCatalogAsPdf(context, selectedSeller) },
+                                        enabled = !isGeneratingCatalogPdf,
+                                        border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .fillMaxWidth()
+                                            .weight(1f)
                                             .heightIn(min = 48.dp)
-                                            .testTag(
-                                                if (isManagerRole) "publish_and_share_catalog_button"
-                                                else "share_catalog_native_button"
-                                            )
+                                            .testTag("share_catalog_pdf_button")
                                     ) {
-                                        if (isPublishingCatalog) {
+                                        if (isGeneratingCatalogPdf) {
                                             CircularProgressIndicator(
-                                                color = brand.onAccent,
+                                                color = brand.onPrimary,
                                                 strokeWidth = 2.dp,
                                                 modifier = Modifier.size(16.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Actualizando...", color = brand.onAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                         } else {
-                                            Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(17.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = if (isManagerRole) "Actualizar y compartir catálogo" else "Compartir enlace del catálogo",
-                                                color = brand.onAccent,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
                                         }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Compartir PDF", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.shareCatalogAsPdf(context, selectedSeller) },
-                                            enabled = !isGeneratingCatalogPdf,
-                                            border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .testTag("share_catalog_pdf_button")
-                                        ) {
-                                            if (isGeneratingCatalogPdf) {
-                                                CircularProgressIndicator(
-                                                    color = brand.onPrimary,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            } else {
-                                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Compartir como PDF", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                        }
+                                    if (selectedSeller != null) {
                                         OutlinedButton(
                                             onClick = {
                                                 val shareMsg = viewModel.buildCatalogShareWhatsappMessage(selectedSeller, products)
@@ -395,7 +371,6 @@ fun LiveCatalogScreen(
                                                     openWhatsAppChat(context, waTarget, shareMsg)
                                                 }
                                             },
-                                            enabled = currentStore.publicCatalogEnabled,
                                             border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
