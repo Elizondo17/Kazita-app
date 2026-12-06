@@ -77,6 +77,87 @@ class KazitaLocalSandboxStore(context: Context) {
         prefs.edit().putStringSet("delivered_local_notif_keys", next).apply()
     }
 
+    fun clearLowStockNotificationHistory(storeId: String, productId: String) {
+        val prefix = "low_${storeId}_${productId}_"
+        val existing = prefs.getStringSet("delivered_local_notif_keys", emptySet()) ?: return
+        val filtered = existing.filterNot { it.startsWith(prefix) }.toSet()
+        if (filtered.size != existing.size) {
+            prefs.edit().putStringSet("delivered_local_notif_keys", filtered).apply()
+        }
+    }
+
+    private fun dismissedLowStockSessionKey(userEmail: String, storeId: String): String =
+        "${userEmail.trim().lowercase().ifBlank { "anon" }}|${storeId.trim()}"
+
+    fun loadDismissedLowStockMap(userEmail: String, storeId: String): Map<String, Int> {
+        if (storeId.isBlank()) return emptyMap()
+        val raw = prefs.getString("dismissed_low_stock_json", null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val sessionObj = root.optJSONObject(dismissedLowStockSessionKey(userEmail, storeId))
+                ?: return emptyMap()
+            buildMap {
+                val keys = sessionObj.keys()
+                while (keys.hasNext()) {
+                    val prodId = keys.next()
+                    val stockAtDismiss = sessionObj.optInt(prodId, -1)
+                    if (prodId.isNotBlank() && stockAtDismiss >= 0) {
+                        put(prodId, stockAtDismiss)
+                    }
+                }
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    fun dismissLowStockProduct(userEmail: String, storeId: String, productId: String, stock: Int) {
+        if (storeId.isBlank() || productId.isBlank() || stock <= 0) return
+        dismissAllLowStockProducts(userEmail, storeId, mapOf(productId to stock))
+    }
+
+    fun dismissAllLowStockProducts(userEmail: String, storeId: String, items: Map<String, Int>) {
+        if (storeId.isBlank() || items.isEmpty()) return
+        val sessionKey = dismissedLowStockSessionKey(userEmail, storeId)
+        val root = runCatching {
+            val raw = prefs.getString("dismissed_low_stock_json", null)
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        }.getOrElse { JSONObject() }
+
+        val sessionObj = root.optJSONObject(sessionKey) ?: JSONObject()
+        items.forEach { (prodId, stock) ->
+            if (prodId.isNotBlank() && stock > 0) {
+                sessionObj.put(prodId, stock)
+            }
+        }
+        // Keep per-session map bounded (max 100 entries) and total sessions bounded (max 15)
+        while (sessionObj.length() > 100) {
+            val firstKey = sessionObj.keys().next()
+            sessionObj.remove(firstKey)
+        }
+        root.put(sessionKey, sessionObj)
+        while (root.length() > 15) {
+            val firstSession = root.keys().next()
+            if (firstSession == sessionKey) break
+            root.remove(firstSession)
+        }
+        prefs.edit().putString("dismissed_low_stock_json", root.toString()).apply()
+    }
+
+    fun clearDismissedLowStockForProduct(userEmail: String, storeId: String, productId: String) {
+        if (storeId.isBlank() || productId.isBlank()) return
+        val raw = prefs.getString("dismissed_low_stock_json", null) ?: return
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val sessionKey = dismissedLowStockSessionKey(userEmail, storeId)
+        val sessionObj = root.optJSONObject(sessionKey) ?: return
+        if (!sessionObj.has(productId)) return
+        sessionObj.remove(productId)
+        if (sessionObj.length() == 0) {
+            root.remove(sessionKey)
+        } else {
+            root.put(sessionKey, sessionObj)
+        }
+        prefs.edit().putString("dismissed_low_stock_json", root.toString()).apply()
+    }
+
     fun saveLastNotificationSession(email: String, roleName: String, activeStoreId: String, isCloud: Boolean) {
         prefs.edit()
             .putString("last_notif_email", email.trim().lowercase())

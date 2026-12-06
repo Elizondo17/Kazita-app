@@ -327,4 +327,69 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithText("Admins: 1 de 2 • Vendedores: 3 de 3", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled()
     }
+
+    @Test
+    fun stockAlertsUi_collapsibleDismissAndSinStockChipsAndSellerIsolation() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        // 1) SELLER sees zero low-stock alert rows on Dashboard and Stock screens
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.SUPERUSER_STORE_ID, "mem_sofia")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("low_stock_collapsed_row").assertDoesNotExist()
+        composeRule.onNodeWithText("Alertas de Stock", substring = true).assertDoesNotExist()
+
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_stock").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("low_stock_collapsed_row").assertDoesNotExist()
+        // Out-of-stock chips: scroll to prod_zapa ("Por encargo") and prod_lampara ("Sin stock")
+        composeRule.onNodeWithTag("stock_lazy_column")
+            .performScrollToNode(hasTestTag("stock_product_card_prod_zapa"))
+        assertTrue(composeRule.onAllNodesWithText("Por encargo").fetchSemanticsNodes().isNotEmpty())
+        composeRule.onNodeWithTag("stock_lazy_column")
+            .performScrollToNode(hasTestTag("stock_product_card_prod_lampara"))
+        assertTrue(composeRule.onAllNodesWithText("Sin stock").fetchSemanticsNodes().isNotEmpty())
+
+        // 2) OWNER sees collapsed 1-line "Stock bajo (1)" row -> expands -> dismisses prod_auris -> disappears!
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_stock").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("low_stock_collapsed_row").assertIsDisplayed()
+        composeRule.onNodeWithText("Stock bajo (1)").assertIsDisplayed()
+        composeRule.onNodeWithTag("dismiss_low_stock_prod_auris").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("low_stock_collapsed_row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dismiss_low_stock_prod_auris").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("low_stock_collapsed_row").assertDoesNotExist()
+        // Non-dismissible "Sin stock" & "Por encargo" chips remain visible when scrolling down
+        composeRule.onNodeWithTag("stock_lazy_column")
+            .performScrollToNode(hasTestTag("stock_product_card_prod_zapa"))
+        assertTrue(composeRule.onAllNodesWithText("Por encargo").fetchSemanticsNodes().isNotEmpty())
+        composeRule.onNodeWithTag("stock_lazy_column")
+            .performScrollToNode(hasTestTag("stock_product_card_prod_lampara"))
+        assertTrue(composeRule.onAllNodesWithText("Sin stock").fetchSemanticsNodes().isNotEmpty())
+
+        // Dropping prod_auris stock further (2 -> 1) makes alert reappear!
+        composeRule.runOnUiThread {
+            vm.quickRestockProduct("prod_auris", -1)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stock_lazy_column")
+            .performScrollToNode(hasTestTag("low_stock_collapsed_row"))
+        composeRule.onNodeWithTag("low_stock_collapsed_row").assertIsDisplayed()
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
 }

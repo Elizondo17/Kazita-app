@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,11 +57,11 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
+import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.ProductColorChipsRow
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
 
 private enum class StockFilter(val label: String) {
@@ -77,6 +76,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
+    val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
@@ -132,7 +132,8 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .testTag("stock_lazy_column"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -174,59 +175,13 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            val outCount = products.count { it.isOutOfStock }
-            val lowCount = products.count { it.isLowStock }
-            if (isAdmin && (outCount > 0 || lowCount > 0)) {
+            if (isAdmin && visibleLowStockAlerts.isNotEmpty()) {
                 item {
-                    val hasOut = outCount > 0
-                    val bannerColor = if (hasOut) brand.errorRed else StockAmber
-                    Surface(
-                        color = bannerColor.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.2.dp, bannerColor),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("stock_low_alert_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.WarningAmber,
-                                contentDescription = "Alerta de stock bajo",
-                                tint = bannerColor
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Alerta de Inventario (${outCount + lowCount})",
-                                    color = bannerColor,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = "$outCount agotado(s) • $lowCount con stock bajo (≤ mínimo)",
-                                    color = brand.textPrimary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            if (filter != StockFilter.LOW_OR_OUT) {
-                                OutlinedButton(
-                                    onClick = { filter = StockFilter.LOW_OR_OUT },
-                                    border = BorderStroke(1.dp, bannerColor),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("stock_low_alert_banner_button")
-                                ) {
-                                    Text("Filtrar", color = bannerColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
+                    CollapsibleLowStockAlertRow(
+                        products = visibleLowStockAlerts,
+                        onDismissProduct = { viewModel.dismissLowStockAlert(it) },
+                        onDismissAll = { viewModel.dismissAllLowStockAlerts() }
+                    )
                 }
             }
 
@@ -252,7 +207,8 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                 photoUrl = prod.photoUrl,
                                 productName = prod.name,
                                 category = prod.category,
-                                size = 58.dp
+                                size = 58.dp,
+                                dimmed = prod.isOutOfStock
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
@@ -270,7 +226,8 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                                     StockBadgeChip(
                                         stock = prod.stock,
                                         minStock = prod.minStock,
-                                        isOutOfStock = prod.isOutOfStock
+                                        isOutOfStock = prod.isOutOfStock,
+                                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
                                     )
                                 }
                                 Text(

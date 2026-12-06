@@ -53,7 +53,7 @@ import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
-import com.example.ui.components.StockBadgeChip
+import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
@@ -82,6 +82,7 @@ fun StoreDashboardScreen(
     val restockBanner by viewModel.restockAlertBanner.collectAsState()
     val expiryWarnings by viewModel.storeExpiryWarnings.collectAsState()
     val teamNotifications by viewModel.teamNotifications.collectAsState()
+    val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
@@ -92,7 +93,7 @@ fun StoreDashboardScreen(
     val activeDepositsTotal = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
         .sumOf { it.depositAmount }
-    val lowOrOutProducts = products.filter { it.isOutOfStock || it.isLowStock }
+    val outOfStockCount = products.count { it.isOutOfStock }
     val readyToNotifyPreOrders = preOrders.filter { it.status == PreOrderStatus.STOCK_DISPONIBLE_AVISAR }
 
     val sellerTodaySales = if (activeSeller != null) {
@@ -483,9 +484,9 @@ fun StoreDashboardScreen(
                             )
                         }
                         MetricTileCard(
-                            title = "Alertas de Stock",
-                            value = "${lowOrOutProducts.size} prod.",
-                            accentColor = if (lowOrOutProducts.isNotEmpty()) StockAmber else brand.positiveGreen,
+                            title = "Stock en Atención",
+                            value = "${visibleLowStockAlerts.size} bajo • $outOfStockCount sin stock",
+                            accentColor = if (visibleLowStockAlerts.isNotEmpty() || outOfStockCount > 0) StockAmber else brand.positiveGreen,
                             icon = Icons.Default.WarningAmber,
                             modifier = Modifier.weight(1f)
                         )
@@ -541,82 +542,14 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Low / Out of stock watchlist
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Alertas de Stock (${lowOrOutProducts.size})",
-                    color = brand.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-                OutlinedButton(
-                    onClick = onNavigateStock,
-                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Ver Todo", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                }
-            }
-        }
-
-        if (lowOrOutProducts.isEmpty()) {
+        // Collapsible low-stock alert row (OWNER / ADMIN / SUPERUSER only; never SELLER)
+        if (isAdminView && visibleLowStockAlerts.isNotEmpty()) {
             item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.dp, brand.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Todo tu catálogo tiene stock saludable.",
-                        color = brand.positiveGreen,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
-        } else {
-            items(lowOrOutProducts.take(4), key = { it.id }) { prod ->
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.dp, brand.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = prod.name,
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp
-                            )
-                            Text(
-                                text = "${prod.category} • Precio ${formatCurrency(prod.salePrice)}",
-                                color = brand.textMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                        StockBadgeChip(
-                            stock = prod.stock,
-                            minStock = prod.minStock,
-                            isOutOfStock = prod.isOutOfStock
-                        )
-                    }
-                }
+                CollapsibleLowStockAlertRow(
+                    products = visibleLowStockAlerts,
+                    onDismissProduct = { viewModel.dismissLowStockAlert(it) },
+                    onDismissAll = { viewModel.dismissAllLowStockAlerts() }
+                )
             }
         }
 

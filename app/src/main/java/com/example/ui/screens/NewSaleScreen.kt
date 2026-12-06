@@ -43,12 +43,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CartLineItem
 import com.example.data.model.formatCurrency
+import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.viewmodel.KazitaViewModel
@@ -76,9 +78,9 @@ fun NewSaleScreen(
     val cartQtyMap = remember { mutableStateMapOf<String, Int>() }
 
     val availableProducts = remember(products, search) {
-        products.filter {
-            !it.isOutOfStock && (search.isBlank() || it.name.contains(search, ignoreCase = true))
-        }
+        products
+            .filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
+            .sortedWith(compareBy<com.example.data.model.KazitaProduct> { it.isOutOfStock }.thenBy { it.name.lowercase() })
     }
 
     val cartLines = remember(products, cartQtyMap.toMap()) {
@@ -156,6 +158,7 @@ fun NewSaleScreen(
             items(availableProducts, key = { it.id }) { prod ->
                 val qty = cartQtyMap[prod.id] ?: 0
                 val maxQty = prod.stock.coerceAtLeast(0)
+                val outOfStock = prod.isOutOfStock
                 val unitProfit = prod.effectiveSellerProfitPerUnit()
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -164,15 +167,25 @@ fun NewSaleScreen(
                         width = if (qty > 0) 1.5.dp else 1.dp,
                         color = if (qty > 0) brand.accent else brand.border
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (outOfStock) 0.72f else 1f)
+                        .testTag("sale_product_card_${prod.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ProductThumbnailBox(
+                            photoUrl = prod.photoUrl,
+                            productName = prod.name,
+                            category = prod.category,
+                            size = 48.dp,
+                            dimmed = outOfStock
+                        )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = prod.name,
@@ -193,10 +206,11 @@ fun NewSaleScreen(
                                 StockBadgeChip(
                                     stock = prod.stock,
                                     minStock = prod.minStock,
-                                    isOutOfStock = prod.isOutOfStock
+                                    isOutOfStock = outOfStock,
+                                    allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
                                 )
                             }
-                            if (showProfit) {
+                            if (showProfit && !outOfStock) {
                                 Text(
                                     text = "Ganancia vend.: ${formatCurrency(unitProfit)} c/u",
                                     color = if (unitProfit > 0.0) brand.positiveGreen else brand.textMuted,

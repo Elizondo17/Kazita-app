@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -1848,4 +1849,175 @@ test("Realistic legacy docs (missing optional fields, extra legacy fields, over-
     })
   );
 });
+
+test("Part A E2E: owner publishes single-doc catalog with visible/allowPreOrderWithoutStock and unauthenticated client reads it", async () => {
+  const storeId = "store_pub_e2e_a";
+  const ownerEmail = "owner.pub.a@gmail.com";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set({
+      name: "Kazita Pub Test",
+      storeCode: "PUB99A",
+      ownerEmail,
+      ownerName: "Owner Pub",
+      active: true,
+      maxOwners: 2,
+      maxAdmins: 2,
+      maxSellers: 5,
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 0,
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [],
+      memberEmails: [ownerEmail],
+      expiresAtMs: 0,
+      updatedAtMs: Date.now() - 5000,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-own-pub-a", { email: ownerEmail, email_verified: true }).firestore();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+
+  await assertSucceeds(
+    ownerDb.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "PUB99A",
+      name: "Kazita Pub Test",
+      active: true,
+      publicCatalogEnabled: true,
+      expiresAtMs: 0,
+      ownerWhatsapp: "5491155550001",
+      publicSellers: {},
+      items: [
+        {
+          id: "prod_vis_1",
+          name: "Termo 1L",
+          category: "Bazar",
+          photoUrl: "",
+          salePrice: 32500,
+          stock: 10,
+          availabilityStatus: "DISPONIBLE",
+          visible: true,
+          allowPreOrderWithoutStock: false,
+        },
+        {
+          id: "prod_vis_2",
+          name: "Zapatillas Runner",
+          category: "Calzado",
+          photoUrl: "",
+          salePrice: 64000,
+          stock: 0,
+          availabilityStatus: "POR_ENCARGO",
+          visible: true,
+          allowPreOrderWithoutStock: true,
+        },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Unauthenticated public reader fetches single doc by storeId & by storeCode query
+  const pubSnap = await assertSucceeds(anonDb.collection("public_catalog").doc(storeId).get());
+  assert.equal(pubSnap.exists, true);
+  const pubData = pubSnap.data();
+  assert.equal(pubData.items.length, 2);
+  assert.equal(pubData.items[0].visible, true);
+  assert.equal(pubData.items[1].allowPreOrderWithoutStock, true);
+
+  const byCode = await assertSucceeds(
+    anonDb.collection("public_catalog").where("storeCode", "==", "PUB99A").limit(1).get()
+  );
+  assert.equal(byCode.empty, false);
+});
+
+test("Part C E2E: deleting SELLER works even on expired store with desynced counters, over-quota, legacy fields, and mixed-case emails", async () => {
+  const storeId = "store_kazita_central_legacy_c";
+  const mixedOwnerEmail = "Leo.Owner.C@Gmail.com";
+  const mixedAdminEmail = "Laura.Admin.C@Gmail.com";
+  const camilaEmail = "Camila.Ventas@Gmail.com";
+  const sofiaEmail = "Sofia.Ventas@Gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set({
+      name: "Kazita Central Legacy",
+      storeCode: "KZ8M4C",
+      ownerEmail: mixedOwnerEmail,
+      ownerName: "Leo",
+      active: true,
+      maxOwners: 1,
+      maxAdmins: 1,
+      maxSellers: 1,
+      // Desynced counters & over-quota + expired store + legacy fields
+      currentOwnersCount: 1,
+      currentAdminsCount: 2,
+      currentSellersCount: 4,
+      ownerEmails: [mixedOwnerEmail],
+      adminEmails: [mixedAdminEmail],
+      sellerEmails: [camilaEmail, sofiaEmail],
+      memberEmails: [mixedOwnerEmail, mixedAdminEmail, camilaEmail, sofiaEmail],
+      expiresAtMs: Date.now() - 86_400_000, // expired store
+      pinCode: "1234",
+      showStockQuantityInCatalog: true,
+      updatedAtMs: Date.now() - 20000,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_camila").set({
+      storeId,
+      name: "Camila Rojas",
+      email: camilaEmail,
+      role: "seller",
+      active: true,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_sofia").set({
+      storeId,
+      name: "Sofía Paredes",
+      email: sofiaEmail,
+      roleRaw: "SELLER",
+      active: true,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-leo-c", { email: mixedOwnerEmail.toLowerCase(), email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-laura-c", { email: mixedAdminEmail.toLowerCase(), email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-sofia-c", { email: sofiaEmail.toLowerCase(), email_verified: true }).firestore();
+
+  // SELLER cannot delete another seller
+  const sellerAttempt = sellerDb.batch();
+  sellerAttempt.delete(sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_camila"));
+  sellerAttempt.update(sellerDb.collection("stores").doc(storeId), {
+    currentSellersCount: 1,
+    sellerEmails: [sofiaEmail.toLowerCase()],
+    memberEmails: [mixedOwnerEmail.toLowerCase(), mixedAdminEmail.toLowerCase(), sofiaEmail.toLowerCase()],
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(10),
+  });
+  await assertFails(sellerAttempt.commit());
+
+  // OWNER deletes mem_camila and heals desynced counter (4 -> 1 = remaining list size) on expired store
+  const ownerDel = ownerDb.batch();
+  ownerDel.delete(ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_camila"));
+  ownerDel.update(ownerDb.collection("stores").doc(storeId), {
+    currentSellersCount: 1,
+    sellerEmails: [sofiaEmail.toLowerCase()],
+    memberEmails: [mixedOwnerEmail.toLowerCase(), mixedAdminEmail.toLowerCase(), sofiaEmail.toLowerCase()],
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(10),
+  });
+  await assertSucceeds(ownerDel.commit());
+
+  // ADMIN deletes remaining SELLER mem_sofia (1 -> 0) even on expired store
+  const adminDel = adminDb.batch();
+  adminDel.delete(adminDb.collection("stores").doc(storeId).collection("members").doc("mem_sofia"));
+  adminDel.update(adminDb.collection("stores").doc(storeId), {
+    currentSellersCount: 0,
+    sellerEmails: [],
+    memberEmails: [mixedOwnerEmail.toLowerCase(), mixedAdminEmail.toLowerCase()],
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(5),
+  });
+  await assertSucceeds(adminDel.commit());
+});
+
 

@@ -249,8 +249,8 @@
       function renderProducts() {
         productsList.innerHTML = "";
         var q = searchQuery.trim().toLowerCase();
-        var visibleItems = allItems.filter(function (p) {
-          if (p.visible === false) return false;
+        var allVisibleItems = allItems.filter(function (p) { return p && p.visible !== false; });
+        var visibleItems = allVisibleItems.filter(function (p) {
           var cat = String(p.category || "General").trim() || "General";
           var catMatch = selectedCategory === "Todos" || cat.toLowerCase() === selectedCategory.toLowerCase();
           var qMatch = !q ||
@@ -259,11 +259,11 @@
           return catMatch && qMatch;
         });
 
-        if (allItems.length === 0) {
+        if (allVisibleItems.length === 0) {
           controlsBox.classList.remove("visible");
           statusBox.style.display = "block";
           statusBox.className = "card";
-          statusBox.textContent = "Esta tienda aún no publicó productos en el catálogo.";
+          statusBox.textContent = "Sin productos visibles";
           return;
         }
 
@@ -429,11 +429,23 @@
           }
         })
       })
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          if (!r.ok) {
+            return r.text().then(function (txt) {
+              console.error("Error Firestore runQuery:", r.status, txt);
+              throw new Error("HTTP_" + r.status);
+            });
+          }
+          return r.json();
+        })
         .then(function (rows) {
-          var first = Array.isArray(rows) ? rows.find(function (x) { return x.document; }) : null;
+          if (!Array.isArray(rows)) {
+            console.error("Respuesta inválida de Firestore runQuery:", rows);
+            throw new Error("INVALID_RUNQUERY_RESPONSE");
+          }
+          var first = rows.find(function (x) { return x && x.document; });
           if (!first) {
-            renderBlocked("Catálogo todavía no publicado por la tienda.");
+            renderBlocked("Catálogo todavía no publicado");
             return null;
           }
           activeStore = decodeDoc(first.document);
@@ -467,15 +479,25 @@
           // Compatibilidad de lectura si el catálogo aún no fue republicado tras el rediseño
           return fetch(FIRESTORE_BASE + "/public_catalog/" + encodeURIComponent(activeStore.id) + "/items");
         })
-        .then(function (r) { return r ? r.json() : null; })
+        .then(function (r) {
+          if (!r) return null;
+          if (!r.ok) {
+            return r.text().then(function (txt) {
+              console.error("Error Firestore legacy items:", r.status, txt);
+              throw new Error("HTTP_" + r.status);
+            });
+          }
+          return r.json();
+        })
         .then(function (itemsData) {
           if (!itemsData) return;
           allItems = (itemsData.documents || []).map(decodeDoc);
           renderCategoryChips();
           renderProducts();
         })
-        .catch(function () {
-          renderBlocked("No se pudo cargar el catálogo público en este momento.");
+        .catch(function (err) {
+          console.error("No se pudo cargar el catálogo público:", err && err.message ? err.message : err);
+          renderBlocked("No se pudo cargar");
         });
     })();
   </script>

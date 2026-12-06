@@ -891,4 +891,49 @@ class KazitaAppTest {
             assertTrue(viewModel.actionFeedback.value?.contains("Stock bajo") == true)
         }
     }
+
+    @Test
+    fun stockAlerts_dismissPersistenceDropReappearanceRestockResetAndSellerExclusion() {
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        // prod_auris has stock = 2, minStock = 4 (0 < stock <= minStock)
+        // prod_zapa & prod_lampara have stock = 0 -> NOT in low-stock dismissible alerts
+        val initialAlerts = viewModel.activeVisibleLowStockAlerts.value
+        assertEquals(listOf("prod_auris"), initialAlerts.map { it.id })
+
+        // Dismiss prod_auris at stock = 2 -> hidden immediately
+        viewModel.dismissLowStockAlert("prod_auris")
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.activeVisibleLowStockAlerts.value.isEmpty())
+
+        // Persists across ViewModel recreation at same stock (2)
+        val recreatedVm = KazitaViewModel(app)
+        recreatedVm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertTrue(recreatedVm.activeVisibleLowStockAlerts.value.isEmpty())
+
+        // Stock drops strictly lower (2 -> 1) -> alert reappears immediately!
+        assertTrue(recreatedVm.quickRestockProduct("prod_auris", -1))
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("prod_auris"), recreatedVm.activeVisibleLowStockAlerts.value.map { it.id })
+
+        // Dismiss again at stock = 1, then restock above minStock (1 -> 6) -> clears dismissed state
+        recreatedVm.dismissLowStockAlert("prod_auris")
+        ShadowLooper.idleMainLooper()
+        assertTrue(recreatedVm.activeVisibleLowStockAlerts.value.isEmpty())
+        assertTrue(recreatedVm.quickRestockProduct("prod_auris", 5))
+        ShadowLooper.idleMainLooper()
+        assertTrue(recreatedVm.activeVisibleLowStockAlerts.value.isEmpty())
+
+        // Drop back into low stock (6 -> 3) -> reappears because restock cleared previous dismiss!
+        assertTrue(recreatedVm.quickRestockProduct("prod_auris", -3))
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("prod_auris"), recreatedVm.activeVisibleLowStockAlerts.value.map { it.id })
+
+        // Seller NEVER sees low-stock alerts
+        recreatedVm.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.SUPERUSER_STORE_ID, "mem_sofia")
+        ShadowLooper.idleMainLooper()
+        assertTrue(recreatedVm.activeVisibleLowStockAlerts.value.isEmpty())
+    }
 }

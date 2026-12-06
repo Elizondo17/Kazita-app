@@ -125,9 +125,13 @@ service cloud.firestore {
     }
 
     function listHasEmailIgnoreCase(items, lowerEmail) {
-      return (items.size() > 0 && items[0] is string && items[0].lower() == lowerEmail) ||
-             (items.size() > 1 && items[1] is string && items[1].lower() == lowerEmail) ||
-             (items.size() > 2 && items[2] is string && items[2].lower() == lowerEmail);
+      let n = items.size();
+      return (n > 0 && items[0] is string && items[0].lower() == lowerEmail) ||
+             (n > 1 && items[1] is string && items[1].lower() == lowerEmail) ||
+             (n > 2 && items[2] is string && items[2].lower() == lowerEmail) ||
+             (n > 3 && items[3] is string && items[3].lower() == lowerEmail) ||
+             (n > 4 && items[4] is string && items[4].lower() == lowerEmail) ||
+             (n > 5 && items[5] is string && items[5].lower() == lowerEmail);
     }
 
     function emailExactInList(s, listKey, lowerEmail, origEmail) {
@@ -167,6 +171,19 @@ service cloud.firestore {
     function isStoreSellerOnlyInData(s, email) {
       return !isStoreManagerInData(s, email) &&
              emailMatchInList(s, 'sellerEmails', email, request.auth.token.email);
+    }
+
+    function canDeleteStoreMember(storeId, targetData) {
+      let role = memberRoleRaw(targetData);
+      return isSignedIn() &&
+             role in ['ADMIN', 'SELLER'] &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             canRoleDeleteMember(storeDoc(storeId), role);
+    }
+
+    function canRoleDeleteMember(s, role) {
+      return isStoreOwnerInData(s, authEmail()) ||
+             (role == 'SELLER' && emailMatchInList(s, 'adminEmails', authEmail(), request.auth.token.email));
     }
 
     function isActiveStoreOwner(storeId) {
@@ -245,16 +262,52 @@ service cloud.firestore {
     }
 
     function validRoleQuotaCount(next, prev, countKey, listKey, maxVal) {
+      let prevCount = storePrevCount(prev, countKey, listKey);
       return next[countKey] is int &&
              next[countKey] >= 0 &&
-             (next[countKey] <= maxVal || next[countKey] < storePrevCount(prev, countKey, listKey)) &&
-             (next[countKey] - storePrevCount(prev, countKey, listKey)) in [-1, 0, 1];
+             (
+               (next[countKey] <= prevCount &&
+                (next[countKey] <= maxVal || next[countKey] < prevCount ||
+                 (listKey in prev && prev[listKey] is list && next[listKey].size() < prev[listKey].size())) &&
+                (next[countKey] == next[listKey].size() || (next[countKey] - prevCount) in [-1, 0])) ||
+               (next[countKey] > prevCount &&
+                next[countKey] <= maxVal &&
+                (next[countKey] - prevCount) == 1)
+             );
     }
 
     function validRoleQuotaList(next, prev, listKey, maxVal) {
       return next[listKey] is list &&
              (next[listKey].size() <= maxVal ||
               (listKey in prev && prev[listKey] is list && next[listKey].size() < prev[listKey].size()));
+    }
+
+    function isSellerRemovalOnly(next, prev, changed) {
+      return (!('sellerEmails' in changed) ||
+              ('sellerEmails' in prev && prev.sellerEmails is list && next.sellerEmails.size() <= prev.sellerEmails.size())) &&
+             (!('currentSellersCount' in changed) ||
+              !('currentSellersCount' in prev) || !(prev.currentSellersCount is int) ||
+              next.currentSellersCount <= prev.currentSellersCount) &&
+             (('sellerEmails' in changed && 'sellerEmails' in prev && prev.sellerEmails is list && next.sellerEmails.size() < prev.sellerEmails.size()) ||
+              ('currentSellersCount' in changed && 'currentSellersCount' in prev && prev.currentSellersCount is int && next.currentSellersCount < prev.currentSellersCount));
+    }
+
+    function isTeamRemovalOnly(next, prev, changed) {
+      return !changed.hasAny(['ownerEmails', 'currentOwnersCount']) &&
+             (!('adminEmails' in changed) ||
+              ('adminEmails' in prev && prev.adminEmails is list && next.adminEmails.size() <= prev.adminEmails.size())) &&
+             (!('sellerEmails' in changed) ||
+              ('sellerEmails' in prev && prev.sellerEmails is list && next.sellerEmails.size() <= prev.sellerEmails.size())) &&
+             (!('currentAdminsCount' in changed) ||
+              !('currentAdminsCount' in prev) || !(prev.currentAdminsCount is int) ||
+              next.currentAdminsCount <= prev.currentAdminsCount) &&
+             (!('currentSellersCount' in changed) ||
+              !('currentSellersCount' in prev) || !(prev.currentSellersCount is int) ||
+              next.currentSellersCount <= prev.currentSellersCount) &&
+             (('adminEmails' in changed && 'adminEmails' in prev && prev.adminEmails is list && next.adminEmails.size() < prev.adminEmails.size()) ||
+              ('sellerEmails' in changed && 'sellerEmails' in prev && prev.sellerEmails is list && next.sellerEmails.size() < prev.sellerEmails.size()) ||
+              ('currentAdminsCount' in changed && 'currentAdminsCount' in prev && prev.currentAdminsCount is int && next.currentAdminsCount < prev.currentAdminsCount) ||
+              ('currentSellersCount' in changed && 'currentSellersCount' in prev && prev.currentSellersCount is int && next.currentSellersCount < prev.currentSellersCount));
     }
 
     function canUpdateStoreTeam() {
@@ -283,12 +336,12 @@ service cloud.firestore {
              (!('sellerEmails' in changed) || validRoleQuotaList(next, prev, 'sellerEmails', maxS)) &&
              (
                isSuper() ||
-               (isStoreNotExpiredData(prev) &&
-                (
-                  (isStoreOwnerInData(prev, authEmail()) && !changed.hasAny(['ownerEmails', 'currentOwnersCount'])) ||
-                  (changed.hasOnly(['sellerEmails', 'memberEmails', 'currentSellersCount', 'updatedAtMs', 'updatedAt']) &&
-                   emailMatchInList(prev, 'adminEmails', authEmail(), request.auth.token.email))
-                ))
+               (isStoreOwnerInData(prev, authEmail()) &&
+                !changed.hasAny(['ownerEmails', 'currentOwnersCount']) &&
+                (isStoreNotExpiredData(prev) || isTeamRemovalOnly(next, prev, changed))) ||
+               (emailMatchInList(prev, 'adminEmails', authEmail(), request.auth.token.email) &&
+                changed.hasOnly(['sellerEmails', 'memberEmails', 'currentSellersCount', 'updatedAtMs', 'updatedAt']) &&
+                (isStoreNotExpiredData(prev) || isSellerRemovalOnly(next, prev, changed)))
              );
     }
 
@@ -440,20 +493,40 @@ service cloud.firestore {
              memberId == request.auth.uid;
     }
 
+    function canMemberSelfUpdateActive(s, changed) {
+      return isStoreNotExpiredData(s) &&
+             (memberIsActive(resource.data) ||
+              emailMatchInList(s, 'memberEmails', authEmail(), request.auth.token.email) ||
+              isStoreManagerInData(s, authEmail()) ||
+              emailMatchInList(s, 'sellerEmails', authEmail(), request.auth.token.email));
+    }
+
     function canMemberSelfUpdate(storeId, memberId, changed) {
       return changed.hasOnly([
                'uid', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
                'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt'
              ]) &&
+             isSelfMemberDoc(resource.data, memberId, authEmail()) &&
              (!('uid' in changed) ||
               (request.resource.data.uid is string &&
                request.resource.data.uid.size() <= 128 &&
                (request.resource.data.uid == '' || request.resource.data.uid == request.auth.uid))) &&
-             isSelfMemberDoc(resource.data, memberId, authEmail()) &&
-             isActiveStore(storeId) &&
-             (memberIsActive(resource.data) ||
-              isStoreManagerInData(storeDoc(storeId), authEmail()) ||
-              emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email));
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             canMemberSelfUpdateActive(storeDoc(storeId), changed);
+    }
+
+    function canManagerRoleUpdateMember(s, changed) {
+      return isStoreNotExpiredData(s) &&
+             (
+               (isStoreOwnerInData(s, authEmail()) &&
+                (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
+                 (memberRoleRaw(resource.data) in ['ADMIN', 'SELLER'] &&
+                  (!('roleRaw' in changed) || request.resource.data.roleRaw in ['ADMIN', 'SELLER'])))) ||
+               (emailMatchInList(s, 'adminEmails', authEmail(), request.auth.token.email) &&
+                (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
+                 (memberRoleRaw(resource.data) == 'SELLER' &&
+                  !changed.hasAny(['roleRaw', 'sellerCode', 'catalogCode']))))
+             );
     }
 
     function canManagerUpdateMember(storeId, changed) {
@@ -466,17 +539,8 @@ service cloud.firestore {
              (!('roleRaw' in changed) || request.resource.data.roleRaw in ['OWNER', 'ADMIN', 'SELLER']) &&
              (
                isSuper() ||
-               (isActiveStore(storeId) &&
-                (
-                  (isStoreOwnerInData(storeDoc(storeId), authEmail()) &&
-                   (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
-                    (memberRoleRaw(resource.data) in ['ADMIN', 'SELLER'] &&
-                     (!('roleRaw' in changed) || request.resource.data.roleRaw in ['ADMIN', 'SELLER'])))) ||
-                  (emailMatchInList(storeDoc(storeId), 'adminEmails', authEmail(), request.auth.token.email) &&
-                   (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
-                    (memberRoleRaw(resource.data) == 'SELLER' &&
-                     !changed.hasAny(['roleRaw', 'sellerCode', 'catalogCode']))))
-                ))
+               (exists(/databases/$(database)/documents/stores/$(storeId)) &&
+                canManagerRoleUpdateMember(storeDoc(storeId), changed))
              );
     }
 
@@ -491,18 +555,18 @@ service cloud.firestore {
     function storeQuotaBoundsAfterValid(storeId) {
       let sAfter = storeAfterDoc(storeId);
       let sBefore = storeDoc(storeId);
-      return (!('currentOwnersCount' in sAfter) || !('maxOwners' in sAfter) ||
-              (sAfter.currentOwnersCount is int && sAfter.currentOwnersCount >= 1 &&
-               (sAfter.currentOwnersCount <= sAfter.maxOwners ||
-                ('currentOwnersCount' in sBefore && sAfter.currentOwnersCount <= sBefore.currentOwnersCount)))) &&
-             (!('currentAdminsCount' in sAfter) || !('maxAdmins' in sAfter) ||
+      return (!('currentOwnersCount' in sAfter) ||
+              (sAfter.currentOwnersCount is int && sAfter.currentOwnersCount >= 0 &&
+               (!('currentOwnersCount' in sBefore) || !(sBefore.currentOwnersCount is int) ||
+                sAfter.currentOwnersCount <= sBefore.currentOwnersCount))) &&
+             (!('currentAdminsCount' in sAfter) ||
               (sAfter.currentAdminsCount is int && sAfter.currentAdminsCount >= 0 &&
-               (sAfter.currentAdminsCount <= sAfter.maxAdmins ||
-                ('currentAdminsCount' in sBefore && sAfter.currentAdminsCount <= sBefore.currentAdminsCount)))) &&
-             (!('currentSellersCount' in sAfter) || !('maxSellers' in sAfter) ||
+               (!('currentAdminsCount' in sBefore) || !(sBefore.currentAdminsCount is int) ||
+                sAfter.currentAdminsCount <= sBefore.currentAdminsCount))) &&
+             (!('currentSellersCount' in sAfter) ||
               (sAfter.currentSellersCount is int && sAfter.currentSellersCount >= 0 &&
-               (sAfter.currentSellersCount <= sAfter.maxSellers ||
-                ('currentSellersCount' in sBefore && sAfter.currentSellersCount <= sBefore.currentSellersCount))));
+               (!('currentSellersCount' in sBefore) || !(sBefore.currentSellersCount is int) ||
+                sAfter.currentSellersCount <= sBefore.currentSellersCount)));
     }
 
     function isValidCommissionMap(c) {
@@ -919,13 +983,7 @@ service cloud.firestore {
                          isValidId(memberId) &&
                          canUpdateStoreMemberDoc(storeId, memberId);
         allow delete: if isValidId(memberId) &&
-                         (
-                           isSuper() ||
-                           (isActiveStoreOwner(storeId) &&
-                            memberRoleRaw(resource.data) in ['ADMIN', 'SELLER']) ||
-                           (isActiveStoreAdminOnly(storeId) &&
-                            memberRoleRaw(resource.data) == 'SELLER')
-                         ) &&
+                         (isSuper() || canDeleteStoreMember(storeId, resource.data)) &&
                          storeQuotaBoundsAfterValid(storeId);
       }
 

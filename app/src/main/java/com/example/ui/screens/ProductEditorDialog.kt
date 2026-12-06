@@ -65,6 +65,7 @@ import com.example.data.model.KazitaProduct
 import com.example.data.model.SellerCommission
 import com.example.data.model.formatCurrency
 import com.example.ui.components.ProductThumbnailBox
+import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.util.ProductColorDetector
 import kotlinx.coroutines.launch
@@ -155,6 +156,8 @@ fun ProductEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val liveStock = stockText.toIntOrNull() ?: initial?.stock ?: 0
+                val liveMinStock = minStockText.toIntOrNull() ?: initial?.minStock ?: 3
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -163,9 +166,18 @@ fun ProductEditorDialog(
                         photoUrl = photoUrl,
                         productName = name.ifBlank { "Producto" },
                         category = category,
-                        size = 64.dp
+                        size = 64.dp,
+                        dimmed = liveStock <= 0
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (initial != null || liveStock <= liveMinStock) {
+                            StockBadgeChip(
+                                stock = liveStock,
+                                minStock = liveMinStock,
+                                isOutOfStock = liveStock <= 0,
+                                allowPreOrderWithoutStock = allowPreOrder
+                            )
+                        }
                         OutlinedButton(
                             onClick = {
                                 photoPickerLauncher.launch(

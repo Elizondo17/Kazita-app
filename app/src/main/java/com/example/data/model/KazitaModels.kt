@@ -352,7 +352,9 @@ data class PublicCatalogSnapshotItem(
     val photoUrl: String = "",
     val salePrice: Double = 0.0,
     val stock: Int = 0,
-    val availabilityStatus: String = "DISPONIBLE"
+    val availabilityStatus: String = "DISPONIBLE",
+    val visible: Boolean = true,
+    val allowPreOrderWithoutStock: Boolean = false
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = availabilityStatus == "POCO_STOCK"

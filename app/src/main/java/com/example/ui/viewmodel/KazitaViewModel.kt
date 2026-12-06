@@ -175,6 +175,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _restockAlertBanner = MutableStateFlow<String?>(null)
     val restockAlertBanner: StateFlow<String?> = _restockAlertBanner.asStateFlow()
 
+    private val _dismissedLowStockVersion = MutableStateFlow(0)
+
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
     private var cloudListenersJob: Job? = null
@@ -300,6 +302,29 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         it.active &&
                         (user.role != KazitaRole.SELLER || it.visible)
                 }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val dismissedLowStockMap: StateFlow<Map<String, Int>> =
+        combine(_sessionUser, _dismissedLowStockVersion) { user, _ ->
+            if (user == null || user.activeStoreId.isBlank() || !user.role.isStoreManager) {
+                emptyMap()
+            } else {
+                localStore.loadDismissedLowStockMap(user.email, user.activeStoreId)
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val activeVisibleLowStockAlerts: StateFlow<List<KazitaProduct>> =
+        combine(activeStoreProducts, _sessionUser, _showSuperuserMasterPanel, dismissedLowStockMap) { products, user, inMasterPanel, dismissed ->
+            if (user == null || !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
+                emptyList()
+            } else {
+                products.filter { prod ->
+                    prod.isLowStock && run {
+                        val dismissedAtStock = dismissed[prod.id]
+                        dismissedAtStock == null || prod.stock < dismissedAtStock
+                    }
+                }.sortedBy { it.stock }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -503,6 +528,29 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissRestockAlert() {
         _restockAlertBanner.value = null
+    }
+
+    fun dismissLowStockAlert(productId: String) {
+        val user = _sessionUser.value ?: return
+        if (!user.role.isStoreManager || user.activeStoreId.isBlank()) return
+        val prod = _products.value.firstOrNull { it.id == productId && it.storeId == user.activeStoreId } ?: return
+        if (!prod.isLowStock) return
+        localStore.dismissLowStockProduct(user.email, user.activeStoreId, productId, prod.stock)
+        KazitaNotificationHelper.cancelLowStockNotification(getApplication(), user.activeStoreId, productId)
+        _dismissedLowStockVersion.value += 1
+    }
+
+    fun dismissAllLowStockAlerts() {
+        val user = _sessionUser.value ?: return
+        if (!user.role.isStoreManager || user.activeStoreId.isBlank()) return
+        val currentAlerts = activeVisibleLowStockAlerts.value
+        if (currentAlerts.isEmpty()) return
+        val items = currentAlerts.associate { it.id to it.stock }
+        localStore.dismissAllLowStockProducts(user.email, user.activeStoreId, items)
+        currentAlerts.forEach { prod ->
+            KazitaNotificationHelper.cancelLowStockNotification(getApplication(), user.activeStoreId, prod.id)
+        }
+        _dismissedLowStockVersion.value += 1
     }
 
     fun setFontScaleLevel(level: FontScaleLevel) {
@@ -1153,20 +1201,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 cloudRepo.observeProducts(storeId, isSellerOnly)
                     .catch { }
                     .collect { items ->
-                        if (!isSellerOnly) {
+                        val currentUser = _sessionUser.value
+                        if (!isSellerOnly && currentUser != null && currentUser.role.isStoreManager) {
                             items.forEach { prod ->
                                 val prevStock = lastKnownProductStocks[prod.id]
-                                if (prevStock != null && prod.stock < prevStock && (prod.isOutOfStock || prod.isLowStock)) {
-                                    KazitaNotificationHelper.showLowStockNotification(
-                                        context = getApplication(),
-                                        localStore = localStore,
-                                        storeId = storeId,
-                                        productId = prod.id,
-                                        productName = prod.name,
-                                        stock = prod.stock,
-                                        minStock = prod.minStock
-                                    )
-                                }
+                                handleStockAlertTransition(currentUser, prod, prevStock)
                                 lastKnownProductStocks[prod.id] = prod.stock
                             }
                         }
@@ -1349,18 +1388,51 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun notifyLowStockIfManager(user: KazitaSessionUser, updatedProd: KazitaProduct, previousStock: Int) {
-        if (!user.role.isStoreManager) return
-        if (updatedProd.stock < previousStock && (updatedProd.isOutOfStock || updatedProd.isLowStock)) {
+    private fun handleStockAlertTransition(
+        user: KazitaSessionUser?,
+        updatedProd: KazitaProduct,
+        previousStock: Int?
+    ) {
+        if (user == null || !user.role.isStoreManager) return
+        val storeId = updatedProd.storeId
+        if (updatedProd.stock > updatedProd.minStock) {
+            localStore.clearDismissedLowStockForProduct(user.email, storeId, updatedProd.id)
+            localStore.clearLowStockNotificationHistory(storeId, updatedProd.id)
+            KazitaNotificationHelper.cancelLowStockNotification(getApplication(), storeId, updatedProd.id)
+            _dismissedLowStockVersion.value += 1
+            return
+        }
+        if (previousStock == null) return
+
+        if (updatedProd.isOutOfStock && previousStock > 0) {
             KazitaNotificationHelper.showLowStockNotification(
                 context = getApplication(),
                 localStore = localStore,
-                storeId = updatedProd.storeId,
+                storeId = storeId,
                 productId = updatedProd.id,
                 productName = updatedProd.name,
                 stock = updatedProd.stock,
                 minStock = updatedProd.minStock
             )
+            return
+        }
+
+        if (updatedProd.isLowStock) {
+            val dismissedAt = localStore.loadDismissedLowStockMap(user.email, storeId)[updatedProd.id]
+            val crossedIntoLow = previousStock > updatedProd.minStock
+            val droppedWhileDismissed = dismissedAt != null && updatedProd.stock < dismissedAt
+            val canNotifyGivenDismiss = dismissedAt == null || updatedProd.stock < dismissedAt
+            if (canNotifyGivenDismiss && (crossedIntoLow || droppedWhileDismissed)) {
+                KazitaNotificationHelper.showLowStockNotification(
+                    context = getApplication(),
+                    localStore = localStore,
+                    storeId = storeId,
+                    productId = updatedProd.id,
+                    productName = updatedProd.name,
+                    stock = updatedProd.stock,
+                    minStock = updatedProd.minStock
+                )
+            }
         }
     }
 
@@ -3067,6 +3139,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _products.value.map { if (it.id == prodId) updatedProd else it }
         }
+        handleStockAlertTransition(user, updatedProd, existingProd?.stock)
 
         val triggeredCount = checkAndTriggerRestockPreOrders(store.id, updatedProd)
         emitStoreAudit(
@@ -3217,7 +3290,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             updatedAtMs = System.currentTimeMillis()
         )
         _products.value = _products.value.map { if (it.id == productId) updated else it }
-        notifyLowStockIfManager(user, updated, prod.stock)
+        handleStockAlertTransition(user, updated, prod.stock)
         val triggeredCount = checkAndTriggerRestockPreOrders(prod.storeId, updated)
         emitStoreAudit(
             store.id,
@@ -3342,7 +3415,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _products.value = updatedProducts
         updatedProducts.forEach { upd ->
             val oldStock = previousProducts.firstOrNull { it.id == upd.id }?.stock ?: upd.stock
-            notifyLowStockIfManager(user, upd, oldStock)
+            handleStockAlertTransition(user, upd, oldStock)
         }
         _members.value = previousMembers.map { if (it.id == seller.id) updatedSeller else it }
         _sales.value = listOf(sale) + _sales.value
@@ -3426,7 +3499,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         photoUrl = prod.photoUrl.trim().take(600),
                         salePrice = prod.salePrice.coerceAtLeast(0.0),
                         stock = prod.stock.coerceAtLeast(0),
-                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                        availabilityStatus = prod.publicAvailabilityStatusCode(),
+                        visible = true,
+                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
                     )
                 }
             _publishedCatalogSnapshot.value = PublicCatalogSnapshot(
@@ -3439,7 +3514,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 items = localItems,
                 updatedAtMs = nowMs
             )
-            _actionFeedback.value = "Catálogo actualizado (${localItems.size} producto(s))."
+            _actionFeedback.value = if (localItems.isEmpty()) {
+                "Catálogo actualizado: 0 productos visibles."
+            } else {
+                "Catálogo actualizado: ${localItems.size} producto(s) publicado(s)."
+            }
             return true
         }
 
@@ -3456,11 +3535,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     val publishResult = res.getOrNull()
                     if (publishResult != null) {
                         _publishedCatalogSnapshot.value = publishResult.snapshot
+                        val count = publishResult.snapshot.items.size
                         _actionFeedback.value = publishResult.warningMessage
-                            ?: "Catálogo actualizado (${publishResult.snapshot.items.size} producto(s))."
+                            ?: if (count == 0) {
+                                "Catálogo actualizado: 0 productos visibles."
+                            } else {
+                                "Catálogo actualizado: $count producto(s) publicado(s)."
+                            }
+                    } else {
+                        _actionFeedback.value = "Error inesperado al publicar el catálogo público."
                     }
                 } else {
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo actualizar el catálogo público."
+                    val err = res.exceptionOrNull()
+                    _actionFeedback.value = "No se pudo actualizar el catálogo: ${err?.message ?: "error desconocido"}"
                 }
             } finally {
                 _isPublishingCatalog.value = false
@@ -3506,7 +3593,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         photoUrl = prod.photoUrl,
                         salePrice = prod.salePrice,
                         stock = prod.stock.coerceAtLeast(0),
-                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                        availabilityStatus = prod.publicAvailabilityStatusCode(),
+                        visible = true,
+                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
                     )
                 },
             updatedAtMs = System.currentTimeMillis()
@@ -4056,7 +4145,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (updatedProd != null) {
             _products.value = previousProducts.map { if (it.id == updatedProd.id) updatedProd else it }
             if (prod != null) {
-                notifyLowStockIfManager(user, updatedProd, prod.stock)
+                handleStockAlertTransition(user, updatedProd, prod.stock)
             }
         }
         if (seller != null) {

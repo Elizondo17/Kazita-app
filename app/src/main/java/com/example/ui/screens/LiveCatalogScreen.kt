@@ -122,7 +122,7 @@ fun LiveCatalogScreen(
     val activePublishedSnapshot = publishedSnapshot?.takeIf { it.storeId == currentStore.id }
     val displayItems: List<PublicCatalogSnapshotItem> = remember(activePublishedSnapshot, products) {
         if (activePublishedSnapshot != null) {
-            activePublishedSnapshot.items
+            activePublishedSnapshot.items.filter { it.visible }
         } else {
             products
                 .filter { it.active && it.visible }
@@ -135,7 +135,9 @@ fun LiveCatalogScreen(
                         photoUrl = prod.photoUrl,
                         salePrice = prod.salePrice,
                         stock = prod.stock.coerceAtLeast(0),
-                        availabilityStatus = prod.publicAvailabilityStatusCode()
+                        availabilityStatus = prod.publicAvailabilityStatusCode(),
+                        visible = true,
+                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
                     )
                 }
         }
@@ -476,7 +478,7 @@ fun LiveCatalogScreen(
                         ) {
                             Text(
                                 text = if (displayItems.isEmpty()) {
-                                    "Aún no hay productos visibles en el catálogo."
+                                    "Sin productos visibles."
                                 } else {
                                     "No encontramos productos con ese filtro."
                                 },
@@ -486,7 +488,9 @@ fun LiveCatalogScreen(
                             )
                             Text(
                                 text = if (isManagerRole && activePublishedSnapshot == null) {
-                                    "Pulsa 'Actualizar y compartir catálogo' para publicar la primera instantánea."
+                                    "Pulsa 'Actualizar catálogo' para publicar la primera instantánea."
+                                } else if (displayItems.isEmpty()) {
+                                    "Activa la visibilidad de al menos un producto en Stock y vuelve a actualizar el catálogo."
                                 } else {
                                     "Prueba con otra búsqueda o categoría."
                                 },
@@ -517,7 +521,8 @@ fun LiveCatalogScreen(
                                 photoUrl = item.photoUrl,
                                 productName = item.name,
                                 category = item.category,
-                                size = 56.dp
+                                size = 56.dp,
+                                dimmed = item.isOutOfStock
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
@@ -537,10 +542,14 @@ fun LiveCatalogScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 16.sp
                                 )
+                                val canPreOrderItem = item.allowPreOrderWithoutStock ||
+                                    item.availabilityStatus == "POR_ENCARGO" ||
+                                    (liveProd?.allowPreOrderWithoutStock == true)
                                 StockBadgeChip(
                                     stock = item.stock,
                                     minStock = if (item.isLowStock) item.stock else 0,
-                                    isOutOfStock = item.isOutOfStock
+                                    isOutOfStock = item.isOutOfStock,
+                                    allowPreOrderWithoutStock = canPreOrderItem
                                 )
                                 if (liveProd != null && liveProd.detectedColors.isNotEmpty()) {
                                     ProductColorChipsRow(colors = liveProd.detectedColors)

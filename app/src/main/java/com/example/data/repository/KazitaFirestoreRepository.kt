@@ -1719,7 +1719,9 @@ class KazitaFirestoreRepository(context: Context) {
         "photoUrl" to item.photoUrl,
         "salePrice" to item.salePrice,
         "stock" to item.stock,
-        "availabilityStatus" to item.availabilityStatus
+        "availabilityStatus" to item.availabilityStatus,
+        "visible" to item.visible,
+        "allowPreOrderWithoutStock" to item.allowPreOrderWithoutStock
     )
 
     private fun buildSingleDocPublicCatalog(
@@ -1755,7 +1757,9 @@ class KazitaFirestoreRepository(context: Context) {
                     photoUrl = product.photoUrl.trim().take(600),
                     salePrice = product.salePrice.coerceAtLeast(0.0),
                     stock = cleanStock,
-                    availabilityStatus = normalizedProd.publicAvailabilityStatusCode()
+                    availabilityStatus = normalizedProd.publicAvailabilityStatusCode(),
+                    visible = true,
+                    allowPreOrderWithoutStock = product.allowPreOrderWithoutStock
                 )
             }
 
@@ -1900,6 +1904,8 @@ class KazitaFirestoreRepository(context: Context) {
                     if (id.isBlank() || name.isBlank()) return@mapNotNull null
                     val stockVal = (m["stock"] as? Number)?.toInt() ?: 0
                     val priceVal = (m["salePrice"] as? Number)?.toDouble() ?: 0.0
+                    val visibleVal = (m["visible"] as? Boolean) ?: true
+                    val allowPreOrderVal = (m["allowPreOrderWithoutStock"] as? Boolean) ?: false
                     PublicCatalogSnapshotItem(
                         id = id,
                         name = name,
@@ -1909,7 +1915,9 @@ class KazitaFirestoreRepository(context: Context) {
                         stock = stockVal.coerceAtLeast(0),
                         availabilityStatus = m["availabilityStatus"]?.toString()
                             ?.ifBlank { if (stockVal > 0) "DISPONIBLE" else "AGOTADO" }
-                            ?: if (stockVal > 0) "DISPONIBLE" else "AGOTADO"
+                            ?: if (stockVal > 0) "DISPONIBLE" else "AGOTADO",
+                        visible = visibleVal,
+                        allowPreOrderWithoutStock = allowPreOrderVal
                     )
                 }
             } else {
@@ -1931,7 +1939,9 @@ class KazitaFirestoreRepository(context: Context) {
                         stock = stockVal,
                         availabilityStatus = doc.getString("availabilityStatus")
                             ?.ifBlank { if (stockVal > 0) "DISPONIBLE" else "AGOTADO" }
-                            ?: if (stockVal > 0) "DISPONIBLE" else "AGOTADO"
+                            ?: if (stockVal > 0) "DISPONIBLE" else "AGOTADO",
+                        visible = true,
+                        allowPreOrderWithoutStock = doc.getBoolean("allowPreOrderWithoutStock") ?: false
                     )
                 }.sortedBy { it.name.lowercase() }
             }
@@ -2066,27 +2076,34 @@ class KazitaFirestoreRepository(context: Context) {
                 }
             }
 
+            val cleanOwners = updatedStore.ownerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            val cleanAdmins = updatedStore.adminEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            val cleanSellers = updatedStore.sellerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            val cleanAllMembers = (cleanOwners + cleanAdmins + cleanSellers + updatedStore.memberEmails.map { it.trim().lowercase() })
+                .filter { it.isNotBlank() }
+                .distinct()
+
             val batch = db.batch()
             val storeUpdatePayload: Map<String, Any> = if (callerIsOwner) {
                 val base = mutableMapOf<String, Any>(
-                    "adminEmails" to updatedStore.adminEmails,
-                    "sellerEmails" to updatedStore.sellerEmails,
-                    "memberEmails" to updatedStore.memberEmails,
-                    "currentAdminsCount" to updatedStore.currentAdminsCount,
-                    "currentSellersCount" to updatedStore.currentSellersCount,
+                    "adminEmails" to cleanAdmins,
+                    "sellerEmails" to cleanSellers,
+                    "memberEmails" to cleanAllMembers,
+                    "currentAdminsCount" to cleanAdmins.size,
+                    "currentSellersCount" to cleanSellers.size,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (ownerClaimOp != OwnerClaimOp.NONE || member.role == StoreMemberRole.OWNER) {
-                    base["ownerEmails"] = updatedStore.ownerEmails
-                    base["currentOwnersCount"] = updatedStore.currentOwnersCount
+                    base["ownerEmails"] = cleanOwners
+                    base["currentOwnersCount"] = cleanOwners.size
                 }
                 base
             } else {
                 mapOf(
-                    "sellerEmails" to updatedStore.sellerEmails,
-                    "memberEmails" to updatedStore.memberEmails,
-                    "currentSellersCount" to updatedStore.currentSellersCount,
+                    "sellerEmails" to cleanSellers,
+                    "memberEmails" to cleanAllMembers,
+                    "currentSellersCount" to cleanSellers.size,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2307,23 +2324,30 @@ class KazitaFirestoreRepository(context: Context) {
                 val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
                 val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
 
-                val isActive = memberSnap.getBoolean("active") ?: true
                 val cleanEmail = memberSnap.getString("email")?.trim()?.lowercase().orEmpty()
+                val primaryOwnerEmail = storeSnap.getString("ownerEmail")?.trim()?.lowercase().orEmpty()
 
                 @Suppress("UNCHECKED_CAST")
-                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
                 @Suppress("UNCHECKED_CAST")
-                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
                 @Suppress("UNCHECKED_CAST")
-                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
 
                 val currentRoleEmails = if (expectedRole == StoreMemberRole.ADMIN) adminEmails else sellerEmails
-                val currentCount = (storeSnap.getLong(countField) ?: currentRoleEmails.size.toLong()).toInt()
-                val wasInList = cleanEmail in currentRoleEmails
                 val nextRoleEmails = currentRoleEmails.filterNot { it == cleanEmail }
-                val nextCount = if (isActive || wasInList) (currentCount - 1).coerceAtLeast(0) else currentCount
+                val nextCount = nextRoleEmails.size
 
-                val nextOwners = ownerEmails
+                val nextOwners = (ownerEmails + listOf(primaryOwnerEmail)).filter { it.isNotBlank() }.distinct()
                 val nextAdmins = if (expectedRole == StoreMemberRole.ADMIN) nextRoleEmails else adminEmails
                 val nextSellers = if (expectedRole == StoreMemberRole.SELLER) nextRoleEmails else sellerEmails
                 val nextMembers = (nextOwners + nextAdmins + nextSellers).distinct()

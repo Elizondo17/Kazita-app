@@ -77,6 +77,14 @@ object KazitaNotificationHelper {
         }
     }
 
+    fun lowStockNotificationId(storeId: String, productId: String): Int =
+        abs("lowstock_${storeId}_${productId}".hashCode())
+
+    fun cancelLowStockNotification(context: Context, storeId: String, productId: String) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.cancel(lowStockNotificationId(storeId, productId))
+    }
+
     fun showLowStockNotification(
         context: Context,
         localStore: KazitaLocalSandboxStore,
@@ -104,7 +112,7 @@ object KazitaNotificationHelper {
         showLocalNotification(
             context = context,
             channelId = KazitaFirebaseMessagingService.CHANNEL_STOCK_ALERTS,
-            notificationId = abs(dedupeKey.hashCode()),
+            notificationId = lowStockNotificationId(storeId, productId),
             title = title,
             body = body
         )
@@ -200,6 +208,7 @@ object KazitaNotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOngoing(false)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
