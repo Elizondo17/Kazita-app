@@ -1,0 +1,67 @@
+name: Publicar Catálogo Web en GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "public/**"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v5
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Preparar sitio público y estampar versión/build
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp -r public/. _site/
+          touch _site/.nojekyll
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          export SHORT_SHA BUILD_UTC
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path("_site/catalogo.html")
+          html = p.read_text(encoding="utf-8")
+          sha = os.environ["SHORT_SHA"]
+          build_utc = os.environ["BUILD_UTC"]
+          html = html.replace(
+              '<span id="catalogVersionLabel">v2.2.0-spark</span>',
+              f'<span id="catalogVersionLabel">v2.2.0-spark ({sha})</span>'
+          ).replace(
+              '<span id="catalogBuildLabel">2026-12-06</span>',
+              f'<span id="catalogBuildLabel">{build_utc}</span>'
+          )
+          p.write_text(html, encoding="utf-8")
+          PY
+
+      - name: Subir artefacto de Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Desplegar a GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1680,6 +1680,7 @@ class KazitaFirestoreRepository(context: Context) {
                 result[code] = mapOf(
                     "sellerId" to member.id,
                     "name" to member.name.trim().take(60),
+                    "roleLabel" to member.role.label,
                     "waDigits" to exposedWa
                 )
             }
@@ -1864,8 +1865,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val json = handleFirestoreError(e, OperationType.WRITE, pubRef.path)
-            Result.failure(KazitaFirestoreWriteException(json, e))
+            Result.failure(wrapFirestoreFailure(e, OperationType.WRITE, pubRef.path))
         }
     }
 

@@ -1888,7 +1888,14 @@ test("Part A E2E: owner publishes single-doc catalog with visible/allowPreOrderW
       publicCatalogEnabled: true,
       expiresAtMs: 0,
       ownerWhatsapp: "5491155550001",
-      publicSellers: {},
+      publicSellers: {
+        "KAZ-ADMIN": {
+          sellerId: "mem_owner_pub_a",
+          name: "Leo Elizondo (Dueño)",
+          roleLabel: "Dueño",
+          waDigits: "5491155550001",
+        },
+      },
       items: [
         {
           id: "prod_vis_1",
@@ -1912,6 +1919,17 @@ test("Part A E2E: owner publishes single-doc catalog with visible/allowPreOrderW
           visible: true,
           allowPreOrderWithoutStock: true,
         },
+        {
+          id: "prod_vis_3_agotado",
+          name: "Lámpara LED",
+          category: "Hogar",
+          photoUrl: "",
+          salePrice: 18500,
+          stock: 0,
+          availabilityStatus: "AGOTADO",
+          visible: true,
+          allowPreOrderWithoutStock: false,
+        },
       ],
       updatedAtMs: Date.now(),
       updatedAt: pastDate(10),
@@ -1922,9 +1940,13 @@ test("Part A E2E: owner publishes single-doc catalog with visible/allowPreOrderW
   const pubSnap = await assertSucceeds(anonDb.collection("public_catalog").doc(storeId).get());
   assert.equal(pubSnap.exists, true);
   const pubData = pubSnap.data();
-  assert.equal(pubData.items.length, 2);
+  assert.equal(pubData.items.length, 3);
   assert.equal(pubData.items[0].visible, true);
   assert.equal(pubData.items[1].allowPreOrderWithoutStock, true);
+  assert.equal(pubData.items[2].stock, 0);
+  assert.equal(pubData.items[2].availabilityStatus, "AGOTADO");
+  assert.equal(pubData.items[2].visible, true);
+  assert.equal(pubData.publicSellers["KAZ-ADMIN"].name, "Leo Elizondo (Dueño)");
 
   const byCode = await assertSucceeds(
     anonDb.collection("public_catalog").where("storeCode", "==", "PUB99A").limit(1).get()

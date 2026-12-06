@@ -936,4 +936,30 @@ class KazitaAppTest {
         ShadowLooper.idleMainLooper()
         assertTrue(recreatedVm.activeVisibleLowStockAlerts.value.isEmpty())
     }
+
+    @Test
+    fun catalogShareText_formatsNameAndRoleWithoutSellerCodeAndPreservesQueryParams() {
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.publishCatalogSnapshotOnly())
+        ShadowLooper.idleMainLooper()
+
+        val store = viewModel.activeStore.value!!
+        val sofia = viewModel.activeStoreMembers.value.first { it.id == "mem_sofia" }
+        val shareText = viewModel.buildCatalogShareText(store, sofia)
+        val lines = shareText.lines()
+        assertEquals(4, lines.size)
+        assertEquals("¡Hola! Mira el catálogo de *${store.name}*.", lines[0])
+        assertEquals("Te atiende: *${sofia.name} (Vendedor)*", lines[1])
+        assertFalse(lines[1].contains(sofia.effectiveSellerCode()))
+        assertTrue(lines[2].startsWith("Actualizado: "))
+        assertTrue(lines[3].contains("?tienda=${store.effectiveStoreCode()}&v=${sofia.effectiveSellerCode()}"))
+
+        // Owner whose name already ends in "(Dueño)" must not duplicate role label
+        val leo = viewModel.activeStoreMembers.value.first { it.id == "mem_leo" }
+        val leoText = viewModel.buildCatalogShareText(store, leo)
+        assertEquals("Te atiende: *Leo Elizondo (Dueño)*", leoText.lines()[1])
+        assertFalse(leoText.lines()[1].contains("(Dueño) (Dueño)"))
+        assertFalse(leoText.lines()[1].contains(leo.effectiveSellerCode()))
+    }
 }

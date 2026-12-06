@@ -3450,6 +3450,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    private fun formatAttendantWithRole(seller: StoreMember): String {
+        val cleanName = seller.name.trim().ifBlank { "Equipo" }
+        val roleLabel = seller.role.label
+        return if (cleanName.endsWith("($roleLabel)", ignoreCase = true)) {
+            cleanName
+        } else {
+            "$cleanName ($roleLabel)"
+        }
+    }
+
     fun buildCatalogShareText(
         store: StoreSummary,
         seller: StoreMember?
@@ -3458,14 +3468,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val snapUpdatedMs = _publishedCatalogSnapshot.value
             ?.takeIf { it.storeId == store.id && it.updatedAtMs > 0L }
             ?.updatedAtMs
+        val displayUpdatedMs = snapUpdatedMs ?: store.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         return buildString {
             append("¡Hola! Mira el catálogo de *${store.name}*.\n")
             if (seller != null) {
-                append("Te atiende: *${seller.name}* (${seller.effectiveSellerCode()})\n")
+                append("Te atiende: *${formatAttendantWithRole(seller)}*\n")
             }
-            if (snapUpdatedMs != null) {
-                append("Actualizado: ${formatDateTimeShort(snapUpdatedMs)}\n")
-            }
+            append("Actualizado: ${formatDateTimeShort(displayUpdatedMs)}\n")
             append(publicCatalogUrl)
         }
     }
@@ -3475,8 +3484,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
      * con una única escritura en Firestore (sin tocar la tienda ni abrir el menú compartir).
      */
     fun publishCatalogSnapshotOnly(): Boolean {
-        val user = _sessionUser.value ?: return false
-        val store = resolveActiveUnblockedStore() ?: return false
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Inicia sesión para actualizar el catálogo público."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: run {
+            if (_actionFeedback.value.isNullOrBlank()) {
+                _actionFeedback.value = "No hay una tienda activa habilitada para publicar el catálogo."
+            }
+            return false
+        }
         if (!user.role.isStoreManager) {
             _actionFeedback.value = "Solo dueños o administradores pueden actualizar el catálogo público."
             return false
@@ -3536,12 +3553,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     if (publishResult != null) {
                         _publishedCatalogSnapshot.value = publishResult.snapshot
                         val count = publishResult.snapshot.items.size
-                        _actionFeedback.value = publishResult.warningMessage
-                            ?: if (count == 0) {
-                                "Catálogo actualizado: 0 productos visibles."
-                            } else {
-                                "Catálogo actualizado: $count producto(s) publicado(s)."
-                            }
+                        val baseMsg = if (count == 0) {
+                            "Catálogo actualizado: 0 productos visibles."
+                        } else {
+                            "Catálogo actualizado: $count producto(s) publicado(s)."
+                        }
+                        _actionFeedback.value = publishResult.warningMessage?.let { "$baseMsg $it" } ?: baseMsg
                     } else {
                         _actionFeedback.value = "Error inesperado al publicar el catálogo público."
                     }
@@ -3637,13 +3654,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val hasWa = seller.showContactInCatalog && hasValidWhatsappNumber(seller.whatsappPhone)
         val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
+        val displayUpdatedMs = snapUpdatedMs ?: store.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         return buildString {
-            append("¡Hola! Mira el catálogo de *${store.name}* (Kazita).\n")
-            append("Te atiende: *${seller.name}* (código ${seller.effectiveSellerCode()})\n")
-            if (snapUpdatedMs != null) {
-                append("Actualizado: ${formatDateTimeShort(snapUpdatedMs)}\n")
-            }
-            append("Catálogo web:\n$publicCatalogUrl\n\n")
+            append("¡Hola! Mira el catálogo de *${store.name}*.\n")
+            append("Te atiende: *${formatAttendantWithRole(seller)}*\n")
+            append("Actualizado: ${formatDateTimeShort(displayUpdatedMs)}\n")
+            append("$publicCatalogUrl\n\n")
             if (inStockLines.isNotBlank()) {
                 append("*Disponibles ahora:*\n$inStockLines\n\n")
             }

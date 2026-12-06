@@ -22,10 +22,13 @@
     .container { width: 100%; max-width: 640px; }
     .hero { background: var(--primary); color: #fff; border-radius: 22px; padding: 20px; margin-bottom: 14px; box-shadow: 0 12px 26px -10px rgba(6,78,59,0.35); }
     .hero h1 { font-size: 22px; font-weight: 800; }
-    .updated-pill { display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.14); font-size: 11.5px; font-weight: 700; color: #D1FAE5; }
-    .seller-pill { display: inline-block; margin-top: 8px; margin-left: 4px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.2); font-size: 12.5px; font-weight: 700; }
+    .hero-subtitle { font-size: 12.5px; font-weight: 600; color: #D1FAE5; margin-top: 5px; }
+    .seller-pill { display: inline-block; margin-top: 10px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.2); font-size: 12.5px; font-weight: 700; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 14px; margin-bottom: 12px; }
-    .blocked-card { background: #FEF2F2; border: 1.5px solid #DC2626; color: #991B1B; text-align: center; padding: 28px 18px; border-radius: 20px; }
+    .card-out { opacity: 0.78; background: #F8FAFC; }
+    .blocked-card { background: #FEF2F2; border: 1.5px solid #DC2626; color: #991B1B; text-align: center; padding: 28px 18px; border-radius: 20px; font-weight: 700; }
+    .debug-card { display: none; background: #0F172A; color: #E2E8F0; border: 1px solid #334155; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .debug-card.visible { display: block; }
     .controls-box { display: none; margin-bottom: 12px; }
     .controls-box.visible { display: block; }
     .search-input { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--border); font-size: 14px; background: #fff; margin-bottom: 10px; }
@@ -52,18 +55,20 @@
     .cart-bar.visible { display: flex; }
     .cart-inner { width: 100%; max-width: 640px; }
     .input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); font-size: 13.5px; margin-bottom: 8px; }
+    .build-footer { text-align: center; margin-top: 22px; font-size: 11.5px; color: var(--muted); }
   </style>
 </head>
 <body>
   <main class="container">
     <div id="heroArea" class="hero" style="display:none;">
       <h1 id="storeTitle">Catálogo Kazita</h1>
-      <p style="font-size:12px;opacity:0.88;margin-top:4px;" id="storeSubtitle">Catálogo público de productos • Pedidos directos por WhatsApp</p>
+      <p class="hero-subtitle" id="storeSubtitle">Actualizado: --</p>
       <div>
-        <span id="storeUpdatedLabel" class="updated-pill">Actualizado: --</span>
         <span id="sellerGreeting" class="seller-pill" style="display:none;"></span>
       </div>
     </div>
+
+    <div id="debugPanel" class="debug-card" aria-live="polite"></div>
 
     <div id="controlsBox" class="controls-box">
       <input id="searchInput" class="search-input" type="search" placeholder="Buscar producto o categoría..." autocomplete="off">
@@ -72,6 +77,10 @@
 
     <div id="statusBox" class="card">Cargando catálogo...</div>
     <div id="productsList"></div>
+
+    <footer id="buildFooter" class="build-footer">
+      Kazita Catálogo • Versión <span id="catalogVersionLabel">v2.2.0-spark</span> • Build <span id="catalogBuildLabel">2026-12-06</span>
+    </footer>
   </main>
 
   <div id="cartBar" class="cart-bar">
@@ -87,6 +96,8 @@
 
   <script>
     (function () {
+      var CATALOG_VERSION = "v2.2.0-spark";
+      var CATALOG_BUILD_DATE = "2026-12-06";
       var PROJECT_ID = "gen-lang-client-0791441970";
       var DATABASE_ID = "ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983";
       var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents";
@@ -94,12 +105,14 @@
       var params = new URLSearchParams(window.location.search);
       var storeCode = (params.get("tienda") || "").trim().toUpperCase();
       var sellerCodeParam = (params.get("v") || "").trim().toUpperCase();
+      var isDebug = params.get("debug") === "1";
 
       var statusBox = document.getElementById("statusBox");
       var heroArea = document.getElementById("heroArea");
       var storeTitle = document.getElementById("storeTitle");
-      var storeUpdatedLabel = document.getElementById("storeUpdatedLabel");
+      var storeSubtitle = document.getElementById("storeSubtitle");
       var sellerGreeting = document.getElementById("sellerGreeting");
+      var debugPanel = document.getElementById("debugPanel");
       var controlsBox = document.getElementById("controlsBox");
       var searchInput = document.getElementById("searchInput");
       var categoryFilter = document.getElementById("categoryFilter");
@@ -108,12 +121,45 @@
       var cartSummaryText = document.getElementById("cartSummaryText");
       var sendCartWaBtn = document.getElementById("sendCartWaBtn");
 
+      var versionSpan = document.getElementById("catalogVersionLabel");
+      var buildSpan = document.getElementById("catalogBuildLabel");
+      if (versionSpan && versionSpan.textContent) CATALOG_VERSION = versionSpan.textContent;
+      if (buildSpan && buildSpan.textContent) CATALOG_BUILD_DATE = buildSpan.textContent;
+
       var activeStore = null;
       var activeSeller = null;
       var allItems = [];
       var cart = {};
       var selectedCategory = "Todos";
       var searchQuery = "";
+
+      var debugState = {
+        storeCode: storeCode || "(vacío)",
+        sellerCode: sellerCodeParam || "(vacío)",
+        storeId: "(pendiente)",
+        docExists: "Pendiente",
+        itemsArrayPresent: false,
+        totalItems: 0,
+        visibleItems: 0,
+        filteredItems: 0,
+        errorExacto: "Ninguno"
+      };
+
+      function updateDebugPanel() {
+        if (!isDebug || !debugPanel) return;
+        debugPanel.classList.add("visible");
+        debugPanel.textContent =
+          "[DEBUG ?debug=1]\n" +
+          "tienda: " + debugState.storeCode + " | v: " + debugState.sellerCode + "\n" +
+          "storeId: " + debugState.storeId + "\n" +
+          "documento public_catalog/{storeId} existe: " + debugState.docExists + "\n" +
+          "campo items es lista: " + (debugState.itemsArrayPresent ? "Sí" : "No") + " | items totales: " + debugState.totalItems + "\n" +
+          "pasan el filtro: " + debugState.filteredItems + " (" + debugState.visibleItems + " visibles)\n" +
+          "error exacto: " + debugState.errorExacto + "\n" +
+          "build: " + CATALOG_VERSION + " (" + CATALOG_BUILD_DATE + ")";
+      }
+
+      updateDebugPanel();
 
       function escapeHtml(raw) {
         return String(raw || "")
@@ -134,12 +180,23 @@
         return activeStore && activeStore.ownerWhatsapp ? sanitizePhoneDigits(activeStore.ownerWhatsapp) : "";
       }
 
+      function formatSellerWithRole(seller) {
+        if (!seller || !seller.name) return "";
+        var cleanName = String(seller.name).trim();
+        var roleLabel = String(seller.roleLabel || "").trim();
+        if (roleLabel && cleanName.toLowerCase().indexOf("(" + roleLabel.toLowerCase() + ")") < 0) {
+          return cleanName + " (" + roleLabel + ")";
+        }
+        return cleanName;
+      }
+
       function decodeValue(val) {
         if (!val || typeof val !== "object") return null;
         if ("stringValue" in val) return val.stringValue;
         if ("booleanValue" in val) return val.booleanValue;
         if ("integerValue" in val) return Number(val.integerValue);
         if ("doubleValue" in val) return Number(val.doubleValue);
+        if ("timestampValue" in val) return val.timestampValue;
         if ("arrayValue" in val) return (val.arrayValue.values || []).map(decodeValue);
         if ("mapValue" in val) {
           var out = {};
@@ -161,8 +218,12 @@
         return "$" + Number(n || 0).toLocaleString("es-AR");
       }
 
-      function formatUpdatedDate(epochMs) {
+      function formatUpdatedDate(epochMs, timestampIso) {
         var ms = Number(epochMs || 0);
+        if ((!ms || ms <= 0) && timestampIso) {
+          var parsed = Date.parse(timestampIso);
+          if (!isNaN(parsed)) ms = parsed;
+        }
         if (!ms || ms <= 0) return "Sin fecha de publicación";
         var d = new Date(ms);
         return d.toLocaleString("es-AR", {
@@ -182,20 +243,26 @@
         statusBox.style.display = "block";
         statusBox.className = "blocked-card";
         statusBox.textContent = msg;
+        updateDebugPanel();
+      }
+
+      function isItemVisible(item) {
+        return item && item.visible !== false && item.visible !== "false";
       }
 
       function resolveItemStatus(item) {
         var stockNum = typeof item.stock === "number" ? Math.max(0, Math.floor(item.stock)) : (item.inStock === false ? 0 : 1);
-        if (item.availabilityStatus === "POR_ENCARGO") return "POR_ENCARGO";
         if (stockNum <= 0 || item.availabilityStatus === "AGOTADO" || item.inStock === false) {
-          return item.allowPreOrderWithoutStock === true ? "POR_ENCARGO" : "AGOTADO";
+          return (item.allowPreOrderWithoutStock === true || item.availabilityStatus === "POR_ENCARGO")
+            ? "POR_ENCARGO"
+            : "AGOTADO";
         }
         if (item.availabilityStatus === "POCO_STOCK") return "POCO_STOCK";
         return "DISPONIBLE";
       }
 
       function renderCategoryChips() {
-        var visibleItems = allItems.filter(function (p) { return p.visible !== false; });
+        var visibleItems = allItems.filter(isItemVisible);
         var catsMap = {};
         var cats = ["Todos"];
         visibleItems.forEach(function (p) {
@@ -249,7 +316,7 @@
       function renderProducts() {
         productsList.innerHTML = "";
         var q = searchQuery.trim().toLowerCase();
-        var allVisibleItems = allItems.filter(function (p) { return p && p.visible !== false; });
+        var allVisibleItems = allItems.filter(isItemVisible);
         var visibleItems = allVisibleItems.filter(function (p) {
           var cat = String(p.category || "General").trim() || "General";
           var catMatch = selectedCategory === "Todos" || cat.toLowerCase() === selectedCategory.toLowerCase();
@@ -258,6 +325,11 @@
             cat.toLowerCase().indexOf(q) >= 0;
           return catMatch && qMatch;
         });
+
+        debugState.totalItems = allItems.length;
+        debugState.visibleItems = allVisibleItems.length;
+        debugState.filteredItems = visibleItems.length;
+        updateDebugPanel();
 
         if (allVisibleItems.length === 0) {
           controlsBox.classList.remove("visible");
@@ -277,17 +349,19 @@
         statusBox.style.display = "none";
 
         visibleItems.forEach(function (item) {
-          var card = document.createElement("div");
-          card.className = "card";
           var stockNum = typeof item.stock === "number" ? Math.max(0, Math.floor(item.stock)) : (item.inStock === false ? 0 : 1);
           var status = resolveItemStatus(item);
+
+          var card = document.createElement("div");
+          card.className = "card" + (status === "AGOTADO" ? " card-out" : "");
+
           var badgeHtml = "";
           if (status === "DISPONIBLE") {
             badgeHtml = '<span class="badge badge-ok">Disponible</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
           } else if (status === "POCO_STOCK") {
             badgeHtml = '<span class="badge badge-low">Poco stock</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
           } else if (status === "POR_ENCARGO") {
-            badgeHtml = '<span class="badge badge-pre">Por encargo (requiere seña)</span><span class="stock-qty">Stock: ' + stockNum + ' u.</span>';
+            badgeHtml = '<span class="badge badge-pre">Agotado • Por encargo</span><span class="stock-qty">Stock: 0 u.</span>';
           } else {
             badgeHtml = '<span class="badge badge-out">Agotado</span><span class="stock-qty">Stock: 0 u.</span>';
           }
@@ -311,7 +385,7 @@
               '<button type="button" class="qty-btn" data-act="inc" data-id="' + escapeHtml(item.id) + '" aria-label="Agregar">+</button>' +
               '</div>';
           } else {
-            actionHtml = '<span style="font-size:11.5px;color:#94A3B8;font-weight:700;">Agotado</span>';
+            actionHtml = '<span style="font-size:11.5px;color:#B91C1C;font-weight:800;">Agotado</span>';
           }
 
           card.innerHTML =
@@ -384,10 +458,11 @@
         if (lines.length === 0) return;
 
         var buyer = (document.getElementById("cartBuyerName").value || "").trim();
-        var sellerLabel = activeSeller ? activeSeller.name : "el equipo";
+        var sellerDisplay = activeSeller ? formatSellerWithRole(activeSeller) : "";
+        var sellerLabel = sellerDisplay || "el equipo";
         var msg = "Hola " + sellerLabel + "! Nuevo pedido desde el catálogo de *" + activeStore.name + "*:\n\n" +
           (buyer ? ("*Cliente:* " + buyer + "\n") : "") +
-          (sellerCodeParam && activeSeller ? ("*Vendedor:* " + activeSeller.name + " (" + sellerCodeParam + ")\n") : "") +
+          (sellerDisplay ? ("*Te atiende:* " + sellerDisplay + "\n") : "") +
           "\n*Detalle:*\n" + lines.join("\n") + "\n\n*Total estimado:* " + formatMoney(total) +
           (hasPreOrder ? "\n\n_Incluye productos por encargo (requieren previa seña)._" : "");
 
@@ -408,6 +483,7 @@
       });
 
       if (!storeCode) {
+        debugState.docExists = "No (sin código ?tienda=)";
         renderBlocked("Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.");
         return;
       }
@@ -432,72 +508,64 @@
         .then(function (r) {
           if (!r.ok) {
             return r.text().then(function (txt) {
-              console.error("Error Firestore runQuery:", r.status, txt);
-              throw new Error("HTTP_" + r.status);
+              var errCode = "HTTP_" + r.status;
+              console.error("Error Firestore runQuery [" + errCode + "]:", txt);
+              var err = new Error(errCode + (txt ? " - " + txt.slice(0, 180) : ""));
+              err.code = errCode;
+              throw err;
             });
           }
           return r.json();
         })
         .then(function (rows) {
           if (!Array.isArray(rows)) {
-            console.error("Respuesta inválida de Firestore runQuery:", rows);
-            throw new Error("INVALID_RUNQUERY_RESPONSE");
+            var err = new Error("Respuesta inválida de Firestore runQuery");
+            err.code = "INVALID_RUNQUERY_RESPONSE";
+            throw err;
           }
           var first = rows.find(function (x) { return x && x.document; });
           if (!first) {
+            debugState.storeId = "(no encontrado)";
+            debugState.docExists = "No";
             renderBlocked("Catálogo todavía no publicado");
-            return null;
+            return;
           }
           activeStore = decodeDoc(first.document);
+          debugState.storeId = activeStore.storeId || activeStore.id || "(desconocido)";
+          debugState.docExists = "Sí";
+          debugState.itemsArrayPresent = Array.isArray(activeStore.items);
+
           var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
-          if (!activeStore.active || isExpired) {
+          if (activeStore.active === false || isExpired) {
+            debugState.errorExacto = activeStore.active === false ? "Tienda inactiva" : "Tienda vencida";
             renderBlocked("Catálogo no disponible: tienda vencida o suspendida.");
-            return null;
+            return;
           }
 
           heroArea.style.display = "block";
           storeTitle.textContent = activeStore.name || "Kazita";
-          storeUpdatedLabel.textContent = "Actualizado: " + formatUpdatedDate(activeStore.updatedAtMs);
+          storeSubtitle.textContent = "Actualizado: " + formatUpdatedDate(activeStore.updatedAtMs, activeStore.updatedAt);
 
           if (sellerCodeParam && activeStore.publicSellers && activeStore.publicSellers[sellerCodeParam]) {
             activeSeller = activeStore.publicSellers[sellerCodeParam];
-            sellerGreeting.textContent = "Te atiende: " + activeSeller.name;
+            sellerGreeting.textContent = "Te atiende: " + formatSellerWithRole(activeSeller);
             sellerGreeting.style.display = "inline-block";
           } else if (sellerCodeParam) {
-            sellerGreeting.textContent = "Atiende: Equipo General";
+            sellerGreeting.textContent = "Te atiende: Equipo General";
             sellerGreeting.style.display = "inline-block";
           }
 
-          // Nuevo formato Spark: items incrustados en el documento único public_catalog/{storeId}
-          if (Array.isArray(activeStore.items)) {
-            allItems = activeStore.items;
-            renderCategoryChips();
-            renderProducts();
-            return null;
-          }
-
-          // Compatibilidad de lectura si el catálogo aún no fue republicado tras el rediseño
-          return fetch(FIRESTORE_BASE + "/public_catalog/" + encodeURIComponent(activeStore.id) + "/items");
-        })
-        .then(function (r) {
-          if (!r) return null;
-          if (!r.ok) {
-            return r.text().then(function (txt) {
-              console.error("Error Firestore legacy items:", r.status, txt);
-              throw new Error("HTTP_" + r.status);
-            });
-          }
-          return r.json();
-        })
-        .then(function (itemsData) {
-          if (!itemsData) return;
-          allItems = (itemsData.documents || []).map(decodeDoc);
+          allItems = Array.isArray(activeStore.items) ? activeStore.items : [];
           renderCategoryChips();
           renderProducts();
         })
         .catch(function (err) {
-          console.error("No se pudo cargar el catálogo público:", err && err.message ? err.message : err);
-          renderBlocked("No se pudo cargar");
+          var code = (err && err.code) ? err.code : "NETWORK_ERROR";
+          var detail = (err && err.message) ? err.message : String(err || "Error de red");
+          console.error("No se pudo cargar el catálogo público [" + code + "]:", detail);
+          debugState.docExists = "Error";
+          debugState.errorExacto = code + ": " + detail;
+          renderBlocked("No se pudo cargar (" + code + ")");
         });
     })();
   </script>
