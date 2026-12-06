@@ -32,18 +32,15 @@ jobs:
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Preparar sitio público y estampar versión/build
+      - name: Preparar ./public y estampar versión/build
         run: |
-          rm -rf _site
-          mkdir -p _site
-          cp -r public/. _site/
-          touch _site/.nojekyll
+          touch ./public/.nojekyll
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
           export SHORT_SHA BUILD_UTC
           python3 - <<'PY'
           import os, pathlib
-          p = pathlib.Path("_site/catalogo.html")
+          p = pathlib.Path("./public/catalogo.html")
           html = p.read_text(encoding="utf-8")
           sha = os.environ["SHORT_SHA"]
           build_utc = os.environ["BUILD_UTC"]
@@ -60,7 +57,7 @@ jobs:
       - name: Subir artefacto de Pages
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "_site"
+          path: "./public"
 
       - name: Desplegar a GitHub Pages
         id: deployment
