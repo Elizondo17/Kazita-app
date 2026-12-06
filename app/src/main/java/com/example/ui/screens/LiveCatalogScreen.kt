@@ -61,11 +61,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import com.example.data.model.CartLineItem
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.StoreMember
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.hasValidWhatsappNumber
@@ -287,7 +290,10 @@ fun LiveCatalogScreen(
                             ) {
                                 if (selectedSeller != null) {
                                     Text(
-                                        text = "Te atiende: ${selectedSeller.name} • Código: ${selectedSeller.effectiveSellerCode()}",
+                                        text = stringResource(
+                                            R.string.catalog_attendant_label,
+                                            extractAttendantFirstName(selectedSeller.name)
+                                        ),
                                         color = brand.onPrimary,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp
@@ -416,7 +422,7 @@ fun LiveCatalogScreen(
                                 FilterChip(
                                     selected = isSel,
                                     onClick = { chosenSeller = m },
-                                    label = { Text("${m.name} (${m.effectiveSellerCode()})", fontSize = 11.5.sp) },
+                                    label = { Text("${extractAttendantFirstName(m.name)} (${m.effectiveSellerCode()})", fontSize = 11.5.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = brand.primary,
                                         selectedLabelColor = brand.onPrimary
@@ -685,7 +691,7 @@ fun LiveCatalogScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (sellerHasWhatsapp) {
-                                "Compartir por WhatsApp con ${selectedSeller.name} (${formatCurrency(cartTotal)})"
+                                "Compartir por WhatsApp con ${extractAttendantFirstName(selectedSeller.name)} (${formatCurrency(cartTotal)})"
                             } else {
                                 "Compartir Pedido (${formatCurrency(cartTotal)})"
                             },

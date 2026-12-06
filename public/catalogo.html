@@ -105,6 +105,38 @@
       var DATABASE_ID = "ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983";
       var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents";
 
+      // Textos centralizados (tono rioplatense, sin roles)
+      var CATALOG_MESSAGES = {
+        attendantFallback: "equipo",
+        attendantGreeting: function (name) {
+          return "Te atiende: " + name;
+        },
+        orderIntroWithClient: function (attendantName, clientName, storeName) {
+          return "¡Hola " + attendantName + "! Soy " + clientName + " 😊 Me gustaron estas cosas de *" + storeName + "* y quiero pedirlas:";
+        },
+        orderIntroWithoutClient: function (attendantName, storeName) {
+          return "¡Hola " + attendantName + "! 😊 Me gustaron estas cosas de *" + storeName + "* y quiero pedirlas:";
+        },
+        orderItemLine: function (qty, itemName, subtotalText) {
+          return "• " + qty + " x " + itemName + " – " + subtotalText;
+        },
+        orderFooter: function (totalText) {
+          return "Total estimado: " + totalText + "\n¿Cómo seguimos?";
+        },
+        shareOrderTitle: function (storeName) {
+          return "Pedido " + (storeName || "Kazita");
+        },
+        clipboardOrderCopied: "Resumen del pedido copiado al portapapeles para compartirlo por WhatsApp.",
+        sendWhatsappBtn: "📲 Pedir por WhatsApp",
+        shareOrderBtn: "📋 Copiar / Compartir Pedido",
+        missingStoreCode: "Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.",
+        notPublishedYet: "Catálogo todavía no publicado",
+        storeInactiveOrExpired: "Catálogo no disponible: tienda vencida o suspendida.",
+        noVisibleProducts: "Sin productos visibles",
+        noFilterMatches: "No hay productos que coincidan con tu búsqueda o categoría.",
+        loadErrorPrefix: "No se pudo cargar"
+      };
+
       var params = new URLSearchParams(window.location.search);
       var storeCode = (params.get("tienda") || "").trim().toUpperCase();
       var sellerCodeParam = (params.get("v") || "").trim().toUpperCase();
@@ -207,14 +239,12 @@
         return activeStore && activeStore.ownerWhatsapp ? sanitizePhoneDigits(activeStore.ownerWhatsapp) : "";
       }
 
-      function formatSellerWithRole(seller) {
-        if (!seller || !seller.name) return "";
-        var cleanName = String(seller.name).trim();
-        var roleLabel = String(seller.roleLabel || "").trim();
-        if (roleLabel && cleanName.toLowerCase().indexOf("(" + roleLabel.toLowerCase() + ")") < 0) {
-          return cleanName + " (" + roleLabel + ")";
-        }
-        return cleanName;
+      function extractAttendantFirstName(seller) {
+        var raw = seller && seller.name ? String(seller.name) : "";
+        var withoutParens = raw.replace(/\s*\([^)]*\)/g, " ").trim();
+        var parts = withoutParens.split(/\s+/).filter(Boolean);
+        var first = parts.length > 0 ? parts[0].replace(/^[,.:;\-]+|[,.:;\-]+$/g, "") : "";
+        return first || CATALOG_MESSAGES.attendantFallback;
       }
 
       function decodeValue(val) {
@@ -242,7 +272,12 @@
       }
 
       function formatMoney(n) {
-        return "$" + Number(n || 0).toLocaleString("es-AR");
+        var num = Number(n || 0);
+        if (!isFinite(num)) num = 0;
+        var fixed = (num % 1 === 0) ? String(Math.round(num)) : num.toFixed(2);
+        var parts = fixed.split(".");
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+        return "$" + (parts.length > 1 ? parts[0] + "," + parts[1] : parts[0]);
       }
 
       function formatUpdatedDate(epochMs, timestampIso) {
@@ -335,9 +370,22 @@
         cartSummaryText.textContent = "Pedido (" + units + " u.) • Total " + formatMoney(total);
         var waTarget = resolveTargetWhatsapp();
         sendCartWaBtn.textContent = waTarget
-          ? "📲 Pedir por WhatsApp"
-          : "📋 Copiar / Compartir Pedido";
+          ? CATALOG_MESSAGES.sendWhatsappBtn
+          : CATALOG_MESSAGES.shareOrderBtn;
         cartBar.classList.add("visible");
+      }
+
+      function buildOrderWhatsappMessage(orderLines, total, buyerName, seller, storeName) {
+        var attendantName = extractAttendantFirstName(seller);
+        var cleanBuyer = String(buyerName || "").trim();
+        var cleanStore = String(storeName || "Kazita").trim() || "Kazita";
+        var intro = cleanBuyer
+          ? CATALOG_MESSAGES.orderIntroWithClient(attendantName, cleanBuyer, cleanStore)
+          : CATALOG_MESSAGES.orderIntroWithoutClient(attendantName, cleanStore);
+        var bullets = orderLines.map(function (entry) {
+          return CATALOG_MESSAGES.orderItemLine(entry.qty, String(entry.name || "").trim(), formatMoney(entry.subtotal));
+        }).join("\n");
+        return intro + "\n\n" + bullets + "\n\n" + CATALOG_MESSAGES.orderFooter(formatMoney(total));
       }
 
       function renderProducts() {
@@ -362,7 +410,7 @@
           controlsBox.classList.remove("visible");
           statusBox.style.display = "block";
           statusBox.className = "card";
-          statusBox.textContent = "Sin productos visibles";
+          statusBox.textContent = CATALOG_MESSAGES.noVisibleProducts;
           return;
         }
 
@@ -370,7 +418,7 @@
         if (visibleItems.length === 0) {
           statusBox.style.display = "block";
           statusBox.className = "card";
-          statusBox.textContent = "No hay productos que coincidan con tu búsqueda o categoría.";
+          statusBox.textContent = CATALOG_MESSAGES.noFilterMatches;
           return;
         }
         statusBox.style.display = "none";
@@ -467,40 +515,30 @@
       });
 
       sendCartWaBtn.addEventListener("click", function () {
-        var lines = [];
+        var orderLines = [];
         var total = 0;
-        var hasPreOrder = false;
         allItems.forEach(function (item) {
           var q = cart[item.id] || 0;
           if (q > 0) {
             var price = Number(item.salePrice || 0);
             var sub = q * price;
             total += sub;
-            var status = resolveItemStatus(item);
-            var note = status === "POR_ENCARGO" ? " (Por encargo - requiere seña)" : "";
-            if (status === "POR_ENCARGO") hasPreOrder = true;
-            lines.push("• " + q + "x " + item.name + note + " (" + formatMoney(price) + ") = " + formatMoney(sub));
+            orderLines.push({ qty: q, name: item.name, subtotal: sub });
           }
         });
-        if (lines.length === 0) return;
+        if (orderLines.length === 0) return;
 
         var buyer = (document.getElementById("cartBuyerName").value || "").trim();
-        var sellerDisplay = activeSeller ? formatSellerWithRole(activeSeller) : "";
-        var sellerLabel = sellerDisplay || "el equipo";
-        var msg = "Hola " + sellerLabel + "! Nuevo pedido desde el catálogo de *" + activeStore.name + "*:\n\n" +
-          (buyer ? ("*Cliente:* " + buyer + "\n") : "") +
-          (sellerDisplay ? ("*Te atiende:* " + sellerDisplay + "\n") : "") +
-          "\n*Detalle:*\n" + lines.join("\n") + "\n\n*Total estimado:* " + formatMoney(total) +
-          (hasPreOrder ? "\n\n_Incluye productos por encargo (requieren previa seña)._" : "");
+        var msg = buildOrderWhatsappMessage(orderLines, total, buyer, activeSeller, activeStore && activeStore.name);
 
         var waTarget = resolveTargetWhatsapp();
         if (waTarget) {
           window.open("https://wa.me/" + waTarget + "?text=" + encodeURIComponent(msg), "_blank");
         } else if (navigator.share) {
-          navigator.share({ title: "Pedido " + (activeStore.name || "Kazita"), text: msg }).catch(function () {});
+          navigator.share({ title: CATALOG_MESSAGES.shareOrderTitle(activeStore && activeStore.name), text: msg }).catch(function () {});
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(msg).then(function () {
-            alert("Resumen del pedido copiado al portapapeles para compartirlo por WhatsApp.");
+            alert(CATALOG_MESSAGES.clipboardOrderCopied);
           }).catch(function () {
             alert(msg);
           });
@@ -512,7 +550,7 @@
       if (!storeCode) {
         debugState.docExists = "No (sin código ?tienda=)";
         debugState.rawJson = "(sin consulta: falta parámetro ?tienda=)";
-        renderBlocked("Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.");
+        renderBlocked(CATALOG_MESSAGES.missingStoreCode);
         return;
       }
 
@@ -559,7 +597,7 @@
             debugState.docPath = "(ninguno)";
             debugState.docExists = "No";
             debugState.rawJson = JSON.stringify(rows, null, 2);
-            renderBlocked("Catálogo todavía no publicado");
+            renderBlocked(CATALOG_MESSAGES.notPublishedYet);
             return;
           }
           debugState.rawJson = JSON.stringify(first.document, null, 2);
@@ -572,7 +610,7 @@
           var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
           if (activeStore.active === false || isExpired) {
             debugState.errorExacto = activeStore.active === false ? "Tienda inactiva" : "Tienda vencida";
-            renderBlocked("Catálogo no disponible: tienda vencida o suspendida.");
+            renderBlocked(CATALOG_MESSAGES.storeInactiveOrExpired);
             return;
           }
 
@@ -582,10 +620,10 @@
 
           if (sellerCodeParam && activeStore.publicSellers && activeStore.publicSellers[sellerCodeParam]) {
             activeSeller = activeStore.publicSellers[sellerCodeParam];
-            sellerGreeting.textContent = "Te atiende: " + formatSellerWithRole(activeSeller);
+            sellerGreeting.textContent = CATALOG_MESSAGES.attendantGreeting(extractAttendantFirstName(activeSeller));
             sellerGreeting.style.display = "inline-block";
           } else if (sellerCodeParam) {
-            sellerGreeting.textContent = "Te atiende: Equipo General";
+            sellerGreeting.textContent = CATALOG_MESSAGES.attendantGreeting(CATALOG_MESSAGES.attendantFallback);
             sellerGreeting.style.display = "inline-block";
           }
 
@@ -602,7 +640,7 @@
           if (debugState.rawJson === "(pendiente de respuesta de Firestore)") {
             debugState.rawJson = JSON.stringify({ code: code, message: detail }, null, 2);
           }
-          renderBlocked("No se pudo cargar (" + code + ")");
+          renderBlocked(CATALOG_MESSAGES.loadErrorPrefix + " (" + code + ")");
         });
     })();
   </script>

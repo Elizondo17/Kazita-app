@@ -1,3 +1,19 @@
 <resources>
     <string name="app_name">Kazita</string>
+
+    <!-- Mensajes centralizados de catálogo compartido y pedidos (tono rioplatense, sin roles) -->
+    <string name="catalog_attendant_fallback_name">equipo</string>
+    <string name="catalog_attendant_label">Te atiende: %1$s</string>
+
+    <string name="catalog_share_message_with_attendant">¡Hola! 😊 Acá tenés lo que tenemos ahora en *%1$s*.\nElegí lo que te guste y mandame el pedido, ¡yo te confirmo enseguida!\n%2$s\n— %3$s</string>
+    <string name="catalog_share_message_without_attendant">¡Hola! 😊 Acá tenés lo que tenemos ahora en *%1$s*.\nElegí lo que te guste y mandame el pedido, ¡yo te confirmo enseguida!\n%2$s</string>
+
+    <string name="catalog_order_intro_with_client">¡Hola %1$s! Soy %2$s 😊 Me gustaron estas cosas de *%3$s* y quiero pedirlas:</string>
+    <string name="catalog_order_intro_without_client">¡Hola %1$s! 😊 Me gustaron estas cosas de *%2$s* y quiero pedirlas:</string>
+    <string name="catalog_order_item_line">• %1$d x %2$s – %3$s</string>
+    <string name="catalog_order_footer">Total estimado: %1$s\n¿Cómo seguimos?</string>
+
+    <string name="catalog_pdf_attendant_header"> • Te atiende: %1$s</string>
+    <string name="catalog_pdf_share_subject">Catálogo de %1$s</string>
+    <string name="catalog_pdf_share_chooser">Compartir catálogo en PDF</string>
 </resources>

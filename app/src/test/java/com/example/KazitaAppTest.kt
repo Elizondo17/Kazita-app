@@ -13,6 +13,7 @@ import com.example.data.model.AppVersionUtils
 import com.example.data.model.CartLineItem
 import com.example.data.model.CommissionType
 import com.example.data.model.GENERAL_POOL_SELLER_ID
+import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
@@ -21,6 +22,7 @@ import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.service.KazitaNotificationHelper
@@ -518,12 +520,13 @@ class KazitaAppTest {
         val sofiaHiddenContact = viewModel.activeSellerMember.value!!
         assertEquals("5491144448888", sofiaHiddenContact.whatsappPhone)
 
-        // When showContactInCatalog == false, share message omits direct wa.me link
+        // El mensaje de compartir mantiene un único formato limpio sin enlace wa.me ni lista de disponibles
         val products = viewModel.activeStoreProducts.value
         val msgNoContact = viewModel.buildCatalogShareWhatsappMessage(sofiaHiddenContact, products)
         assertFalse(msgNoContact.contains("https://wa.me/"))
+        assertFalse(msgNoContact.contains("Disponibles ahora"))
 
-        // Enabling showContactInCatalog exposes seller's own WA link in share message
+        // Al habilitar showContactInCatalog, la URL sigue apuntando al vendedor (?tienda=...&v=...) sin meter wa.me en el texto
         assertTrue(
             viewModel.updateOwnMemberProfile(
                 newPhone = "+5491144448888",
@@ -534,10 +537,9 @@ class KazitaAppTest {
         ShadowLooper.idleMainLooper()
         val sofia = viewModel.activeSellerMember.value!!
         val shareMsg = viewModel.buildCatalogShareWhatsappMessage(sofia, products)
-        assertTrue(shareMsg.contains("https://wa.me/5491144448888"))
-        assertTrue(shareMsg.contains(sofia.effectiveSellerCode()))
+        assertFalse(shareMsg.contains("https://wa.me/"))
         assertTrue(shareMsg.contains("?tienda=KZ8M4P&v=${sofia.effectiveSellerCode()}"))
-        assertFalse(shareMsg.contains("5491155551102"))
+        assertTrue(shareMsg.endsWith("— Sofía"))
 
         val p1 = products.first { !it.isOutOfStock }
         val orderMsg = viewModel.buildCatalogWhatsappOrderMessage(
@@ -546,11 +548,12 @@ class KazitaAppTest {
             customerName = "Lucía Gómez",
             customerNotes = "Retiro por la tarde"
         )
-        assertTrue(orderMsg.contains("Lucía Gómez"))
-        assertTrue(orderMsg.contains("Retiro por la tarde"))
-        assertTrue(orderMsg.contains("2x ${p1.name}"))
-        assertTrue(orderMsg.contains("Total a pagar:"))
-        assertTrue(orderMsg.contains(sofia.effectiveSellerCode()))
+        assertTrue(orderMsg.startsWith("¡Hola Sofía! Soy Lucía Gómez 😊"))
+        assertTrue(orderMsg.contains("• 2 x ${p1.name} – ${formatCurrency(p1.salePrice * 2)}"))
+        assertTrue(orderMsg.contains("Total estimado: ${formatCurrency(p1.salePrice * 2)}"))
+        assertTrue(orderMsg.endsWith("¿Cómo seguimos?"))
+        assertFalse(orderMsg.contains("Vendedor"))
+        assertFalse(orderMsg.contains("https://wa.me/"))
     }
 
     @Test
@@ -746,7 +749,8 @@ class KazitaAppTest {
 
         val diego = viewModel.activeStoreMembers.value.first { it.id == "mem_diego" }
         val shareMsg = viewModel.buildCatalogShareWhatsappMessage(diego, viewModel.activeStoreProducts.value)
-        assertTrue(shareMsg.contains("disp.)"))
+        assertTrue(shareMsg.contains("?tienda=MS4K9R&v=${diego.effectiveSellerCode()}"))
+        assertFalse(shareMsg.contains("Disponibles ahora"))
 
         // Public web order imported by ADMIN assigns matching seller by code
         val pubOrder = PublicCatalogOrder(
@@ -938,28 +942,87 @@ class KazitaAppTest {
     }
 
     @Test
-    fun catalogShareText_formatsNameAndRoleWithoutSellerCodeAndPreservesQueryParams() {
+    fun catalogShareBuilders_stripParenthesizedRolesUseFirstNameAndFormatRioplatenseCopy() {
+        assertEquals("Leo", extractAttendantFirstName("Leo Elizondo (Dueño)"))
+        assertEquals("Leo", extractAttendantFirstName("Leo Elizondo (Dueño) (Administrador)"))
+        assertEquals("$10.000", formatCurrency(10000.0))
+        assertEquals("$18.000", formatCurrency(18000.0))
+
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
         assertTrue(viewModel.publishCatalogSnapshotOnly())
         ShadowLooper.idleMainLooper()
 
         val store = viewModel.activeStore.value!!
-        val sofia = viewModel.activeStoreMembers.value.first { it.id == "mem_sofia" }
-        val shareText = viewModel.buildCatalogShareText(store, sofia)
-        val lines = shareText.lines()
-        assertEquals(4, lines.size)
-        assertEquals("¡Hola! Mira el catálogo de *${store.name}*.", lines[0])
-        assertEquals("Te atiende: *${sofia.name} (Vendedor)*", lines[1])
-        assertFalse(lines[1].contains(sofia.effectiveSellerCode()))
-        assertTrue(lines[2].startsWith("Actualizado: "))
-        assertTrue(lines[3].contains("?tienda=${store.effectiveStoreCode()}&v=${sofia.effectiveSellerCode()}"))
-
-        // Owner whose name already ends in "(Dueño)" must not duplicate role label
         val leo = viewModel.activeStoreMembers.value.first { it.id == "mem_leo" }
-        val leoText = viewModel.buildCatalogShareText(store, leo)
-        assertEquals("Te atiende: *Leo Elizondo (Dueño)*", leoText.lines()[1])
-        assertFalse(leoText.lines()[1].contains("(Dueño) (Dueño)"))
-        assertFalse(leoText.lines()[1].contains(leo.effectiveSellerCode()))
+        val leoDoubleRole = leo.copy(name = "Leo Elizondo (Dueño) (Administrador)")
+
+        val shareText = viewModel.buildCatalogShareText(store, leo)
+        val shareWaText = viewModel.buildCatalogShareWhatsappMessage(leoDoubleRole, viewModel.activeStoreProducts.value)
+        assertEquals(shareText, shareWaText)
+
+        val expectedUrl = viewModel.buildPublicCatalogUrl(store, leo)
+        assertTrue(expectedUrl.contains("?tienda=${store.effectiveStoreCode()}&v=${leo.effectiveSellerCode()}"))
+        val expectedShare = listOf(
+            "¡Hola! 😊 Acá tenés lo que tenemos ahora en *${store.name}*.",
+            "Elegí lo que te guste y mandame el pedido, ¡yo te confirmo enseguida!",
+            expectedUrl,
+            "— Leo"
+        ).joinToString("\n")
+        assertEquals(expectedShare, shareText)
+
+        assertFalse(shareText.contains("Dueño"))
+        assertFalse(shareText.contains("Administrador"))
+        assertFalse(shareText.contains("Vendedor"))
+        assertFalse(shareText.contains("Disponibles ahora"))
+        assertFalse(shareText.contains("Te atiende"))
+        assertFalse(shareText.contains("https://wa.me/"))
+    }
+
+    @Test
+    fun catalogOrderMessage_supportsMultipleProductsWithAndWithoutCustomerName() {
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        val store = viewModel.activeStore.value!!
+        val leo = viewModel.activeStoreMembers.value.first { it.id == "mem_leo" }
+        val gorra = KazitaProduct(id = "p_gorra", storeId = store.id, name = "Gorra Militar", stock = 5, salePrice = 10000.0)
+        val gorrit2 = KazitaProduct(id = "p_gorrit2", storeId = store.id, name = "gorrit 2", stock = 3, salePrice = 8000.0)
+        val lines = listOf(CartLineItem(gorra, 1), CartLineItem(gorrit2, 1))
+
+        val withClient = viewModel.buildCatalogWhatsappOrderMessage(
+            cartLines = lines,
+            seller = leo,
+            customerName = "Camila"
+        )
+        val expectedWithClient = """
+            ¡Hola Leo! Soy Camila 😊 Me gustaron estas cosas de *${store.name}* y quiero pedirlas:
+
+            • 1 x Gorra Militar – $10.000
+            • 1 x gorrit 2 – $8.000
+
+            Total estimado: $18.000
+            ¿Cómo seguimos?
+        """.trimIndent()
+        assertEquals(expectedWithClient, withClient)
+        assertFalse(withClient.contains("Dueño"))
+
+        val withoutClient = viewModel.buildCatalogWhatsappOrderMessage(
+            cartLines = lines,
+            seller = leo,
+            customerName = "   "
+        )
+        val expectedWithoutClient = """
+            ¡Hola Leo! 😊 Me gustaron estas cosas de *${store.name}* y quiero pedirlas:
+
+            • 1 x Gorra Militar – $10.000
+            • 1 x gorrit 2 – $8.000
+
+            Total estimado: $18.000
+            ¿Cómo seguimos?
+        """.trimIndent()
+        assertEquals(expectedWithoutClient, withoutClient)
+        assertFalse(withoutClient.contains("Soy"))
+        assertFalse(withoutClient.contains("Dueño"))
     }
 }

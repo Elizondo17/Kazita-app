@@ -36,6 +36,7 @@ import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.emailToClaimDocId
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.generateRandomCode
 import com.example.data.model.sanitizeWhatsappNumber
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -1679,8 +1680,7 @@ class KazitaFirestoreRepository(context: Context) {
                 }
                 result[code] = mapOf(
                     "sellerId" to member.id,
-                    "name" to member.name.trim().take(60),
-                    "roleLabel" to member.role.label,
+                    "name" to extractAttendantFirstName(member.name, fallback = "equipo").take(60),
                     "waDigits" to exposedWa
                 )
             }

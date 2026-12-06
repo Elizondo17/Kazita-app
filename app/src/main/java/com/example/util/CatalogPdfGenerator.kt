@@ -13,9 +13,11 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.StoreMember
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import java.io.File
@@ -170,7 +172,12 @@ object CatalogPdfGenerator {
                         cursorY + 28f,
                         headerTitlePaint
                     )
-                    val sellerPart = seller?.let { " • Vendedor: ${it.name} (${it.effectiveSellerCode()})" }.orEmpty()
+                    val sellerPart = seller?.let {
+                        context.getString(
+                            R.string.catalog_pdf_attendant_header,
+                            extractAttendantFirstName(it.name, context.getString(R.string.catalog_attendant_fallback_name))
+                        )
+                    }.orEmpty()
                     canvas.drawText(
                         ellipsizeText("$updatedText • Código: $safeCode$sellerPart", headerSubPaint, contentWidth - 28f),
                         MARGIN_H + 14f,
@@ -253,20 +260,28 @@ object CatalogPdfGenerator {
         return outFile
     }
 
-    fun shareCatalogPdf(context: Context, pdfFile: File, storeName: String) {
+    fun shareCatalogPdf(
+        context: Context,
+        pdfFile: File,
+        storeName: String,
+        shareMessage: String = ""
+    ) {
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             pdfFile
         )
+        val cleanText = shareMessage.ifBlank {
+            context.getString(R.string.catalog_pdf_share_subject, storeName)
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Catálogo de $storeName")
-            putExtra(Intent.EXTRA_TEXT, "Te comparto el catálogo actualizado de $storeName.")
+            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.catalog_pdf_share_subject, storeName))
+            putExtra(Intent.EXTRA_TEXT, cleanText)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(intent, "Compartir catálogo en PDF").apply {
+        val chooser = Intent.createChooser(intent, context.getString(R.string.catalog_pdf_share_chooser)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)

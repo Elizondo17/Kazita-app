@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AnnouncementLevel
 import com.example.data.model.AnnouncementScope
@@ -36,6 +37,7 @@ import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.generateRandomCode
@@ -3450,32 +3452,32 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
-    private fun formatAttendantWithRole(seller: StoreMember): String {
-        val cleanName = seller.name.trim().ifBlank { "Equipo" }
-        val roleLabel = seller.role.label
-        return if (cleanName.endsWith("($roleLabel)", ignoreCase = true)) {
-            cleanName
-        } else {
-            "$cleanName ($roleLabel)"
-        }
+    private fun resolveAttendantFirstName(seller: StoreMember?): String {
+        val app = getApplication<Application>()
+        val fallback = app.getString(R.string.catalog_attendant_fallback_name)
+        return extractAttendantFirstName(seller?.name.orEmpty(), fallback)
     }
 
     fun buildCatalogShareText(
         store: StoreSummary,
         seller: StoreMember?
     ): String {
+        val app = getApplication<Application>()
         val publicCatalogUrl = buildPublicCatalogUrl(store, seller)
-        val snapUpdatedMs = _publishedCatalogSnapshot.value
-            ?.takeIf { it.storeId == store.id && it.updatedAtMs > 0L }
-            ?.updatedAtMs
-        val displayUpdatedMs = snapUpdatedMs ?: store.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-        return buildString {
-            append("¡Hola! Mira el catálogo de *${store.name}*.\n")
-            if (seller != null) {
-                append("Te atiende: *${formatAttendantWithRole(seller)}*\n")
-            }
-            append("Actualizado: ${formatDateTimeShort(displayUpdatedMs)}\n")
-            append(publicCatalogUrl)
+        val cleanStoreName = store.name.trim().ifBlank { "Kazita" }
+        return if (seller != null) {
+            app.getString(
+                R.string.catalog_share_message_with_attendant,
+                cleanStoreName,
+                publicCatalogUrl,
+                resolveAttendantFirstName(seller)
+            )
+        } else {
+            app.getString(
+                R.string.catalog_share_message_without_attendant,
+                cleanStoreName,
+                publicCatalogUrl
+            )
         }
     }
 
@@ -3627,7 +3629,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         seller = seller
                     )
                 }
-                CatalogPdfGenerator.shareCatalogPdf(context, pdfFile, store.name)
+                val shareMsg = buildCatalogShareText(store, seller)
+                CatalogPdfGenerator.shareCatalogPdf(context, pdfFile, store.name, shareMsg)
             } catch (e: Exception) {
                 _actionFeedback.value = "No se pudo generar el PDF del catálogo: ${e.message ?: "error inesperado"}"
             } finally {
@@ -3641,37 +3644,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         products: List<KazitaProduct>
     ): String {
         val store = resolveActiveUnblockedStore() ?: return ""
-        val publicCatalogUrl = buildPublicCatalogUrl(store, seller)
-        val snapUpdatedMs = _publishedCatalogSnapshot.value
-            ?.takeIf { it.storeId == store.id && it.updatedAtMs > 0L }
-            ?.updatedAtMs
-        val visibleProducts = products.filter { it.visible && it.active }
-        val inStockLines = visibleProducts.filter { !it.isOutOfStock }.take(12).joinToString("\n") {
-            "• ${it.name}: ${formatCurrency(it.salePrice)} (${it.stock} disp.)"
-        }
-        val outOfStockLines = visibleProducts.filter { it.isOutOfStock && it.allowPreOrderWithoutStock }.take(6).joinToString("\n") {
-            "• ${it.name}: ${formatCurrency(it.salePrice)} — Por encargo (requiere previa seña)"
-        }
-        val hasWa = seller.showContactInCatalog && hasValidWhatsappNumber(seller.whatsappPhone)
-        val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
-        val displayUpdatedMs = snapUpdatedMs ?: store.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-        return buildString {
-            append("¡Hola! Mira el catálogo de *${store.name}*.\n")
-            append("Te atiende: *${formatAttendantWithRole(seller)}*\n")
-            append("Actualizado: ${formatDateTimeShort(displayUpdatedMs)}\n")
-            append("$publicCatalogUrl\n\n")
-            if (inStockLines.isNotBlank()) {
-                append("*Disponibles ahora:*\n$inStockLines\n\n")
-            }
-            if (outOfStockLines.isNotBlank()) {
-                append("*Bajo encargo (requieren previa seña):*\n$outOfStockLines\n\n")
-            }
-            if (hasWa) {
-                append("También puedes enviarme tu pedido por WhatsApp aquí:\n$waDirectLink")
-            } else {
-                append("Ingresa al catálogo web para enviar tu pedido por WhatsApp.")
-            }
-        }
+        return buildCatalogShareText(store, seller)
     }
 
     fun buildCatalogWhatsappOrderMessage(
@@ -3681,28 +3654,40 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         customerNotes: String = ""
     ): String {
         val store = resolveActiveUnblockedStore() ?: return ""
+        val app = getApplication<Application>()
+        val attendantName = resolveAttendantFirstName(seller)
+        val cleanCustomer = customerName.trim()
+        val cleanStoreName = store.name.trim().ifBlank { "Kazita" }
         val total = cartLines.sumOf { it.subtotal }
-        val totalUnits = cartLines.sumOf { it.quantity }
-        val linesText = cartLines.joinToString("\n") {
-            "• ${it.quantity}x ${it.product.name} (${formatCurrency(it.product.salePrice)} c/u) = *${formatCurrency(it.subtotal)}*"
+        val intro = if (cleanCustomer.isNotBlank()) {
+            app.getString(
+                R.string.catalog_order_intro_with_client,
+                attendantName,
+                cleanCustomer,
+                cleanStoreName
+            )
+        } else {
+            app.getString(
+                R.string.catalog_order_intro_without_client,
+                attendantName,
+                cleanStoreName
+            )
         }
-        val hasWa = hasValidWhatsappNumber(seller.whatsappPhone)
-        val waDirectLink = if (hasWa) "https://wa.me/${sanitizeWhatsappNumber(seller.whatsappPhone)}" else ""
+        val linesText = cartLines.joinToString("\n") { line ->
+            app.getString(
+                R.string.catalog_order_item_line,
+                line.quantity,
+                line.product.name.trim(),
+                formatCurrency(line.subtotal)
+            )
+        }
+        val footer = app.getString(R.string.catalog_order_footer, formatCurrency(total))
         return buildString {
-            append("Hola ${seller.name}! Nuevo pedido desde el catálogo de *${store.name}* (Kazita):\n\n")
-            if (customerName.isNotBlank()) {
-                append("*Cliente:* ${customerName.trim()}\n")
-            }
-            if (customerNotes.isNotBlank()) {
-                append("*Notas de entrega / pago:* ${customerNotes.trim()}\n")
-            }
-            append("\n*Detalle de compra ($totalUnits u.):*\n")
-            append("$linesText\n\n")
-            append("*Total a pagar:* ${formatCurrency(total)}\n")
-            append("*Vendedor asignado:* ${seller.name} (${seller.effectiveSellerCode()})\n")
-            if (hasWa) {
-                append("\nResponder al vendedor por WhatsApp:\n$waDirectLink")
-            }
+            append(intro)
+            append("\n\n")
+            append(linesText)
+            append("\n\n")
+            append(footer)
         }
     }
 

@@ -791,6 +791,22 @@ fun formatCurrency(amount: Double): String {
     return "$${formatter.format(amount)}"
 }
 
+private val PARENTHESIZED_ROLE_REGEX = Regex("\\s*\\([^)]*\\)")
+
+/**
+ * Devuelve solo el primer nombre de pila de quien atiende, eliminando cualquier
+ * texto entre paréntesis (como "(Dueño)", "(Administrador)", "(Dueño) (Administrador)").
+ */
+fun extractAttendantFirstName(rawName: String, fallback: String = "equipo"): String {
+    val withoutParens = PARENTHESIZED_ROLE_REGEX.replace(rawName, " ").trim()
+    val firstWord = withoutParens
+        .split(Regex("\\s+"))
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
+        .trim(',', '.', ':', ';', '-')
+    return firstWord.ifBlank { fallback }
+}
+
 fun formatShortDate(epochMs: Long): String {
     if (epochMs <= 0L) return "Sin vencimiento"
     return SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")).format(Date(epochMs))
