@@ -25,6 +25,13 @@
     <string name="battery_optimization_card_body">Como Kazita funciona sin servidor push, Android puede pausar las revisiones periódicas cada 15 minutos si la app tiene ahorro de batería. Para recibir avisos de nuevas solicitudes con la app cerrada, quita las restricciones de batería para Kazita.</string>
     <string name="battery_optimization_button">Abrir ajustes de batería</string>
 
-    <!-- Estado de tienda archivada / desactivada -->
+    <!-- Estado de tienda archivada / desactivada y mensajes de acceso -->
     <string name="store_deactivated_message">Esta tienda está desactivada. Hablá con el administrador.</string>
+    <string name="store_expired_access_message">Esta tienda está vencida. Hablá con el administrador para renovar el plan.</string>
+    <string name="store_inactive_access_message">Esta tienda está inactiva. Hablá con el administrador.</string>
+    <string name="access_email_not_found_message">No encontramos el correo %1$s en ninguna tienda. Pedile al dueño o administrador que te agregue con ese correo exacto.</string>
+    <string name="team_member_email_example">ej: nombre@gmail.com</string>
+    <string name="team_member_email_google_notice">Escribí el correo exacto de la cuenta de Google de la persona</string>
+    <string name="invite_whatsapp_button">Invitar por WhatsApp</string>
+    <string name="pending_auto_check_hint">Comprobando acceso automáticamente cada pocos segundos…</string>
 </resources>

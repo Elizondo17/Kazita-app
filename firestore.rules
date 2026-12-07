@@ -951,8 +951,12 @@ service cloud.firestore {
 
     // ==================== STORES ====================
     match /stores/{storeId} {
-      allow get, list: if isSuper() ||
-                          (isSignedIn() && emailInStoreList(resource.data, 'memberEmails', authEmail()));
+      allow get: if isSuper() ||
+                    (isSignedIn() && emailInStoreList(resource.data, 'memberEmails', authEmail()));
+      allow list: if isSuper() ||
+                     (isSignedIn() &&
+                      (authEmail() in resource.data.memberEmails ||
+                       (request.auth.token.email != null && request.auth.token.email in resource.data.memberEmails)));
       allow create: if isValidId(storeId) &&
                        isSuper() &&
                        isValidStoreSummary(request.resource.data);
@@ -987,14 +991,21 @@ service cloud.firestore {
       }
 
       match /members/{memberId} {
-        allow get, list: if isSuper() ||
-                            isActiveStoreManager(storeId) ||
-                            (isActiveStore(storeId) &&
-                             memberIsActive(resource.data) &&
-                             (('email' in resource.data && resource.data.email is string &&
-                               (resource.data.email == authEmail() || resource.data.email.lower() == authEmail())) ||
-                              ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
-                              memberId == request.auth.uid));
+        allow get: if isSuper() ||
+                      isActiveStoreManager(storeId) ||
+                      (isActiveStore(storeId) &&
+                       memberIsActive(resource.data) &&
+                       (('email' in resource.data && resource.data.email is string &&
+                         (resource.data.email == authEmail() || resource.data.email.lower() == authEmail())) ||
+                        ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+                        memberId == request.auth.uid));
+        allow list: if isSuper() ||
+                       isActiveStoreManager(storeId) ||
+                       (isActiveStore(storeId) &&
+                        memberIsActive(resource.data) &&
+                        (resource.data.email == authEmail() ||
+                         (request.auth.token.email != null && resource.data.email == request.auth.token.email) ||
+                         resource.data.uid == request.auth.uid));
         allow create: if isValidId(memberId) &&
                          isValidStoreMemberDoc(request.resource.data, storeId) &&
                          canCreateStoreMember(storeId) &&
@@ -1216,7 +1227,18 @@ service cloud.firestore {
                           resource.data.estado == 'pendiente' &&
                           request.resource.data.estado == 'pendiente' &&
                           request.resource.data.diff(resource.data).affectedKeys()
-                            .hasOnly(['codigoTienda', 'targetStoreId', 'targetOwnerEmails', 'nombre', 'updatedAt']))
+                            .hasOnly(['codigoTienda', 'targetStoreId', 'targetOwnerEmails', 'nombre', 'updatedAt'])) ||
+                         (isSignedIn() &&
+                          resource.data.correo == authEmail() &&
+                          resource.data.uid == request.auth.uid &&
+                          resource.data.estado in ['pendiente', 'rechazada'] &&
+                          request.resource.data.estado == 'aprobada' &&
+                          request.resource.data.motivoRechazo == '' &&
+                          isValidId(request.resource.data.assignedStoreId) &&
+                          request.resource.data.diff(resource.data).affectedKeys()
+                            .hasOnly(['estado', 'assignedStoreId', 'motivoRechazo', 'updatedAt']) &&
+                          exists(/databases/$(database)/documents/stores/$(request.resource.data.assignedStoreId)) &&
+                          emailMatchInList(storeDoc(request.resource.data.assignedStoreId), 'memberEmails', authEmail(), request.auth.token.email))
                        );
 
       allow delete: if isValidId(solicitudId) && isSuper();

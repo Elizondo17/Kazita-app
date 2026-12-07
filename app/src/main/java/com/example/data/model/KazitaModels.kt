@@ -855,8 +855,50 @@ fun hasValidWhatsappNumber(rawPhone: String): Boolean =
         it is WhatsappNormalizationResult.Valid && it.digits.isNotEmpty()
     }
 
+private val GOOGLE_EMAIL_REGEX = Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$")
+
+fun normalizeGoogleEmail(raw: String): String =
+    raw.filterNot { it.isWhitespace() }.lowercase()
+
+fun isValidGoogleEmail(raw: String): Boolean {
+    val clean = normalizeGoogleEmail(raw)
+    return clean.length in 5..120 && GOOGLE_EMAIL_REGEX.matches(clean)
+}
+
+data class MemberInviteWhatsappPayload(
+    val memberName: String,
+    val memberEmail: String,
+    val storeName: String,
+    val role: StoreMemberRole
+)
+
+fun buildTeamInviteWhatsappMessage(
+    storeName: String,
+    memberEmail: String,
+    downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val cleanEmail = normalizeGoogleEmail(memberEmail)
+    val cleanUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+    return "¡Hola! 😊 Te sumé a *$cleanStore* en Kazita. Descargá la app acá: $cleanUrl y entrá con Google usando $cleanEmail."
+}
+
+fun buildTeamInviteWhatsappUrl(
+    storeName: String,
+    memberEmail: String,
+    downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
+): String {
+    val message = buildTeamInviteWhatsappMessage(
+        storeName = storeName,
+        memberEmail = memberEmail,
+        downloadUrl = downloadUrl
+    )
+    val encoded = java.net.URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    return "https://wa.me/?text=$encoded"
+}
+
 fun buildPendingReviewWhatsappMessage(name: String, email: String): String {
-    val cleanEmail = email.trim().lowercase()
+    val cleanEmail = normalizeGoogleEmail(email)
     val cleanName = name.trim().ifBlank { cleanEmail.substringBefore("@").ifBlank { "Usuario" } }
     return "¡Hola! 😊 Soy $cleanName ($cleanEmail) y pedí acceso a Kazita. ¿Me ayudás a habilitarlo?"
 }
@@ -873,7 +915,7 @@ fun emailToClaimDocId(email: String): String {
     // ID de owner_claims: ^[a-zA-Z0-9_-]{5,260}$.
     // Normaliza correo y reemplaza @ y . por _; también sanitiza cualquier otro
     // carácter no permitido para que el ID sea siempre válido y consistente.
-    val normalized = email.trim().lowercase()
+    val normalized = normalizeGoogleEmail(email)
     val sanitized = normalized
         .replace('@', '_')
         .replace('.', '_')

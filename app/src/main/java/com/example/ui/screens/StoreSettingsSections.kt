@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -48,16 +49,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
 import com.example.data.model.formatShortDate
+import com.example.data.model.normalizeGoogleEmail
 import com.example.ui.theme.LocalKazitaBrand
 
 @Composable
@@ -325,20 +329,37 @@ fun TeamMemberDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Nombre completo") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("member_name_input")
                 )
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
                     label = { Text("Correo Google") },
+                    placeholder = { Text(stringResource(R.string.team_member_email_example)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("member_email_input")
+                )
+                Text(
+                    text = stringResource(R.string.team_member_email_google_notice),
+                    color = brand.primaryContent,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .testTag("member_email_google_hint")
                 )
                 OutlinedTextField(
                     value = phone,
@@ -347,7 +368,9 @@ fun TeamMemberDialog(
                     placeholder = { Text("+5491155551234") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("member_phone_input")
                 )
                 Text(
                     text = if (preservedCode.isNotBlank()) {
@@ -379,9 +402,11 @@ fun TeamMemberDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name, email, role, phone, preservedCode) },
+                onClick = { onSave(name.trim(), normalizeGoogleEmail(email), role, phone, preservedCode) },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_member_dialog_button")
             ) {
                 Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
             }

@@ -29,10 +29,14 @@ import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreSummary
 import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
+import com.example.data.model.buildTeamInviteWhatsappMessage
+import com.example.data.model.buildTeamInviteWhatsappUrl
 import com.example.data.model.chunkDeleteOperations
 import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
+import com.example.data.model.isValidGoogleEmail
+import com.example.data.model.normalizeGoogleEmail
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
@@ -1281,5 +1285,114 @@ class KazitaAppTest {
         val html = htmlFile!!.readText()
         assertTrue(html.contains("storeInactive: \"Catálogo no disponible\""))
         assertTrue(html.contains("if (activeStore.active === false)"))
+    }
+
+    @Test
+    fun emailNormalizationAndTeamInviteWhatsappMessage_matchExactSpecification() {
+        assertEquals("vendedor.uno@gmail.com", normalizeGoogleEmail("  Vendedor.Uno @GMAIL.COM \t"))
+        assertTrue(isValidGoogleEmail("  Ana.Ventas @Gmail.com "))
+        assertFalse(isValidGoogleEmail("sin-arroba.com"))
+        assertFalse(isValidGoogleEmail("a@b"))
+
+        val storeName = "Moda Sur"
+        val email = "  Seba.Ventas @Gmail.Com "
+        val msg = buildTeamInviteWhatsappMessage(storeName = storeName, memberEmail = email)
+        val expected = "¡Hola! 😊 Te sumé a *Moda Sur* en Kazita. Descargá la app acá: ${KazitaSampleData.effectiveHostingBaseUrl()} y entrá con Google usando seba.ventas@gmail.com."
+        assertEquals(expected, msg)
+
+        val waUrl = buildTeamInviteWhatsappUrl(storeName = storeName, memberEmail = email)
+        assertTrue(waUrl.startsWith("https://wa.me/?text="))
+        assertFalse(waUrl.contains("+"))
+        val decoded = java.net.URLDecoder.decode(waUrl.substringAfter("?text="), "UTF-8")
+        assertEquals(expected, decoded)
+    }
+
+    @Test
+    fun directMemberOnboarding_normalizesEmailGrantsRoleResolvesSolicitudAndShowsClearErrors() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) Brand-new user (never submitted solicitud) added by Owner with spaces + uppercase
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.addAdminWithQuota(
+                name = "Martina Admin",
+                email = "  Martina.Admin @Gmail.COM ",
+                whatsappPhone = "+5491155551111"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val invitePayload = viewModel.pendingMemberInvite.value
+        assertNotNull(invitePayload)
+        assertEquals("martina.admin@gmail.com", invitePayload!!.memberEmail)
+        assertEquals(StoreMemberRole.ADMIN, invitePayload.role)
+        viewModel.dismissPendingMemberInvite()
+        assertNull(viewModel.pendingMemberInvite.value)
+
+        // Brand-new Admin logs in -> enters directly into Moda Sur with ADMIN role (no pending screen)
+        viewModel.signInLocalEmailForTesting("  MARTINA.ADMIN @gmail.com ", "Martina", "uid_martina")
+        ShadowLooper.idleMainLooper()
+        val adminSession = viewModel.sessionUser.value!!
+        assertFalse(adminSession.isPendingAccessReview)
+        assertFalse(adminSession.isRejectedAccess)
+        assertEquals(KazitaRole.ADMIN, adminSession.role)
+        assertEquals(modaId, adminSession.activeStoreId)
+
+        // Admin adds Seller who ALREADY had a pending solicitud
+        viewModel.signInLocalEmailForTesting("Seba.Pendiente@Gmail.com", "Seba Pendiente", "uid_seba_p")
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.sessionUser.value!!.isPendingAccessReview)
+        assertEquals(1, viewModel.solicitudes.value.count { it.correo == "seba.pendiente@gmail.com" && it.status == SolicitudStatus.PENDIENTE })
+
+        // Verify email-not-found feedback when checking status while not in any store
+        viewModel.refreshAccessStatus(silent = false)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.actionFeedback.value?.contains("No encontramos el correo seba.pendiente@gmail.com") == true)
+
+        // Admin adds Seba by email (mixed case + spaces) -> resolves pending solicitud to APROBADA + assigns store
+        viewModel.signInLocalEmailForTesting("martina.admin@gmail.com", "Martina", "uid_martina")
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.addSellerWithQuota(
+                name = "Seba Pendiente",
+                email = " seba.PENDIENTE @gmail.com "
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val resolvedSol = viewModel.solicitudes.value.first { it.correo == "seba.pendiente@gmail.com" }
+        assertEquals(SolicitudStatus.APROBADA, resolvedSol.status)
+        assertEquals(modaId, resolvedSol.assignedStoreId)
+
+        // Newly added Seller logs in -> enters directly into Moda Sur as SELLER (without restart or pending screen)
+        viewModel.signInLocalEmailForTesting("seba.pendiente@gmail.com", "Seba Pendiente", "uid_seba_p")
+        ShadowLooper.idleMainLooper()
+        val sellerSession = viewModel.sessionUser.value!!
+        assertFalse(sellerSession.isPendingAccessReview)
+        assertEquals(KazitaRole.SELLER, sellerSession.role)
+        assertEquals(modaId, sellerSession.activeStoreId)
+
+        // 2) Quota full message check (Bazar Norte sellers 3 de 3)
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.BAZAR_NORTE_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.addSellerWithQuota("Extra Seller", "extra.seller@gmail.com"))
+        assertTrue(viewModel.actionFeedback.value?.contains("Cupo lleno") == true)
+
+        // 3) Inactive vs expired store clear messages on refreshAccessStatus
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        viewModel.setStoreArchivedBySuperuser(modaId, archived = true)
+        ShadowLooper.idleMainLooper()
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+        viewModel.refreshAccessStatus(silent = false)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.actionFeedback.value?.contains("desactivada") == true)
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        viewModel.setStoreArchivedBySuperuser(modaId, archived = false)
+        viewModel.setStoreExpirationMs(modaId, System.currentTimeMillis() - 86_400_000L)
+        ShadowLooper.idleMainLooper()
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+        viewModel.refreshAccessStatus(silent = false)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.actionFeedback.value?.contains("vencida") == true)
     }
 }

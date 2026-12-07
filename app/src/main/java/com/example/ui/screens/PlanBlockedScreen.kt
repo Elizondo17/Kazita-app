@@ -166,6 +166,7 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .testTag("plan_blocked_retry_button")
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))

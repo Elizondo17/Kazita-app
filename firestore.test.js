@@ -2356,5 +2356,289 @@ test("Superuser ONLY can archive/restore store and delete complete store (subcol
   assert.equal(gone.exists, false);
 });
 
+test("Direct member onboarding: new Seller & Admin enter store immediately, claim uid, and existing pending solicitud resolves safely", async () => {
+  const OWNER_EMAIL = "owner.directo@gmail.com";
+  const ADMIN_EMAIL = "admin.directo@gmail.com";
+  const NEW_SELLER_EMAIL = "vendedor.nuevo@gmail.com";
+  const PENDING_SELLER_EMAIL = "vendedor.pendiente@gmail.com";
+  const SPOOFER_EMAIL = "intruso@gmail.com";
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner-d", { email: OWNER_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin-d", { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const newSellerDb = testEnv.authenticatedContext("uid-seller-new", { email: NEW_SELLER_EMAIL, email_verified: true }).firestore();
+  const pendingSellerDb = testEnv.authenticatedContext("uid-seller-pend", { email: PENDING_SELLER_EMAIL, email_verified: true }).firestore();
+  const spooferDb = testEnv.authenticatedContext("uid-spoofer", { email: SPOOFER_EMAIL, email_verified: true }).firestore();
+
+  const storeId = "store_directo";
+  const nowMs = Date.now();
+
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).set({
+      name: "Tienda Directa",
+      ownerEmail: OWNER_EMAIL,
+      ownerName: "Dueño Directo",
+      ownerUid: "uid-owner-d",
+      ownerEmails: [OWNER_EMAIL],
+      adminEmails: [],
+      sellerEmails: [],
+      memberEmails: [OWNER_EMAIL],
+      maxOwners: 2,
+      maxAdmins: 3,
+      maxSellers: 5,
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 0,
+      storeCode: "DIRECT",
+      logoPresetId: "kazita_emerald",
+      customLogoUri: "",
+      paletteId: "esmeralda_coral",
+      primaryColorHex: 0xFF1E5643,
+      accentColorHex: 0xFFFF6D42,
+      useLogoColors: false,
+      active: true,
+      expiresAtMs: Date.now() + 30 * 86400000,
+      expiryNotice5dSentForMs: 0,
+      expiryNotice3dSentForMs: 0,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Pendiente solicitud submitted BEFORE being added by Owner/Admin (untargeted + without code)
+  await assertSucceeds(
+    pendingSellerDb.collection("solicitudes").doc("sol_uid-seller-pend").set({
+      correo: PENDING_SELLER_EMAIL,
+      nombre: "Seba Pendiente",
+      uid: "uid-seller-pend",
+      codigoTienda: "",
+      targetStoreId: "",
+      targetOwnerEmails: [],
+      estado: "pendiente",
+      assignedStoreId: "",
+      motivoRechazo: "",
+      fechaMs: nowMs,
+      createdAt: pastDate(800),
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Spoofer/pending user CANNOT self-approve solicitud before being added to store memberEmails
+  await assertFails(
+    pendingSellerDb.collection("solicitudes").doc("sol_uid-seller-pend").update({
+      estado: "aprobada",
+      assignedStoreId: storeId,
+      motivoRechazo: "",
+      updatedAt: pastDate(700),
+    })
+  );
+
+  // 1) Owner adds brand-new Admin by email (with uid = "")
+  const txAdminBatch = ownerDb.batch();
+  txAdminBatch.set(ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_d"), {
+    storeId,
+    uid: "",
+    name: "Lucia Admin",
+    email: ADMIN_EMAIL,
+    roleRaw: "ADMIN",
+    whatsappPhone: "5491155550001",
+    showContactInCatalog: false,
+    hideProfitInUi: false,
+    sellerCode: "ADMD001",
+    catalogCode: "ADMD001",
+    active: true,
+    enabled: true,
+    todaySalesTotal: 0,
+    todayFixedProfitTotal: 0,
+    createdAt: pastDate(600),
+    updatedAt: pastDate(600),
+  });
+  txAdminBatch.update(ownerDb.collection("stores").doc(storeId), {
+    adminEmails: [ADMIN_EMAIL],
+    currentAdminsCount: 1,
+    memberEmails: [OWNER_EMAIL, ADMIN_EMAIL],
+    updatedAtMs: nowMs,
+    updatedAt: pastDate(600),
+  });
+  await assertSucceeds(txAdminBatch.commit());
+
+  // 2) Newly added Admin enters directly (reads store, claims uid on member doc, syncs users/{uid}, adds both Sellers)
+  const adminStoresSnap = await assertSucceeds(
+    adminDb.collection("stores").where("memberEmails", "array-contains", ADMIN_EMAIL).get()
+  );
+  assert.equal(adminStoresSnap.docs.length, 1);
+  assert.equal(adminStoresSnap.docs[0].id, storeId);
+
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_d").update({
+      uid: "uid-admin-d",
+      updatedAtMs: nowMs,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc("uid-admin-d").set({
+      uid: "uid-admin-d",
+      email: ADMIN_EMAIL,
+      storeId,
+      roleRaw: "ADMIN",
+      memberId: "mem_admin_d",
+      active: true,
+      updatedAtMs: nowMs,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin adds brand-new Seller (never requested access) and pending-solicitud Seller
+  const txSeller1Batch = adminDb.batch();
+  txSeller1Batch.set(adminDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_new"), {
+    storeId,
+    uid: "",
+    name: "Ana Nueva",
+    email: NEW_SELLER_EMAIL,
+    roleRaw: "SELLER",
+    whatsappPhone: "",
+    showContactInCatalog: false,
+    hideProfitInUi: false,
+    sellerCode: "SELN001",
+    catalogCode: "SELN001",
+    active: true,
+    enabled: true,
+    todaySalesTotal: 0,
+    todayFixedProfitTotal: 0,
+    createdAt: pastDate(450),
+    updatedAt: pastDate(450),
+  });
+  txSeller1Batch.update(adminDb.collection("stores").doc(storeId), {
+    sellerEmails: [NEW_SELLER_EMAIL],
+    currentSellersCount: 1,
+    memberEmails: [OWNER_EMAIL, ADMIN_EMAIL, NEW_SELLER_EMAIL],
+    updatedAtMs: nowMs,
+    updatedAt: pastDate(450),
+  });
+  await assertSucceeds(txSeller1Batch.commit());
+
+  const txSeller2Batch = adminDb.batch();
+  txSeller2Batch.set(adminDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_pend"), {
+    storeId,
+    uid: "",
+    name: "Seba Pendiente",
+    email: PENDING_SELLER_EMAIL,
+    roleRaw: "SELLER",
+    whatsappPhone: "",
+    showContactInCatalog: false,
+    hideProfitInUi: false,
+    sellerCode: "SELP002",
+    catalogCode: "SELP002",
+    active: true,
+    enabled: true,
+    todaySalesTotal: 0,
+    todayFixedProfitTotal: 0,
+    createdAt: pastDate(400),
+    updatedAt: pastDate(400),
+  });
+  txSeller2Batch.update(adminDb.collection("stores").doc(storeId), {
+    sellerEmails: [NEW_SELLER_EMAIL, PENDING_SELLER_EMAIL],
+    currentSellersCount: 2,
+    memberEmails: [OWNER_EMAIL, ADMIN_EMAIL, NEW_SELLER_EMAIL, PENDING_SELLER_EMAIL],
+    updatedAtMs: nowMs,
+    updatedAt: pastDate(400),
+  });
+  await assertSucceeds(txSeller2Batch.commit());
+
+  // 3) Brand-new Seller locates store directly, reads own member doc, claims uid, syncs users/{uid}, stays restricted to SELLER permissions
+  const newSellerStores = await assertSucceeds(
+    newSellerDb.collection("stores").where("memberEmails", "array-contains", NEW_SELLER_EMAIL).get()
+  );
+  assert.equal(newSellerStores.docs.length, 1);
+
+  const newSellerOwnMember = await assertSucceeds(
+    newSellerDb.collection("stores").doc(storeId).collection("members").where("email", "==", NEW_SELLER_EMAIL).get()
+  );
+  assert.equal(newSellerOwnMember.docs.length, 1);
+  assert.equal(newSellerOwnMember.docs[0].data().roleRaw, "SELLER");
+
+  await assertSucceeds(
+    newSellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_new").update({
+      uid: "uid-seller-new",
+      updatedAtMs: nowMs,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertSucceeds(
+    newSellerDb.collection("users").doc("uid-seller-new").set({
+      uid: "uid-seller-new",
+      email: NEW_SELLER_EMAIL,
+      storeId,
+      roleRaw: "SELLER",
+      memberId: "mem_seller_new",
+      active: true,
+      updatedAtMs: nowMs,
+      updatedAt: pastDate(300),
+    })
+  );
+  // Seller CANNOT escalate to ADMIN or read all store members
+  await assertFails(
+    newSellerDb.collection("users").doc("uid-seller-new").set({
+      uid: "uid-seller-new",
+      email: NEW_SELLER_EMAIL,
+      storeId,
+      roleRaw: "ADMIN",
+      memberId: "mem_seller_new",
+      active: true,
+      updatedAtMs: nowMs,
+      updatedAt: pastDate(290),
+    })
+  );
+  await assertFails(newSellerDb.collection("stores").doc(storeId).collection("members").get());
+
+  // 4) Seller with prior pending solicitud locates store AND safely resolves own solicitud to aprobada
+  const pendStores = await assertSucceeds(
+    pendingSellerDb.collection("stores").where("memberEmails", "array-contains", PENDING_SELLER_EMAIL).get()
+  );
+  assert.equal(pendStores.docs.length, 1);
+  await assertSucceeds(
+    pendingSellerDb.collection("solicitudes").doc("sol_uid-seller-pend").update({
+      estado: "aprobada",
+      assignedStoreId: storeId,
+      motivoRechazo: "",
+      updatedAt: pastDate(250),
+    })
+  );
+
+  // Spoofer still cannot read store or resolve a solicitud to that store
+  const spooferStores = await assertSucceeds(
+    spooferDb.collection("stores").where("memberEmails", "array-contains", SPOOFER_EMAIL).get()
+  );
+  assert.equal(spooferStores.docs.length, 0);
+  await assertSucceeds(
+    spooferDb.collection("solicitudes").doc("sol_uid-spoofer").set({
+      correo: SPOOFER_EMAIL,
+      nombre: "Intruso",
+      uid: "uid-spoofer",
+      codigoTienda: "",
+      targetStoreId: "",
+      targetOwnerEmails: [],
+      estado: "pendiente",
+      assignedStoreId: "",
+      motivoRechazo: "",
+      fechaMs: nowMs,
+      createdAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    spooferDb.collection("solicitudes").doc("sol_uid-spoofer").update({
+      estado: "aprobada",
+      assignedStoreId: storeId,
+      motivoRechazo: "",
+      updatedAt: pastDate(150),
+    })
+  );
+});
+
+
 
 

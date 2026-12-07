@@ -44,6 +44,8 @@ import com.example.data.model.emailToClaimDocId
 import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.generateRandomCode
+import com.example.data.model.isValidGoogleEmail
+import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.sanitizeWhatsappNumber
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -384,22 +386,37 @@ class KazitaFirestoreRepository(context: Context) {
         }.getOrDefault(false)
     }
 
-    suspend fun fetchAuthorizedStoresOnce(isSuperuser: Boolean, userEmail: String): List<StoreSummary> {
-        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return emptyList()
-        val normalizedEmail = userEmail.trim().lowercase()
-        return runCatching {
+    suspend fun fetchAuthorizedStoresResult(isSuperuser: Boolean, userEmail: String): Result<List<StoreSummary>> {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) {
+            return Result.success(emptyList())
+        }
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
+        if (!isSuperuser && normalizedEmail.isBlank()) {
+            return Result.success(emptyList())
+        }
+        return try {
             val query = if (isSuperuser) {
                 db.collection("stores")
             } else {
                 db.collection("stores").whereArrayContains("memberEmails", normalizedEmail)
             }
-            query.get().await().toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrElse { emptyList() }
+            val list = query.get().await()
+                .toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "stores")
+            Result.failure(e)
+        }
     }
+
+    suspend fun fetchAuthorizedStoresOnce(isSuperuser: Boolean, userEmail: String): List<StoreSummary> =
+        fetchAuthorizedStoresResult(isSuperuser, userEmail).getOrElse { emptyList() }
 
     fun observeStoresForSession(isSuperuser: Boolean, userEmail: String): Flow<List<StoreSummary>> = flow {
         val uid = requireUserId()
-        val normalizedEmail = userEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
         val path = "stores"
         val query = if (isSuperuser) {
             db.collection("stores")
@@ -590,7 +607,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun observeMembers(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<StoreMember>> = flow {
         val uid = requireUserId()
-        val normalizedEmail = userEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
         val col = db.collection("stores").document(storeId).collection("members")
         val query = if (isSellerOnly) col.whereEqualTo("email", normalizedEmail) else col
         val path = "stores/$storeId/members"
@@ -606,7 +623,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun observeSales(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<KazitaSale>> = flow {
         val uid = requireUserId()
-        val normalizedEmail = userEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
         val col = db.collection("stores").document(storeId).collection("sales")
         val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
         val path = "stores/$storeId/sales"
@@ -622,7 +639,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun observePreOrders(storeId: String, isSellerOnly: Boolean, userEmail: String): Flow<List<KazitaPreOrder>> = flow {
         val uid = requireUserId()
-        val normalizedEmail = userEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
         val col = db.collection("stores").document(storeId).collection("pre_orders")
         val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
         val path = "stores/$storeId/pre_orders"
@@ -707,11 +724,11 @@ class KazitaFirestoreRepository(context: Context) {
             val snap = docRef.get().await()
             if (snap.exists()) {
                 val existing = snap.toObject(AccessSolicitud::class.java)
-                    ?: AccessSolicitud(id = docId, correo = email.lowercase(), nombre = nombre, uid = uid)
+                    ?: AccessSolicitud(id = docId, correo = normalizeGoogleEmail(email), nombre = nombre, uid = uid)
                 Result.success(existing)
             } else {
                 val now = System.currentTimeMillis()
-                val cleanEmail = email.trim().lowercase()
+                val cleanEmail = normalizeGoogleEmail(email)
                 val cleanName = nombre.trim().ifBlank { cleanEmail.substringBefore("@") }.take(80)
                 val cleanCode = codigoTienda.trim().uppercase().take(40)
                 val lookup = if (cleanCode.isNotBlank()) resolveStoreCodeLookup(cleanCode) else null
@@ -791,7 +808,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun observeStoreTargetedSolicitudes(ownerEmail: String): Flow<List<AccessSolicitud>> = flow {
         val uid = requireUserId()
-        val normalizedEmail = ownerEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(ownerEmail)
         emitAll(
             db.collection("solicitudes")
                 .whereArrayContains("targetOwnerEmails", normalizedEmail)
@@ -809,7 +826,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun observeMySolicitud(userEmail: String): Flow<AccessSolicitud?> = flow {
         val uid = requireUserId()
-        val normalizedEmail = userEmail.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(userEmail)
         emitAll(
             db.collection("solicitudes")
                 .whereEqualTo("correo", normalizedEmail)
@@ -827,7 +844,7 @@ class KazitaFirestoreRepository(context: Context) {
 
     suspend fun fetchMySolicitudOnce(uid: String, email: String): Result<AccessSolicitud?> {
         val cleanUid = uid.trim()
-        val normalizedEmail = email.trim().lowercase()
+        val normalizedEmail = normalizeGoogleEmail(email)
         val docRef = db.collection("solicitudes").document("sol_$cleanUid")
         return try {
             requireUserId()
@@ -849,6 +866,134 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Cuando un usuario entra directo a su tienda (por haber sido agregado por correo),
+     * resuelve cualquier solicitud previa suya (`pendiente` o `rechazada`) a `aprobada`.
+     */
+    suspend fun resolveMyPendingSolicitudOnStoreEntry(
+        uid: String,
+        email: String,
+        storeId: String
+    ): Result<Int> {
+        if (!isFirebaseAvailable() || uid.isBlank() || storeId.isBlank()) return Result.success(0)
+        val normalizedEmail = normalizeGoogleEmail(email)
+        val cleanStoreId = storeId.trim()
+        return try {
+            requireUserId()
+            var updatedCount = 0
+            val candidateIds = mutableSetOf("sol_${uid.trim()}")
+            val ownDocs = runCatching {
+                db.collection("solicitudes")
+                    .whereEqualTo("correo", normalizedEmail)
+                    .limit(10)
+                    .get()
+                    .await()
+                    .documents
+            }.getOrElse { emptyList() }
+            ownDocs.forEach { candidateIds.add(it.id) }
+
+            for (solId in candidateIds) {
+                val solRef = db.collection("solicitudes").document(solId)
+                val snap = runCatching { solRef.get().await() }.getOrNull() ?: continue
+                if (!snap.exists()) continue
+                val estado = snap.getString("estado")?.trim()?.lowercase().orEmpty()
+                val docCorreo = normalizeGoogleEmail(snap.getString("correo").orEmpty())
+                val docUid = snap.getString("uid").orEmpty()
+                if (docCorreo == normalizedEmail &&
+                    docUid == uid &&
+                    (estado == SolicitudStatus.PENDIENTE.raw || estado == SolicitudStatus.RECHAZADA.raw)
+                ) {
+                    val res = runCatching {
+                        solRef.update(
+                            mapOf(
+                                "estado" to SolicitudStatus.APROBADA.raw,
+                                "assignedStoreId" to cleanStoreId,
+                                "motivoRechazo" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    if (res.isSuccess) updatedCount++
+                }
+            }
+            Result.success(updatedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Al agregar un integrante por correo, marca como resueltas las solicitudes pendientes visibles
+     * para el llamador (Superusuario o Dueño cuando la solicitud apuntaba a su tienda).
+     */
+    suspend fun resolvePendingSolicitudesForAddedMember(
+        storeId: String,
+        memberEmail: String,
+        isSuperuser: Boolean,
+        callerIsOwner: Boolean,
+        callerEmail: String
+    ): Result<Int> {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return Result.success(0)
+        val cleanMemberEmail = normalizeGoogleEmail(memberEmail)
+        val cleanCallerEmail = normalizeGoogleEmail(callerEmail)
+        val cleanStoreId = storeId.trim()
+        if (cleanMemberEmail.isBlank() || cleanStoreId.isBlank()) return Result.success(0)
+        return try {
+            val matchingDocs = when {
+                isSuperuser -> {
+                    runCatching {
+                        db.collection("solicitudes")
+                            .whereEqualTo("correo", cleanMemberEmail)
+                            .limit(10)
+                            .get()
+                            .await()
+                            .documents
+                    }.getOrElse { emptyList() }
+                }
+                callerIsOwner && cleanCallerEmail.isNotBlank() -> {
+                    runCatching {
+                        db.collection("solicitudes")
+                            .whereArrayContains("targetOwnerEmails", cleanCallerEmail)
+                            .limit(30)
+                            .get()
+                            .await()
+                            .documents
+                            .filter { doc ->
+                                normalizeGoogleEmail(doc.getString("correo").orEmpty()) == cleanMemberEmail &&
+                                    doc.getString("targetStoreId").orEmpty() == cleanStoreId
+                            }
+                    }.getOrElse { emptyList() }
+                }
+                else -> emptyList()
+            }
+
+            var updated = 0
+            for (doc in matchingDocs) {
+                val estado = doc.getString("estado")?.trim()?.lowercase().orEmpty()
+                if (estado == SolicitudStatus.PENDIENTE.raw) {
+                    val r = runCatching {
+                        doc.reference.update(
+                            mapOf(
+                                "estado" to SolicitudStatus.APROBADA.raw,
+                                "assignedStoreId" to cleanStoreId,
+                                "motivoRechazo" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    if (r.isSuccess) updated++
+                }
+            }
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -2397,10 +2542,10 @@ class KazitaFirestoreRepository(context: Context) {
                 }
             }
 
-            val cleanOwners = updatedStore.ownerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-            val cleanAdmins = updatedStore.adminEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-            val cleanSellers = updatedStore.sellerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-            val cleanAllMembers = (cleanOwners + cleanAdmins + cleanSellers + updatedStore.memberEmails.map { it.trim().lowercase() })
+            val cleanOwners = updatedStore.ownerEmails.map { normalizeGoogleEmail(it) }.filter { it.isNotBlank() }.distinct()
+            val cleanAdmins = updatedStore.adminEmails.map { normalizeGoogleEmail(it) }.filter { it.isNotBlank() }.distinct()
+            val cleanSellers = updatedStore.sellerEmails.map { normalizeGoogleEmail(it) }.filter { it.isNotBlank() }.distinct()
+            val cleanAllMembers = (cleanOwners + cleanAdmins + cleanSellers + updatedStore.memberEmails.map { normalizeGoogleEmail(it) })
                 .filter { it.isNotBlank() }
                 .distinct()
 
@@ -2518,7 +2663,10 @@ class KazitaFirestoreRepository(context: Context) {
         expectedRole: StoreMemberRole
     ): Result<StoreMember> {
         val storeRef = db.collection("stores").document(storeId)
-        val cleanEmail = member.email.trim().lowercase()
+        val cleanEmail = normalizeGoogleEmail(member.email)
+        if (!isValidGoogleEmail(cleanEmail)) {
+            return Result.failure(IllegalArgumentException("Escribí un correo Google válido sin espacios (ej: nombre@gmail.com)."))
+        }
         val effectiveSellerCode = member.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
         val memberId = member.id.ifBlank { "mem_${UUID.randomUUID().toString().take(8)}" }
         val memberRef = storeRef.collection("members").document(memberId)
@@ -2530,35 +2678,52 @@ class KazitaFirestoreRepository(context: Context) {
                 if (!storeSnap.exists()) {
                     throw IllegalStateException("La tienda $storeId no existe.")
                 }
+                if (storeSnap.getBoolean("active") == false) {
+                    throw IllegalStateException("Esta tienda está inactiva. Hablá con el administrador.")
+                }
+                val expiresAtMs = storeSnap.getLong("expiresAtMs") ?: 0L
+                val nowMs = System.currentTimeMillis()
+                if (expiresAtMs > 0L && expiresAtMs <= nowMs) {
+                    throw IllegalStateException("Esta tienda está vencida. Hablá con el administrador para renovar el plan.")
+                }
 
                 val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
                 val maxField = if (expectedRole == StoreMemberRole.ADMIN) "maxAdmins" else "maxSellers"
                 val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
 
-                val currentCount = (storeSnap.getLong(countField) ?: 0L).toInt()
-                val maxQuota = (storeSnap.getLong(maxField) ?: 0L).toInt()
-                if (currentCount >= maxQuota) {
-                    throw IllegalStateException("Cupo de ${expectedRole.label} lleno ($currentCount de $maxQuota).")
-                }
-
                 @Suppress("UNCHECKED_CAST")
-                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
                 @Suppress("UNCHECKED_CAST")
-                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
                 @Suppress("UNCHECKED_CAST")
-                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>()).mapNotNull { it?.toString()?.trim()?.lowercase() }
+                val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>())
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val primaryOwnerEmail = storeSnap.getString("ownerEmail")?.let(::normalizeGoogleEmail).orEmpty()
 
                 val currentRoleEmails = if (expectedRole == StoreMemberRole.ADMIN) adminEmails else sellerEmails
-                if (cleanEmail in ownerEmails || cleanEmail in adminEmails || cleanEmail in sellerEmails) {
+                val currentCount = storeSnap.getLong(countField)?.toInt() ?: currentRoleEmails.size
+                val maxQuota = (storeSnap.getLong(maxField) ?: 0L).toInt()
+                if (currentCount >= maxQuota) {
+                    throw IllegalStateException("Cupo lleno: ${expectedRole.label}s ($currentCount de $maxQuota).")
+                }
+
+                if (cleanEmail == primaryOwnerEmail || cleanEmail in ownerEmails || cleanEmail in adminEmails || cleanEmail in sellerEmails) {
                     throw IllegalStateException("El correo $cleanEmail ya forma parte del equipo de la tienda.")
                 }
 
-                val nextRoleEmails = currentRoleEmails + cleanEmail
-                val nextOwners = ownerEmails
+                val nextRoleEmails = (currentRoleEmails + cleanEmail).distinct()
+                val nextOwners = (ownerEmails + listOf(primaryOwnerEmail)).filter { it.isNotBlank() }.distinct()
                 val nextAdmins = if (expectedRole == StoreMemberRole.ADMIN) nextRoleEmails else adminEmails
                 val nextSellers = if (expectedRole == StoreMemberRole.SELLER) nextRoleEmails else sellerEmails
                 val nextMembers = (nextOwners + nextAdmins + nextSellers).distinct()
-                val nowMs = System.currentTimeMillis()
 
                 val normalizedMember = member.copy(
                     id = memberId,
@@ -2645,22 +2810,22 @@ class KazitaFirestoreRepository(context: Context) {
                 val countField = if (expectedRole == StoreMemberRole.ADMIN) "currentAdminsCount" else "currentSellersCount"
                 val listField = if (expectedRole == StoreMemberRole.ADMIN) "adminEmails" else "sellerEmails"
 
-                val cleanEmail = memberSnap.getString("email")?.trim()?.lowercase().orEmpty()
-                val primaryOwnerEmail = storeSnap.getString("ownerEmail")?.trim()?.lowercase().orEmpty()
+                val cleanEmail = memberSnap.getString("email")?.let(::normalizeGoogleEmail).orEmpty()
+                val primaryOwnerEmail = storeSnap.getString("ownerEmail")?.let(::normalizeGoogleEmail).orEmpty()
 
                 @Suppress("UNCHECKED_CAST")
                 val ownerEmails = ((storeSnap.get("ownerEmails") as? List<*>) ?: emptyList<Any>())
-                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
                     .filter { it.isNotBlank() }
                     .distinct()
                 @Suppress("UNCHECKED_CAST")
                 val adminEmails = ((storeSnap.get("adminEmails") as? List<*>) ?: emptyList<Any>())
-                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
                     .filter { it.isNotBlank() }
                     .distinct()
                 @Suppress("UNCHECKED_CAST")
                 val sellerEmails = ((storeSnap.get("sellerEmails") as? List<*>) ?: emptyList<Any>())
-                    .mapNotNull { it?.toString()?.trim()?.lowercase() }
+                    .mapNotNull { it?.toString()?.let(::normalizeGoogleEmail) }
                     .filter { it.isNotBlank() }
                     .distinct()
 
@@ -2731,7 +2896,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "storeId" to storeId,
                         "uid" to member.uid.take(128),
                         "name" to member.name.trim().take(60),
-                        "email" to member.email.trim().lowercase().take(120),
+                        "email" to normalizeGoogleEmail(member.email).take(120),
                         "roleRaw" to member.role.name,
                         "whatsappPhone" to sanitizeWhatsappNumber(member.whatsappPhone).take(20),
                         "showContactInCatalog" to member.showContactInCatalog,
@@ -2771,6 +2936,26 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Result.failure(wrapFirestoreFailure(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath))
+        }
+    }
+
+    suspend fun claimOwnMemberUid(storeId: String, memberId: String): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
+        val docPath = docRef.path
+        return try {
+            val uid = requireUserId()
+            docRef.update(
+                mapOf(
+                    "uid" to uid.take(128),
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
         }
     }
 

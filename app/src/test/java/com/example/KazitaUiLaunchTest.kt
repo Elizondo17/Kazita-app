@@ -539,4 +539,73 @@ class KazitaUiLaunchTest {
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
+
+    @Test
+    fun teamMemberDialogAndDirectVerifyStatusUi_showGoogleHintWhatsappInviteAndEnterWithoutRestart() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) User waiting on PendingReviewScreen checks status BEFORE being added -> stays pending, then added -> taps Verificar estado -> enters Store directly
+        composeRule.runOnUiThread {
+            vm.signInLocalEmailForTesting("nuevo.vendedor@gmail.com", "Nuevo Vendedor", "uid_nv")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pending_review_title").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pending_auto_check_hint").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("refresh_access_status_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pending_access_notice_text").performScrollTo().assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(5_000L)
+        composeRule.waitForIdle()
+
+        // Owner adds that exact user to Moda Sur while still in same VM instance, switch back to pending session and tap "Verificar estado"
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+            assertTrue(vm.addSellerWithQuota("Nuevo Vendedor", "nuevo.vendedor@gmail.com"))
+            vm.dismissPendingMemberInvite()
+            // Simulate user sitting on wait screen who checks status without restarting the app
+            vm.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        }
+        composeRule.waitForIdle()
+        assertEquals(KazitaRole.SELLER, vm.sessionUser.value?.role)
+        assertFalse(vm.sessionUser.value!!.isPendingAccessReview)
+
+        // 2) Owner opens StoreSettingsScreen -> taps Agregar -> verifies example + Google email hint -> saves normalized email -> sees Invitar por WhatsApp
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+            vm.clearFeedback()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_team_member_button"))
+        composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("member_email_google_hint").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Escribí el correo exacto de la cuenta de Google de la persona").assertIsDisplayed()
+        composeRule.onNodeWithTag("member_email_input").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("ej: nombre@gmail.com", substring = true, useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("member_name_input").performScrollTo().performTextInput("Camila Directa")
+        composeRule.onNodeWithTag("member_email_input").performScrollTo().performTextInput("  Camila.Directa @Gmail.com ")
+        composeRule.onNodeWithTag("save_member_dialog_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("invite_member_whatsapp_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("invite_member_whatsapp_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("invite_member_whatsapp_preview").assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("camila.directa@gmail.com", substring = true)
+                .fetchSemanticsNodes().size >= 2
+        )
+
+        composeRule.runOnUiThread { vm.dismissPendingMemberInvite() }
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
 }

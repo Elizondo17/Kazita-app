@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -85,11 +86,14 @@ import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.buildTeamInviteWhatsappMessage
+import com.example.data.model.buildTeamInviteWhatsappUrl
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.openBatteryOptimizationSettings
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.LocalKazitaBrand
@@ -112,6 +116,8 @@ fun StoreSettingsScreen(
     val themeMode by viewModel.themeMode.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
+    val pendingMemberInvite by viewModel.pendingMemberInvite.collectAsState()
+    val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
 
     val currentStore = store ?: return
     val isAdmin = session?.role?.isStoreManager == true
@@ -1379,6 +1385,89 @@ fun StoreSettingsScreen(
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        )
+    }
+
+    val invitePayload = pendingMemberInvite
+    if (invitePayload != null) {
+        val invitePreview = buildTeamInviteWhatsappMessage(
+            storeName = invitePayload.storeName,
+            memberEmail = invitePayload.memberEmail,
+            downloadUrl = publicBaseUrl
+        )
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissPendingMemberInvite() },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = "${invitePayload.role.label} agregado",
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary,
+                    modifier = Modifier.testTag("invite_member_whatsapp_dialog")
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${invitePayload.memberName} (${invitePayload.memberEmail}) ya puede entrar directo con Google.",
+                        color = brand.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    Surface(
+                        color = brand.surfaceVariant,
+                        border = BorderStroke(1.dp, brand.border),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = invitePreview,
+                            color = brand.textPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .testTag("invite_member_whatsapp_preview")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = buildTeamInviteWhatsappUrl(
+                            storeName = invitePayload.storeName,
+                            memberEmail = invitePayload.memberEmail,
+                            downloadUrl = publicBaseUrl
+                        )
+                        openSafeExternalUrl(context, url)
+                        viewModel.dismissPendingMemberInvite()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("invite_member_whatsapp_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.invite_whatsapp_button),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissPendingMemberInvite() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar", color = brand.textMuted)
                 }
             }
         )

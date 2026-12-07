@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,8 @@ import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun PendingReviewScreen(viewModel: KazitaViewModel) {
@@ -74,11 +77,21 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
     val mySolicitud by viewModel.mySolicitud.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val isCheckingAccessStatus by viewModel.isCheckingAccessStatus.collectAsState()
+    val accessCheckNotice by viewModel.accessCheckNotice.collectAsState()
 
     val isRejected = session?.isRejectedAccess == true || mySolicitud?.status == SolicitudStatus.RECHAZADA
     val hasSupportWhatsapp = !isRejected && hasValidWhatsappNumber(superuserWhatsapp)
     var storeCodeInput by remember(mySolicitud?.codigoTienda) {
         mutableStateOf(mySolicitud?.codigoTienda.orEmpty())
+    }
+
+    LaunchedEffect(session?.uid, session?.email, session?.isCloudAuthenticated, isRejected) {
+        if (!isRejected && session?.isCloudAuthenticated == true) {
+            while (isActive) {
+                delay(6_000L)
+                viewModel.refreshAccessStatus(silent = true)
+            }
+        }
     }
 
     Box(
@@ -146,12 +159,41 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                             mySolicitud?.motivoRechazo?.takeIf { it.isNotBlank() }
                                 ?: "Tu solicitud fue rechazada por el administrador de Kazita."
                         } else {
-                            "Registramos tu correo ${session?.email.orEmpty()}. Cuando el administrador apruebe tu acceso o un dueño te invite a su tienda, entrarás automáticamente."
+                            "Registramos tu correo ${session?.email.orEmpty()}. Cuando el administrador apruebe tu acceso o un dueño te agregue a su tienda, entrarás automáticamente."
                         },
                         color = Color.White.copy(alpha = 0.88f),
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
                         textAlign = TextAlign.Center
+                    )
+
+                    if (!isRejected) {
+                        Text(
+                            text = stringResource(R.string.pending_auto_check_hint),
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("pending_auto_check_hint")
+                        )
+                    }
+                }
+            }
+
+            if (!isRejected && !accessCheckNotice.isNullOrBlank()) {
+                Surface(
+                    color = brand.surfaceVariant,
+                    border = BorderStroke(1.dp, brand.border),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = accessCheckNotice.orEmpty(),
+                        color = brand.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .testTag("pending_access_notice_text")
                     )
                 }
             }
@@ -256,7 +298,7 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = { viewModel.refreshAccessStatus() },
+                    onClick = { viewModel.refreshAccessStatus(silent = false) },
                     enabled = !isCheckingAccessStatus,
                     colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
                     shape = RoundedCornerShape(14.dp),

@@ -24,6 +24,7 @@ import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
+import com.example.data.model.MemberInviteWhatsappPayload
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSnapshot
@@ -47,7 +48,9 @@ import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.generateRandomCode
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeAndValidateWhatsappPhone
+import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
 import com.example.data.repository.KazitaFirestoreRepository
@@ -197,6 +200,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _storeDeletionState = MutableStateFlow<StoreDeletionState>(StoreDeletionState.Idle)
     val storeDeletionState: StateFlow<StoreDeletionState> = _storeDeletionState.asStateFlow()
+
+    private val _pendingMemberInvite = MutableStateFlow<MemberInviteWhatsappPayload?>(null)
+    val pendingMemberInvite: StateFlow<MemberInviteWhatsappPayload?> = _pendingMemberInvite.asStateFlow()
+
+    private val _accessCheckNotice = MutableStateFlow<String?>(null)
+    val accessCheckNotice: StateFlow<String?> = _accessCheckNotice.asStateFlow()
 
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
@@ -664,10 +673,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         isCloudAuthenticated: Boolean,
         forceSuperuser: Boolean = false
     ): KazitaSessionUser {
-        val cleanEmail = email.trim().lowercase()
-        if (forceSuperuser || cleanEmail == KazitaSampleData.SUPERUSER_EMAIL) {
+        val cleanEmail = normalizeGoogleEmail(email)
+        if (forceSuperuser || cleanEmail == normalizeGoogleEmail(KazitaSampleData.SUPERUSER_EMAIL)) {
             val ownMember = _members.value.firstOrNull {
-                it.storeId == KazitaSampleData.SUPERUSER_STORE_ID && it.email.equals(cleanEmail, ignoreCase = true)
+                it.storeId == KazitaSampleData.SUPERUSER_STORE_ID && normalizeGoogleEmail(it.email) == cleanEmail
             }
             return KazitaSessionUser(
                 email = cleanEmail,
@@ -682,12 +691,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         // Check Owner first (one store per owner rule)
         val ownerStore = _stores.value.firstOrNull {
-            it.ownerEmail.equals(cleanEmail, ignoreCase = true) ||
-                it.ownerEmails.any { e -> e.equals(cleanEmail, ignoreCase = true) }
+            normalizeGoogleEmail(it.ownerEmail) == cleanEmail ||
+                it.ownerEmails.any { e -> normalizeGoogleEmail(e) == cleanEmail }
         }
         if (ownerStore != null) {
             val member = _members.value.firstOrNull {
-                it.storeId == ownerStore.id && it.email.equals(cleanEmail, ignoreCase = true)
+                it.storeId == ownerStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
             return KazitaSessionUser(
                 email = cleanEmail,
@@ -702,11 +711,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         // Check Admin
         val adminStore = _stores.value.firstOrNull {
-            it.adminEmails.any { e -> e.equals(cleanEmail, ignoreCase = true) }
+            it.adminEmails.any { e -> normalizeGoogleEmail(e) == cleanEmail }
         }
         if (adminStore != null) {
             val member = _members.value.firstOrNull {
-                it.storeId == adminStore.id && it.email.equals(cleanEmail, ignoreCase = true)
+                it.storeId == adminStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
             return KazitaSessionUser(
                 email = cleanEmail,
@@ -721,12 +730,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         // Check Seller
         val sellerStore = _stores.value.firstOrNull {
-            it.sellerEmails.any { e -> e.equals(cleanEmail, ignoreCase = true) } ||
-                it.memberEmails.any { e -> e.equals(cleanEmail, ignoreCase = true) }
+            it.sellerEmails.any { e -> normalizeGoogleEmail(e) == cleanEmail } ||
+                it.memberEmails.any { e -> normalizeGoogleEmail(e) == cleanEmail }
         }
         if (sellerStore != null) {
             val member = _members.value.firstOrNull {
-                it.storeId == sellerStore.id && it.email.equals(cleanEmail, ignoreCase = true)
+                it.storeId == sellerStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
             return KazitaSessionUser(
                 email = cleanEmail,
@@ -742,7 +751,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         // Check active member match fallback (when local-only) ensuring the store still exists
         val matchingMember = _members.value.firstOrNull { member ->
             member.active &&
-                member.email.equals(cleanEmail, ignoreCase = true) &&
+                normalizeGoogleEmail(member.email) == cleanEmail &&
                 _stores.value.any { s -> s.id == member.storeId }
         }
         if (matchingMember != null) {
@@ -763,7 +772,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Unauthorized -> Phase 1 Pending Review
-        val existingSol = _solicitudes.value.firstOrNull { it.correo.equals(cleanEmail, ignoreCase = true) }
+        val existingSol = _solicitudes.value.firstOrNull { normalizeGoogleEmail(it.correo) == cleanEmail }
         return KazitaSessionUser(
             email = cleanEmail,
             displayName = displayName,
@@ -778,10 +787,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun signInLocalEmailForTesting(email: String, displayName: String = "", uid: String = "uid_local", codigoTienda: String = "") {
-        val cleanEmail = email.trim().lowercase()
+        val cleanEmail = normalizeGoogleEmail(email)
         val resolvedName = displayName.ifBlank { cleanEmail.substringBefore("@") }
         val resolved = resolveSessionForEmail(cleanEmail, resolvedName, uid, isCloudAuthenticated = false)
-        if (resolved.isPendingAccessReview && _solicitudes.value.none { it.correo.equals(cleanEmail, ignoreCase = true) }) {
+        if (!resolved.isPendingAccessReview && !resolved.isRejectedAccess && resolved.activeStoreId.isNotBlank()) {
+            markMemberSolicitudesResolvedLocally(cleanEmail, resolved.activeStoreId)
+            _mySolicitud.value = null
+            _accessCheckNotice.value = null
+        } else if (resolved.isPendingAccessReview && _solicitudes.value.none { normalizeGoogleEmail(it.correo) == cleanEmail }) {
             val now = System.currentTimeMillis()
             val cleanCode = codigoTienda.trim().uppercase()
             val matchedStore = if (cleanCode.isNotBlank()) {
@@ -844,7 +857,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _cloudAuthMessage.value = null
             when (val res = cloudRepo.signInWithGoogleInteractive(activityContext)) {
                 is CloudSignInResult.Success -> {
-                    val email = res.firebaseUser.email?.trim()?.lowercase().orEmpty()
+                    val email = normalizeGoogleEmail(res.firebaseUser.email.orEmpty())
                     val name = res.firebaseUser.displayName?.ifBlank { email.substringBefore("@") } ?: "Usuario"
                     attachCloudSession(res.firebaseUser.uid, email, name)
                     _cloudAuthLoading.value = false
@@ -862,25 +875,33 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun attachCloudSession(uid: String, emailRaw: String, displayName: String) {
-        val email = emailRaw.trim().lowercase()
-        val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL || cloudRepo.hasSuperuserDocument(uid)
+        val email = normalizeGoogleEmail(emailRaw)
+        val isSuperuser = email == normalizeGoogleEmail(KazitaSampleData.SUPERUSER_EMAIL) ||
+            cloudRepo.hasSuperuserDocument(uid)
         _clockTickMs.value = System.currentTimeMillis()
 
         // Fetch authoritative stores from Firestore first so an invited/approved user lands directly in their store
-        val cloudStores = cloudRepo.fetchAuthorizedStoresOnce(isSuperuser, email)
-        if (cloudStores.isNotEmpty()) {
-            _stores.value = cloudStores
-            persistLocal()
+        val cloudStoresRes = cloudRepo.fetchAuthorizedStoresResult(isSuperuser, email)
+        val cloudStores = cloudStoresRes.getOrElse { emptyList() }
+        if (cloudStoresRes.isSuccess) {
+            if (cloudStores.isNotEmpty() || !isSuperuser) {
+                _stores.value = cloudStores
+                persistLocal()
+            }
         } else if (!isSuperuser) {
-            // Clear stale unauthorized sample stores from cloud matching for non-superuser when cloud returned 0 stores
+            _actionFeedback.value = "No se pudo consultar tus tiendas en Firestore. Revisá tu conexión e intentá de nuevo."
             _stores.value = _stores.value.filter {
-                it.ownerEmail.equals(email, ignoreCase = true) ||
-                    it.memberEmails.any { m -> m.equals(email, ignoreCase = true) }
+                normalizeGoogleEmail(it.ownerEmail) == email ||
+                    it.memberEmails.any { m -> normalizeGoogleEmail(m) == email }
             }
         }
 
         val resolved = resolveSessionForEmail(email, displayName, uid, isCloudAuthenticated = true, forceSuperuser = isSuperuser)
         if (!isSuperuser && (resolved.isPendingAccessReview || resolved.isRejectedAccess)) {
+            _accessCheckNotice.value = getApplication<Application>().getString(
+                R.string.access_email_not_found_message,
+                email
+            )
             val solRes = cloudRepo.ensureOrGetMySolicitud(email, displayName, uid)
             if (solRes.isSuccess) {
                 val sol = solRes.getOrNull()
@@ -901,7 +922,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             _mySolicitud.value = null
+            _accessCheckNotice.value = null
             _sessionUser.value = resolved
+            if (!isSuperuser && resolved.activeStoreId.isNotBlank()) {
+                markMemberSolicitudesResolvedLocally(email, resolved.activeStoreId)
+            }
         }
 
         _superuserWhatsapp.value = cloudRepo.fetchSuperuserWhatsapp()
@@ -921,6 +946,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 !resolved.isPendingAccessReview &&
                 !resolved.isRejectedAccess &&
                 (isSuperuser || (matchedStore != null && !matchedStore.isPlanBlockedAt()))
+            if (!isSuperuser && canSyncStoreAccess) {
+                cloudRepo.resolveMyPendingSolicitudOnStoreEntry(
+                    uid = uid,
+                    email = email,
+                    storeId = resolved.activeStoreId
+                )
+            }
             cloudRepo.syncUserAccessDoc(
                 storeId = if (canSyncStoreAccess) resolved.activeStoreId else "",
                 role = resolved.role,
@@ -936,16 +968,41 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         startCloudListeners(isSuperuser, email, uid, resolved.activeStoreId)
     }
 
-    fun refreshAccessStatus() {
+    fun refreshAccessStatus(silent: Boolean = false) {
         val user = _sessionUser.value ?: return
         _clockTickMs.value = System.currentTimeMillis()
         if (!user.isCloudAuthenticated) {
             val refreshed = resolveSessionForEmail(user.email, user.displayName, user.uid, isCloudAuthenticated = false)
             _sessionUser.value = refreshed
-            if (refreshed.isRejectedAccess) {
-                _actionFeedback.value = "Tu solicitud fue rechazada."
-            } else if (refreshed.isPendingAccessReview) {
-                _actionFeedback.value = "Tu solicitud sigue en revisión."
+            if (!refreshed.isPendingAccessReview && !refreshed.isRejectedAccess && refreshed.activeStoreId.isNotBlank()) {
+                markMemberSolicitudesResolvedLocally(normalizeGoogleEmail(user.email), refreshed.activeStoreId)
+                _mySolicitud.value = null
+                _accessCheckNotice.value = null
+                val storeObj = _stores.value.firstOrNull { it.id == refreshed.activeStoreId }
+                _actionFeedback.value = when {
+                    storeObj != null && !storeObj.active ->
+                        getApplication<Application>().getString(R.string.store_deactivated_message)
+                    storeObj != null && storeObj.isExpiredAt(_clockTickMs.value) ->
+                        getApplication<Application>().getString(R.string.store_expired_access_message)
+                    user.isPendingAccessReview || user.isRejectedAccess ->
+                        "¡Acceso habilitado! Entraste a ${storeObj?.name ?: "tu tienda"} (${refreshed.role.label})."
+                    else -> _actionFeedback.value
+                }
+            } else {
+                _accessCheckNotice.value = getApplication<Application>().getString(
+                    R.string.access_email_not_found_message,
+                    normalizeGoogleEmail(user.email)
+                )
+                if (!silent) {
+                    if (refreshed.isRejectedAccess) {
+                        _actionFeedback.value = "Tu solicitud fue rechazada."
+                    } else if (refreshed.isPendingAccessReview) {
+                        _actionFeedback.value = getApplication<Application>().getString(
+                            R.string.access_email_not_found_message,
+                            normalizeGoogleEmail(user.email)
+                        )
+                    }
+                }
             }
             return
         }
@@ -953,19 +1010,24 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isCheckingAccessStatus.value = true
             try {
-                val email = user.email.trim().lowercase()
-                val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL || cloudRepo.hasSuperuserDocument(user.uid)
-                val cloudStores = cloudRepo.fetchAuthorizedStoresOnce(isSuperuser, email)
-                if (cloudStores.isNotEmpty()) {
+                val email = normalizeGoogleEmail(user.email)
+                val isSuperuser = email == normalizeGoogleEmail(KazitaSampleData.SUPERUSER_EMAIL) ||
+                    cloudRepo.hasSuperuserDocument(user.uid)
+                val cloudStoresRes = cloudRepo.fetchAuthorizedStoresResult(isSuperuser, email)
+                if (cloudStoresRes.isFailure) {
+                    if (!silent) {
+                        _actionFeedback.value = "No se pudo consultar tus tiendas en Firestore. Revisá tu conexión."
+                    }
+                    return@launch
+                }
+                val cloudStores = cloudStoresRes.getOrElse { emptyList() }
+                if (cloudStores.isNotEmpty() || !isSuperuser) {
                     _stores.value = cloudStores
                     persistLocal()
-                } else if (!isSuperuser) {
-                    _stores.value = _stores.value.filter {
-                        it.ownerEmail.equals(email, ignoreCase = true) ||
-                            it.memberEmails.any { m -> m.equals(email, ignoreCase = true) }
-                    }
                 }
-                _superuserWhatsapp.value = cloudRepo.fetchSuperuserWhatsapp()
+                if (!silent) {
+                    _superuserWhatsapp.value = cloudRepo.fetchSuperuserWhatsapp()
+                }
 
                 val nextResolved = resolveSessionForEmail(
                     email = email,
@@ -975,12 +1037,37 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     forceSuperuser = isSuperuser
                 )
                 if (!nextResolved.isPendingAccessReview && !nextResolved.isRejectedAccess) {
+                    val matchedStore = cloudStores.firstOrNull { it.id == nextResolved.activeStoreId }
+                    if (matchedStore != null && matchedStore.isPlanBlockedAt(_clockTickMs.value) && !isSuperuser) {
+                        _sessionUser.value = nextResolved
+                        _accessCheckNotice.value = null
+                        if (!silent) {
+                            _actionFeedback.value = if (!matchedStore.active) {
+                                getApplication<Application>().getString(R.string.store_deactivated_message)
+                            } else {
+                                getApplication<Application>().getString(R.string.store_expired_access_message)
+                            }
+                        }
+                        return@launch
+                    }
+                    val cameFromWaitScreen = user.isPendingAccessReview || user.isRejectedAccess
                     attachCloudSession(user.uid, email, user.displayName)
+                    if (cameFromWaitScreen) {
+                        _actionFeedback.value = "¡Acceso habilitado! Entraste a ${matchedStore?.name ?: "tu tienda"} (${nextResolved.role.label})."
+                    }
                     return@launch
                 }
 
+                _accessCheckNotice.value = getApplication<Application>().getString(
+                    R.string.access_email_not_found_message,
+                    email
+                )
+
+                val shouldCheckSolicitud = !silent || _mySolicitud.value == null
+                if (!shouldCheckSolicitud) return@launch
+
                 val mySolRes = cloudRepo.fetchMySolicitudOnce(user.uid, email)
-                val remoteSol = mySolRes.getOrNull() ?: if (mySolRes.isSuccess) {
+                val remoteSol = mySolRes.getOrNull() ?: if (!silent && mySolRes.isSuccess) {
                     cloudRepo.ensureOrGetMySolicitud(email, user.displayName, user.uid).getOrNull()
                 } else null
                 if (remoteSol != null) {
@@ -991,17 +1078,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     isPendingAccessReview = !isRejected,
                     isRejectedAccess = isRejected
                 )
-                _actionFeedback.value = when {
-                    mySolRes.isFailure && remoteSol == null ->
-                        mySolRes.exceptionOrNull()?.message ?: "No se pudo consultar Firestore. Revisa tu conexión."
-                    remoteSol == null ->
-                        "No se encontró tu solicitud en Firestore. Toca nuevamente para reintentar."
-                    remoteSol.status == SolicitudStatus.RECHAZADA ->
-                        "Tu solicitud fue rechazada."
-                    remoteSol.status == SolicitudStatus.APROBADA ->
-                        "Tu solicitud figura aprobada, pero tu tienda aún no está disponible. Reintenta en unos segundos."
-                    else ->
-                        "Tu solicitud sigue en revisión."
+                if (!silent) {
+                    _actionFeedback.value = when {
+                        mySolRes.isFailure && remoteSol == null ->
+                            mySolRes.exceptionOrNull()?.message ?: "No se pudo consultar Firestore. Revisá tu conexión."
+                        remoteSol == null ->
+                            "No se encontró tu solicitud en Firestore. Toca nuevamente para reintentar."
+                        remoteSol.status == SolicitudStatus.RECHAZADA ->
+                            "Tu solicitud fue rechazada."
+                        remoteSol.status == SolicitudStatus.APROBADA ->
+                            "Tu solicitud figura aprobada, pero tu tienda aún no está disponible. Reintentá en unos segundos."
+                        else ->
+                            getApplication<Application>().getString(R.string.access_email_not_found_message, email)
+                    }
                 }
             } finally {
                 _isCheckingAccessStatus.value = false
@@ -1219,8 +1308,33 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                     uid = uid,
                                     isCloudAuthenticated = true
                                 )
+                                val promotedFromWait = (currentUser.isPendingAccessReview || currentUser.isRejectedAccess) &&
+                                    !nextUser.isPendingAccessReview &&
+                                    !nextUser.isRejectedAccess &&
+                                    nextUser.activeStoreId.isNotBlank()
                                 if (nextUser != currentUser) {
                                     _sessionUser.value = nextUser
+                                }
+                                if (promotedFromWait && !isSuperuser) {
+                                    _mySolicitud.value = null
+                                    _accessCheckNotice.value = null
+                                    markMemberSolicitudesResolvedLocally(email, nextUser.activeStoreId)
+                                    val storeObj = cloudStores.firstOrNull { it.id == nextUser.activeStoreId }
+                                    _actionFeedback.value = "¡Acceso habilitado! Entraste a ${storeObj?.name ?: "tu tienda"} (${nextUser.role.label})."
+                                    launch {
+                                        cloudRepo.resolveMyPendingSolicitudOnStoreEntry(
+                                            uid = uid,
+                                            email = email,
+                                            storeId = nextUser.activeStoreId
+                                        )
+                                        val canSync = storeObj != null && !storeObj.isPlanBlockedAt()
+                                        cloudRepo.syncUserAccessDoc(
+                                            storeId = if (canSync) nextUser.activeStoreId else "",
+                                            role = nextUser.role,
+                                            memberId = nextUser.activeMemberId,
+                                            active = canSync
+                                        )
+                                    }
                                 }
                                 syncNotificationSessionAndDispatchExpiry(nextUser, cloudStores)
                                 if (nextUser.activeStoreId.isNotBlank() &&
@@ -1311,7 +1425,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 cloudRepo.observeMembers(storeId, isSellerOnly, email)
                     .catch { }
                     .collect { items ->
-                        val cleanEmail = email.trim().lowercase()
+                        val cleanEmail = normalizeGoogleEmail(email)
                         val currentUser = _sessionUser.value
                         val activeStoreObj = _stores.value.firstOrNull { it.id == storeId }
                         val seedKey = "$storeId|$cleanEmail"
@@ -1319,15 +1433,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             currentUser.isCloudAuthenticated &&
                             activeStoreObj != null &&
                             !activeStoreObj.isPlanBlockedAt() &&
-                            items.none { it.email.equals(cleanEmail, ignoreCase = true) } &&
+                            items.none { normalizeGoogleEmail(it.email) == cleanEmail } &&
                             seedKey !in autoSeededMemberKeys
                         ) {
                             autoSeededMemberKeys.add(seedKey)
                             val memberRole = when {
-                                activeStoreObj.ownerEmail.equals(cleanEmail, ignoreCase = true) ||
-                                    activeStoreObj.ownerEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.OWNER
-                                activeStoreObj.adminEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.ADMIN
-                                activeStoreObj.sellerEmails.any { it.equals(cleanEmail, ignoreCase = true) } -> StoreMemberRole.SELLER
+                                normalizeGoogleEmail(activeStoreObj.ownerEmail) == cleanEmail ||
+                                    activeStoreObj.ownerEmails.any { normalizeGoogleEmail(it) == cleanEmail } -> StoreMemberRole.OWNER
+                                activeStoreObj.adminEmails.any { normalizeGoogleEmail(it) == cleanEmail } -> StoreMemberRole.ADMIN
+                                activeStoreObj.sellerEmails.any { normalizeGoogleEmail(it) == cleanEmail } -> StoreMemberRole.SELLER
                                 else -> null
                             }
                             if (memberRole != null) {
@@ -1349,6 +1463,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                 )
                                 launch {
                                     cloudRepo.saveMember(storeId, ownMember, isNew = true)
+                                }
+                            }
+                        }
+                        if (currentUser != null &&
+                            currentUser.isCloudAuthenticated &&
+                            currentUser.uid.isNotBlank() &&
+                            activeStoreObj != null &&
+                            !activeStoreObj.isPlanBlockedAt()
+                        ) {
+                            val ownUnlinked = items.firstOrNull {
+                                normalizeGoogleEmail(it.email) == cleanEmail && it.uid.isBlank()
+                            }
+                            if (ownUnlinked != null) {
+                                val linkKey = "claim|$storeId|${ownUnlinked.id}|${currentUser.uid}"
+                                if (linkKey !in autoSeededMemberKeys) {
+                                    autoSeededMemberKeys.add(linkKey)
+                                    launch {
+                                        cloudRepo.claimOwnMemberUid(storeId, ownUnlinked.id)
+                                    }
                                 }
                             }
                         }
@@ -1622,11 +1755,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun emailOwnsAnotherStoreLocally(email: String, excludeStoreId: String = ""): Boolean {
-        val clean = email.trim().lowercase()
+        val clean = normalizeGoogleEmail(email)
         return _stores.value.any {
             it.id != excludeStoreId &&
-                (it.ownerEmail.equals(clean, ignoreCase = true) ||
-                    it.ownerEmails.any { o -> o.equals(clean, ignoreCase = true) })
+                (normalizeGoogleEmail(it.ownerEmail) == clean ||
+                    it.ownerEmails.any { o -> normalizeGoogleEmail(o) == clean })
         }
     }
 
@@ -2776,6 +2909,66 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         catalogCode = catalogCode
     )
 
+    fun dismissPendingMemberInvite() {
+        _pendingMemberInvite.value = null
+    }
+
+    private fun markMemberSolicitudesResolvedLocally(cleanEmail: String, storeId: String) {
+        if (cleanEmail.isBlank() || storeId.isBlank()) return
+        val resolvedSolIds = mutableSetOf<String>()
+        _solicitudes.value = _solicitudes.value.map { sol ->
+            if (normalizeGoogleEmail(sol.correo) == cleanEmail &&
+                (sol.status == SolicitudStatus.PENDIENTE || sol.status == SolicitudStatus.RECHAZADA)
+            ) {
+                resolvedSolIds.add(sol.id)
+                sol.copy(
+                    estado = SolicitudStatus.APROBADA.raw,
+                    assignedStoreId = storeId,
+                    motivoRechazo = ""
+                )
+            } else sol
+        }
+        _storeTargetedSolicitudes.value = _storeTargetedSolicitudes.value.map { sol ->
+            if (normalizeGoogleEmail(sol.correo) == cleanEmail &&
+                (sol.status == SolicitudStatus.PENDIENTE || sol.status == SolicitudStatus.RECHAZADA)
+            ) {
+                resolvedSolIds.add(sol.id)
+                sol.copy(
+                    estado = SolicitudStatus.APROBADA.raw,
+                    assignedStoreId = storeId,
+                    motivoRechazo = ""
+                )
+            } else sol
+        }
+        if (resolvedSolIds.isNotEmpty()) {
+            _superuserInbox.value = _superuserInbox.value.map { notice ->
+                if (notice.relatedId in resolvedSolIds) notice.copy(read = true) else notice
+            }
+        }
+    }
+
+    private fun resolveSolicitudesForAddedMember(
+        storeId: String,
+        cleanEmail: String,
+        callerIsSuper: Boolean,
+        callerIsOwner: Boolean,
+        callerEmail: String,
+        isCloud: Boolean
+    ) {
+        markMemberSolicitudesResolvedLocally(cleanEmail, storeId)
+        if (isCloud) {
+            viewModelScope.launch {
+                cloudRepo.resolvePendingSolicitudesForAddedMember(
+                    storeId = storeId,
+                    memberEmail = cleanEmail,
+                    isSuperuser = callerIsSuper,
+                    callerIsOwner = callerIsOwner,
+                    callerEmail = callerEmail
+                )
+            }
+        }
+    }
+
     private fun addRoleMemberWithQuota(
         name: String,
         email: String,
@@ -2802,7 +2995,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val cleanName = name.trim()
-        val cleanEmail = email.trim().lowercase()
+        val cleanEmail = normalizeGoogleEmail(email)
         val phoneResult = normalizeAndValidateWhatsappPhone(whatsappPhone)
         val cleanPhone = when (phoneResult) {
             is WhatsappNormalizationResult.Valid -> phoneResult.digits
@@ -2815,13 +3008,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 return false
             }
         }
-        if (cleanName.length < 2 || !cleanEmail.contains("@")) {
-            _actionFeedback.value = "Completa nombre y correo Google válido."
+        if (cleanName.length < 2 || !isValidGoogleEmail(cleanEmail)) {
+            _actionFeedback.value = "Completa nombre (mín. 2 letras) y un correo Google válido sin espacios."
             return false
         }
 
         val currentStoreMembers = _members.value.filter { it.storeId == store.id }
-        if (currentStoreMembers.any { it.email.equals(cleanEmail, ignoreCase = true) }) {
+        if (currentStoreMembers.any { normalizeGoogleEmail(it.email) == cleanEmail }) {
             _actionFeedback.value = "El correo $cleanEmail ya forma parte del equipo de la tienda."
             return false
         }
@@ -2829,11 +3022,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val activeAdmins = currentStoreMembers.count { it.active && it.role == StoreMemberRole.ADMIN }
         val activeSellers = currentStoreMembers.count { it.active && it.role == StoreMemberRole.SELLER }
         if (role == StoreMemberRole.ADMIN && activeAdmins >= store.maxAdmins) {
-            _actionFeedback.value = "Cupo de Administradores lleno ($activeAdmins de ${store.maxAdmins})."
+            _actionFeedback.value = "Cupo lleno: Cupo de Administradores lleno ($activeAdmins de ${store.maxAdmins}). Contactá al Superusuario para ampliar el cupo."
             return false
         }
         if (role == StoreMemberRole.SELLER && activeSellers >= store.maxSellers) {
-            _actionFeedback.value = "Cupo de Vendedores lleno ($activeSellers de ${store.maxSellers})."
+            _actionFeedback.value = "Cupo lleno: Cupo de Vendedores lleno ($activeSellers de ${store.maxSellers}). Contactá al Superusuario para ampliar el cupo."
             return false
         }
 
@@ -2867,8 +3060,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _stores.value = _stores.value.map {
                         if (it.id == store.id) syncedStore else it
                     }
+                    resolveSolicitudesForAddedMember(
+                        storeId = store.id,
+                        cleanEmail = cleanEmail,
+                        callerIsSuper = callerIsSuper,
+                        callerIsOwner = callerIsOwner,
+                        callerEmail = user.email,
+                        isCloud = true
+                    )
                     emitStoreAudit(store.id, "MEMBER_ADDED", savedMember.id, "${role.label} '$cleanName' (${savedMember.sellerCode}).")
                     persistLocal()
+                    _pendingMemberInvite.value = MemberInviteWhatsappPayload(
+                        memberName = cleanName,
+                        memberEmail = cleanEmail,
+                        storeName = store.name,
+                        role = role
+                    )
                     _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${savedMember.sellerCode})."
                 } else {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar integrante en la nube."
@@ -2877,8 +3084,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             _members.value = _members.value + newMember
             _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+            resolveSolicitudesForAddedMember(
+                storeId = store.id,
+                cleanEmail = cleanEmail,
+                callerIsSuper = callerIsSuper,
+                callerIsOwner = callerIsOwner,
+                callerEmail = user.email,
+                isCloud = false
+            )
             emitStoreAudit(store.id, "MEMBER_ADDED", newMember.id, "${role.label} '$cleanName' (${newMember.sellerCode}).")
             persistLocal()
+            _pendingMemberInvite.value = MemberInviteWhatsappPayload(
+                memberName = cleanName,
+                memberEmail = cleanEmail,
+                storeName = store.name,
+                role = role
+            )
             _actionFeedback.value = "${role.label} '$cleanName' agregado (código ${newMember.sellerCode})."
         }
         return true
@@ -2992,7 +3213,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 StoreMemberRole.OWNER -> {
                     // Solo Superusuario puede agregar otro OWNER en la tienda
                     val cleanName = name.trim()
-                    val cleanEmail = email.trim().lowercase()
+                    val cleanEmail = normalizeGoogleEmail(email)
                     val phoneRes = normalizeAndValidateWhatsappPhone(whatsappPhone)
                     val cleanPhone = when (phoneRes) {
                         is WhatsappNormalizationResult.Valid -> phoneRes.digits
@@ -3005,8 +3226,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             return false
                         }
                     }
-                    if (cleanName.length < 2 || !cleanEmail.contains("@")) {
-                        _actionFeedback.value = "Completa nombre y correo Google válido."
+                    if (cleanName.length < 2 || !isValidGoogleEmail(cleanEmail)) {
+                        _actionFeedback.value = "Completa nombre (mín. 2 letras) y un correo Google válido sin espacios."
                         return false
                     }
                     if (emailOwnsAnotherStoreLocally(cleanEmail, excludeStoreId = store.id)) {
@@ -3030,7 +3251,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     val nextStoreMembers = currentStoreMembers + newOwner
                     val rebuiltStore = rebuildStoreMemberLists(store, nextStoreMembers)
                     if (rebuiltStore.currentOwnersCount > store.maxOwners) {
-                        _actionFeedback.value = "Cupo de Dueños lleno (${store.maxOwners})."
+                        _actionFeedback.value = "Cupo lleno: Dueños (${store.maxOwners})."
                         return false
                     }
                     if (user.isCloudAuthenticated) {
@@ -3046,8 +3267,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             if (res.isSuccess) {
                                 _members.value = _members.value + newOwner
                                 _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                                resolveSolicitudesForAddedMember(
+                                    storeId = store.id,
+                                    cleanEmail = cleanEmail,
+                                    callerIsSuper = callerIsSuper,
+                                    callerIsOwner = true,
+                                    callerEmail = user.email,
+                                    isCloud = true
+                                )
                                 emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
                                 persistLocal()
+                                _pendingMemberInvite.value = MemberInviteWhatsappPayload(
+                                    memberName = cleanName,
+                                    memberEmail = cleanEmail,
+                                    storeName = store.name,
+                                    role = StoreMemberRole.OWNER
+                                )
                                 _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
                             } else {
                                 _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar dueño en la nube."
@@ -3056,8 +3291,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         _members.value = _members.value + newOwner
                         _stores.value = _stores.value.map { if (it.id == store.id) rebuiltStore else it }
+                        resolveSolicitudesForAddedMember(
+                            storeId = store.id,
+                            cleanEmail = cleanEmail,
+                            callerIsSuper = callerIsSuper,
+                            callerIsOwner = true,
+                            callerEmail = user.email,
+                            isCloud = false
+                        )
                         emitStoreAudit(store.id, "MEMBER_ADDED", newOwner.id, "Dueño '$cleanName' (${newOwner.sellerCode}).")
                         persistLocal()
+                        _pendingMemberInvite.value = MemberInviteWhatsappPayload(
+                            memberName = cleanName,
+                            memberEmail = cleanEmail,
+                            storeName = store.name,
+                            role = StoreMemberRole.OWNER
+                        )
                         _actionFeedback.value = "Dueño '$cleanName' agregado (código ${newOwner.sellerCode})."
                     }
                     true
@@ -3066,7 +3315,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val cleanName = name.trim()
-        val cleanEmail = email.trim().lowercase()
+        val cleanEmail = normalizeGoogleEmail(email)
         val editPhoneRes = normalizeAndValidateWhatsappPhone(whatsappPhone)
         val cleanPhone = when (editPhoneRes) {
             is WhatsappNormalizationResult.Valid -> editPhoneRes.digits
@@ -3079,8 +3328,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 return false
             }
         }
-        if (cleanName.length < 2 || !cleanEmail.contains("@")) {
-            _actionFeedback.value = "Completa nombre y correo Google válido."
+        if (cleanName.length < 2 || !isValidGoogleEmail(cleanEmail)) {
+            _actionFeedback.value = "Completa nombre (mín. 2 letras) y un correo Google válido sin espacios."
             return false
         }
 
@@ -3392,18 +3641,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun rebuildStoreMemberLists(store: StoreSummary, storeMembers: List<StoreMember>): StoreSummary {
         val activeMembers = storeMembers.filter { it.active }
-        val primaryOwner = store.ownerEmail.trim().lowercase()
-        val owners = (listOf(primaryOwner) + activeMembers.filter { it.role == StoreMemberRole.OWNER }.map { it.email.trim().lowercase() })
+        val primaryOwner = normalizeGoogleEmail(store.ownerEmail)
+        val owners = (listOf(primaryOwner) + activeMembers.filter { it.role == StoreMemberRole.OWNER }.map { normalizeGoogleEmail(it.email) })
             .filter { it.isNotBlank() }
             .distinct()
         val admins = activeMembers
             .filter { it.role == StoreMemberRole.ADMIN }
-            .map { it.email.trim().lowercase() }
+            .map { normalizeGoogleEmail(it.email) }
             .filter { it.isNotBlank() && it !in owners }
             .distinct()
         val sellers = activeMembers
             .filter { it.role == StoreMemberRole.SELLER }
-            .map { it.email.trim().lowercase() }
+            .map { normalizeGoogleEmail(it.email) }
             .filter { it.isNotBlank() && it !in owners && it !in admins }
             .distinct()
         val all = (owners + admins + sellers).distinct()
