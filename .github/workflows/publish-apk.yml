@@ -159,7 +159,37 @@ jobs:
           files: |
             Kazita.apk
           prerelease: false
+          draft: false
           make_latest: true
+
+      - name: Verificar URL de APK en Releases y escribir resumen
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          APK_URL="https://github.com/${REPO}/releases/latest/download/Kazita.apk"
+          PAGES_BASE="https://elizondo17.github.io/Kazita-app/"
+          CATALOG_URL="${PAGES_BASE}catalogo"
+          APK_CODE="000"
+          for attempt in 1 2 3 4; do
+            APK_CODE=$(curl -sS -I -o /dev/null -w "%{http_code}" "${APK_URL}" || echo "000")
+            if [ "${APK_CODE}" = "200" ] || [ "${APK_CODE}" = "302" ]; then
+              break
+            fi
+            sleep 3
+          done
+          echo "URL APK directa (${APK_URL}) -> HTTP ${APK_CODE}"
+          if [ "${APK_CODE}" != "200" ] && [ "${APK_CODE}" != "302" ]; then
+            echo "::error::La URL ${APK_URL} respondió HTTP ${APK_CODE} (se esperaba 200 o 302)." >&2
+            exit 1
+          fi
+          {
+            echo "### Release de Kazita.apk publicado"
+            echo ""
+            echo "- **Web de descarga:** ${PAGES_BASE}"
+            echo "- **APK directa (Releases):** ${APK_URL} (HTTP ${APK_CODE})"
+            echo "- **Catálogo web:** ${CATALOG_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Distribuir automáticamente en Firebase App Distribution (si está configurado)
         if: env.FIREBASE_SERVICE_ACCOUNT != ''

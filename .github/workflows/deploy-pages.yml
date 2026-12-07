@@ -5,9 +5,6 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "public/**"
-      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,8 +29,16 @@ jobs:
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: Preparar ./public y estampar versión/build
+      - name: Preparar ./public y verificar archivos obligatorios
         run: |
+          if [ ! -f "./public/index.html" ]; then
+            echo "::error::Falta ./public/index.html (web de descarga). No se puede publicar un sitio incompleto." >&2
+            exit 1
+          fi
+          if [ ! -f "./public/catalogo.html" ]; then
+            echo "::error::Falta ./public/catalogo.html (catálogo público). No se puede publicar un sitio incompleto." >&2
+            exit 1
+          fi
           touch ./public/.nojekyll
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
@@ -62,3 +67,53 @@ jobs:
       - name: Desplegar a GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verificar URLs desplegadas y escribir resumen
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          BASE_URL="${PAGE_URL:-https://elizondo17.github.io/Kazita-app/}"
+          case "$BASE_URL" in
+            */) ;;
+            *) BASE_URL="${BASE_URL}/" ;;
+          esac
+          CATALOG_URL="${BASE_URL}catalogo"
+          APK_URL="https://github.com/${REPO}/releases/latest/download/Kazita.apk"
+
+          check_http_ok() {
+            local url="$1"
+            local label="$2"
+            local code="000"
+            for attempt in 1 2 3 4 5 6; do
+              code=$(curl -sS -I -o /dev/null -w "%{http_code}" "$url" || echo "000")
+              if [ "$code" = "200" ] || [ "$code" = "302" ]; then
+                echo "$label ($url) -> HTTP $code"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::$label ($url) respondió HTTP $code (se esperaba 200 o 302)." >&2
+            return 1
+          }
+
+          check_http_ok "${BASE_URL}" "Web de descarga (raíz)"
+          check_http_ok "${BASE_URL}index.html" "index.html"
+          check_http_ok "${BASE_URL}catalogo.html" "catalogo.html"
+          check_http_ok "${CATALOG_URL}" "Catálogo (/catalogo)"
+
+          APK_CODE=$(curl -sS -I -o /dev/null -w "%{http_code}" "${APK_URL}" || echo "000")
+          echo "APK directa Releases (${APK_URL}) -> HTTP ${APK_CODE}"
+          if [ "${APK_CODE}" != "200" ] && [ "${APK_CODE}" != "302" ]; then
+            echo "::error::La URL de descarga directa del APK (${APK_URL}) respondió HTTP ${APK_CODE} (se esperaba 200 o 302)." >&2
+            exit 1
+          fi
+
+          {
+            echo "### Despliegue de Kazita en GitHub Pages"
+            echo ""
+            echo "- **Web de descarga:** ${BASE_URL}"
+            echo "- **APK directa (Releases):** ${APK_URL} (HTTP ${APK_CODE})"
+            echo "- **Catálogo web:** ${CATALOG_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"

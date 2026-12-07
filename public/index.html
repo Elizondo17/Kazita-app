@@ -348,7 +348,7 @@
           </div>
         </section>
 
-        <a class="download-btn" id="btnDownloadApk" href="./Kazita.apk" download="Kazita.apk">
+        <a class="download-btn" id="btnDownloadApk" href="https://github.com/Elizondo17/Kazita-app/releases/latest/download/Kazita.apk" rel="noopener">
           <span>⬇️ Descargar Kazita.apk Oficial</span>
         </a>
 
@@ -395,8 +395,8 @@
               <span>Aislamiento Privacy-First por comercio con cupos de Dueños, Admins y Vendedores.</span>
             </div>
             <div class="feature-item">
-              <strong>📦 Stock en Tiempo Real</strong>
-              <span>Transacciones instantáneas, detección de colores en fotos y alertas de stock bajo.</span>
+              <strong>📦 Stock siempre claro</strong>
+              <span>Control de stock interno, detección de colores y catálogo que se actualiza cuando lo compartís.</span>
             </div>
             <div class="feature-item">
               <strong>📲 Catálogo por Vendedor</strong>
@@ -418,9 +418,10 @@
     (function () {
       var params = new URLSearchParams(window.location.search);
       var storeCode = (params.get("tienda") || "").trim().toUpperCase();
-      var baseUrl = window.location.protocol.indexOf("http") === 0
-        ? (window.location.origin + window.location.pathname).replace(/\/index\.html$/, "").replace(/\/$/, "")
+      var rawBase = window.location.protocol.indexOf("http") === 0
+        ? (window.location.origin + window.location.pathname).replace(/\/index\.html$/, "")
         : "https://elizondo17.github.io/Kazita-app/";
+      var baseUrl = rawBase.charAt(rawBase.length - 1) === "/" ? rawBase : (rawBase + "/");
       var activeUrl = storeCode ? (baseUrl + "?tienda=" + encodeURIComponent(storeCode)) : baseUrl;
 
       if (storeCode) {
