@@ -16,4 +16,15 @@
     <string name="catalog_pdf_attendant_header"> • Te atiende: %1$s</string>
     <string name="catalog_pdf_share_subject">Catálogo de %1$s</string>
     <string name="catalog_pdf_share_chooser">Compartir catálogo en PDF</string>
+
+    <!-- Solicitud de acceso y WhatsApp del superusuario -->
+    <string name="pending_review_whatsapp_button">Avisar por WhatsApp</string>
+    <string name="pending_review_whatsapp_message">¡Hola! 😊 Soy %1$s (%2$s) y pedí acceso a Kazita. ¿Me ayudás a habilitarlo?</string>
+    <string name="superuser_whatsapp_card_title">WhatsApp del Superusuario (solicitudes)</string>
+    <string name="battery_optimization_card_title">Avisos en segundo plano (Batería)</string>
+    <string name="battery_optimization_card_body">Como Kazita funciona sin servidor push, Android puede pausar las revisiones periódicas cada 15 minutos si la app tiene ahorro de batería. Para recibir avisos de nuevas solicitudes con la app cerrada, quita las restricciones de batería para Kazita.</string>
+    <string name="battery_optimization_button">Abrir ajustes de batería</string>
+
+    <!-- Estado de tienda archivada / desactivada -->
+    <string name="store_deactivated_message">Esta tienda está desactivada. Hablá con el administrador.</string>
 </resources>

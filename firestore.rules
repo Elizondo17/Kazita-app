@@ -895,12 +895,17 @@ service cloud.firestore {
     // ==================== STORE CODES LOOKUP (FASE 5) ====================
     match /store_codes/{code} {
       allow get: if isSignedIn();
-      allow list: if false;
+      allow list: if isSuper();
       allow create, update: if isValidStoreCodeLookup(request.resource.data, code) &&
                                (
                                  isSuper() ||
                                  isStoreOwnerInData(storeAfterDoc(request.resource.data.storeId), authEmail())
                                );
+      allow update: if isSuper() &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAt']) &&
+                       request.resource.data.active is bool &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
       allow delete: if isSuper();
     }
 
@@ -910,7 +915,18 @@ service cloud.firestore {
       allow create, update: if isValidId(storeId) &&
                                (isSuper() || isActiveStoreManager(storeId)) &&
                                isValidPublicCatalogStore(request.resource.data, storeId);
-      allow delete: if isValidId(storeId) && (isSuper() || isActiveStoreManager(storeId));
+      allow update: if isSuper() &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                       request.resource.data.active is bool &&
+                       request.resource.data.updatedAtMs is int &&
+                       request.resource.data.updatedAtMs >= 0 &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+      allow delete: if isSuper() || (isValidId(storeId) && isActiveStoreManager(storeId));
+
+      match /{document=**} {
+        allow delete: if isSuper();
+      }
 
       match /items/{productId} {
         // Solo lectura por compatibilidad de datos legados; escrituras por producto desactivadas.
@@ -940,7 +956,11 @@ service cloud.firestore {
       allow create: if isValidId(storeId) &&
                        isSuper() &&
                        isValidStoreSummary(request.resource.data);
-      allow delete: if isValidId(storeId) && isSuper();
+      allow delete: if isSuper();
+
+      match /{document=**} {
+        allow delete: if isSuper();
+      }
       allow update: if isSignedIn() && isValidId(storeId) && validStoreUpdateTimestamp() &&
                        (canUpdateStoreAppearanceOrCleanup(request.resource.data, request.resource.data.diff(resource.data).affectedKeys()) ||
                         canSuperUpdateStore());
@@ -1147,21 +1167,27 @@ service cloud.firestore {
                           request.resource.data.email in storeAfterDoc(request.resource.data.storeId).ownerEmails)
                        );
       allow update: if false;
-      allow delete: if isValidClaimId(claimId) &&
-                       (
-                         isSuper() ||
-                         (isActiveStoreOwner(resource.data.storeId) &&
-                          resource.data.email != storeDoc(resource.data.storeId).ownerEmail)
-                       );
+      allow delete: if isSuper() ||
+                       (isValidClaimId(claimId) &&
+                        isActiveStoreOwner(resource.data.storeId) &&
+                        resource.data.email != storeDoc(resource.data.storeId).ownerEmail);
     }
 
     // ==================== FASE 1 & 5: SOLICITUDES ====================
     match /solicitudes/{solicitudId} {
+      // Allow get on non-existent own doc (sol_<uid>) so ensureOrGetMySolicitud() can check before creating.
       // No get() inside allow list: targetOwnerEmails on solicitud authorizes targeted Store Owners cleanly.
-      allow get, list: if isSuper() ||
-                          (isSignedIn() &&
-                           (resource.data.correo == authEmail() ||
-                            authEmail() in resource.data.targetOwnerEmails));
+      allow get: if isSuper() ||
+                    (isSignedIn() &&
+                     ((resource == null && solicitudId == 'sol_' + request.auth.uid) ||
+                      (resource != null &&
+                       (resource.data.correo == authEmail() ||
+                        authEmail() in resource.data.targetOwnerEmails))));
+
+      allow list: if isSuper() ||
+                     (isSignedIn() &&
+                      (resource.data.correo == authEmail() ||
+                       authEmail() in resource.data.targetOwnerEmails));
 
       allow create: if isValidId(solicitudId) &&
                        isSignedIn() &&
@@ -1326,22 +1352,39 @@ service cloud.firestore {
       allow delete: if isSuper() || (isSignedIn() && request.auth.uid == uid);
     }
 
-    // ==================== CONFIGURACIÓN GLOBAL (enlace público sin recompilar) ====================
-    // Lectura pública para poder actualizar el enlace sin recompilar la app; escritura solo superusuario.
+    function isValidAppContactConfig(data) {
+      return data.keys().hasAll(['superuserWhatsapp', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['superuserWhatsapp', 'updatedAtMs', 'updatedAt']) &&
+             data.superuserWhatsapp is string &&
+             (data.superuserWhatsapp == '' || data.superuserWhatsapp.matches('^[0-9]{8,20}$')) &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // ==================== CONFIGURACIÓN GLOBAL (enlace público y contacto superusuario) ====================
     match /app_config/{configId} {
-      allow get, list: if true;
+      allow get: if configId == 'kazita' ||
+                    (configId == 'contact' && isSignedIn()) ||
+                    isSuper();
+      allow list: if isSuper();
       allow create, update: if isSuper() &&
-                               configId == 'kazita' &&
-                               request.resource.data.keys().hasAll(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
-                               request.resource.data.keys().hasOnly(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
-                               request.resource.data.publicBaseUrl is string &&
-                               request.resource.data.publicBaseUrl.size() >= 10 &&
-                               request.resource.data.publicBaseUrl.size() <= 500 &&
-                               request.resource.data.publicBaseUrl.matches('^https://.*') &&
-                               request.resource.data.updatedAtMs is int &&
-                               request.resource.data.updatedAtMs >= 0 &&
-                               request.resource.data.updatedAt is timestamp &&
-                               request.resource.data.updatedAt <= request.time;
+                               (
+                                 (configId == 'kazita' &&
+                                  request.resource.data.keys().hasAll(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
+                                  request.resource.data.keys().hasOnly(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
+                                  request.resource.data.publicBaseUrl is string &&
+                                  request.resource.data.publicBaseUrl.size() >= 10 &&
+                                  request.resource.data.publicBaseUrl.size() <= 500 &&
+                                  request.resource.data.publicBaseUrl.matches('^https://.*') &&
+                                  request.resource.data.updatedAtMs is int &&
+                                  request.resource.data.updatedAtMs >= 0 &&
+                                  request.resource.data.updatedAt is timestamp &&
+                                  request.resource.data.updatedAt <= request.time) ||
+                                 (configId == 'contact' &&
+                                  isValidAppContactConfig(request.resource.data))
+                               );
       allow delete: if isSuper();
     }
 

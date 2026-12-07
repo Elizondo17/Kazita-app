@@ -21,7 +21,16 @@ import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.AccessSolicitud
+import com.example.data.model.MAX_DELETE_BATCH_OPS
+import com.example.data.model.StoreDeletionStage
+import com.example.data.model.StoreDeletionStageException
+import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreSummary
+import com.example.data.model.buildPendingReviewWhatsappMessage
+import com.example.data.model.buildPendingReviewWhatsappUrl
+import com.example.data.model.chunkDeleteOperations
+import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.repository.KazitaLocalSandboxStore
@@ -29,9 +38,11 @@ import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 import com.example.util.ProductColorDetector
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1024,5 +1035,251 @@ class KazitaAppTest {
         assertEquals(expectedWithoutClient, withoutClient)
         assertFalse(withoutClient.contains("Soy"))
         assertFalse(withoutClient.contains("Dueño"))
+    }
+
+    @Test
+    fun pendingSolicitudesCounter_updatesLiveOnSubmitApproveAndReject() {
+        assertEquals(0, viewModel.pendingSolicitudesCount.value)
+
+        viewModel.signInLocalEmailForTesting("uno.nuevo@gmail.com", "Juan Uno", "uid_uno")
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, viewModel.pendingSolicitudesCount.value)
+
+        viewModel.signInLocalEmailForTesting("dos.nueva@gmail.com", "Ana Dos", "uid_dos")
+        ShadowLooper.idleMainLooper()
+        assertEquals(2, viewModel.pendingSolicitudesCount.value)
+
+        val solUno = viewModel.solicitudes.value.first { it.correo == "uno.nuevo@gmail.com" }
+        val solDos = viewModel.solicitudes.value.first { it.correo == "dos.nueva@gmail.com" }
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        assertEquals(2, viewModel.pendingSolicitudesCount.value)
+
+        viewModel.rejectSolicitud(solUno.id, "Datos incompletos")
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, viewModel.pendingSolicitudesCount.value)
+
+        assertTrue(viewModel.approveSolicitud(solDos, "Tienda Ana", 1, 1, 2, 30))
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, viewModel.pendingSolicitudesCount.value)
+    }
+
+    @Test
+    fun solicitudNotificationDeduplication_skipsAlreadyNotifiedIdsAndAcceptsOnlyPending() {
+        val localStore = KazitaLocalSandboxStore(app)
+        val sol1 = AccessSolicitud(id = "sol_u1", correo = "u1@gmail.com", nombre = "Lucía", estado = SolicitudStatus.PENDIENTE.raw)
+        val sol2 = AccessSolicitud(id = "sol_u2", correo = "u2@gmail.com", nombre = "Marcos", estado = SolicitudStatus.APROBADA.raw)
+        val sol3 = AccessSolicitud(id = "sol_u3", correo = "u3@gmail.com", nombre = "Valentina", estado = SolicitudStatus.PENDIENTE.raw)
+
+        // First worker/listener pass notifies only sol_u1 (skips APROBADA sol_u2)
+        val firstPass = KazitaNotificationHelper.dispatchNewSolicitudesNotifications(app, localStore, listOf(sol1, sol2))
+        assertEquals(1, firstPass)
+        assertTrue(localStore.hasNotifiedSolicitud("sol_u1"))
+        assertFalse(localStore.hasNotifiedSolicitud("sol_u2"))
+
+        // Repeated worker/listener pass does NOT re-notify sol_u1, and picks up newly arrived sol_u3 once
+        val secondPass = KazitaNotificationHelper.dispatchNewSolicitudesNotifications(app, localStore, listOf(sol1, sol2, sol3))
+        assertEquals(1, secondPass)
+        assertTrue(localStore.hasNotifiedSolicitud("sol_u3"))
+
+        val thirdPass = KazitaNotificationHelper.dispatchNewSolicitudesNotifications(app, localStore, listOf(sol1, sol3))
+        assertEquals(0, thirdPass)
+    }
+
+    @Test
+    fun pendingReviewWhatsappBuilder_formatsExactTextAndVerifyStatusRespectsApproval() {
+        val exactMsg = buildPendingReviewWhatsappMessage("  Sofía Gómez ", "SOFIA@GMAIL.COM")
+        assertEquals(
+            "¡Hola! 😊 Soy Sofía Gómez (sofia@gmail.com) y pedí acceso a Kazita. ¿Me ayudás a habilitarlo?",
+            exactMsg
+        )
+
+        // Blank or invalid number hides CTA URL
+        assertNull(buildPendingReviewWhatsappUrl("", "Sofía Gómez", "sofia@gmail.com"))
+        assertNull(buildPendingReviewWhatsappUrl("1155551234", "Sofía Gómez", "sofia@gmail.com"))
+
+        // Valid international phone produces wa.me URL with encoded spaces and no '+' issues
+        val url = buildPendingReviewWhatsappUrl("+54 9 11 5555-1234", "Sofía Gómez", "sofia@gmail.com")
+        assertNotNull(url)
+        assertTrue(url!!.startsWith("https://wa.me/5491155551234?text="))
+        assertFalse(url.contains("+"))
+
+        // Superuser saves WhatsApp (only allowed for superuser); non-superuser blocked
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        assertFalse(viewModel.saveSuperuserWhatsapp("5491155551234"))
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        assertTrue(viewModel.saveSuperuserWhatsapp("+54 9 11 5555-1234"))
+        assertEquals("5491155551234", viewModel.superuserWhatsapp.value)
+
+        // Applicant requests access and refreshes while still pending -> stays pending!
+        viewModel.signInLocalEmailForTesting("sofia.nueva@gmail.com", "Sofía Gómez", "uid_sofia_new")
+        ShadowLooper.idleMainLooper()
+        viewModel.refreshAccessStatus()
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.sessionUser.value!!.isPendingAccessReview)
+        val builtUrl = viewModel.buildPendingReviewWhatsappUrl()
+        assertNotNull(builtUrl)
+        assertTrue(builtUrl!!.startsWith("https://wa.me/5491155551234?text="))
+    }
+
+    @Test
+    fun superuserArchiveAndRestoreStore_preservesDataBlocksAccessForTeamAndDeniesNonSuperusers() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        val initialStore = viewModel.stores.value.first { it.id == modaId }
+        assertTrue(initialStore.active)
+
+        // Non-superusers (Owner, Admin, Seller) CANNOT archive, restore or prepare deletion
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        assertFalse(viewModel.setStoreArchivedBySuperuser(modaId, true))
+        viewModel.prepareDeleteStore(initialStore)
+        assertEquals(StoreDeletionState.Idle, viewModel.storeDeletionState.value)
+
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, modaId)
+        assertFalse(viewModel.setStoreArchivedBySuperuser(modaId, true))
+
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+        assertFalse(viewModel.setStoreArchivedBySuperuser(modaId, true))
+
+        // Capture product count while active
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        val productsBeforeArchive = viewModel.activeStoreProducts.value.size
+        assertTrue(productsBeforeArchive > 0)
+
+        // Superuser archives Moda Sur
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        assertTrue(viewModel.setStoreArchivedBySuperuser(modaId, archived = true))
+        ShadowLooper.idleMainLooper()
+
+        val archivedStore = viewModel.stores.value.first { it.id == modaId }
+        assertFalse(archivedStore.active)
+
+        // Owner, Admin and Seller are all blocked when store is archived
+        listOf(KazitaRole.OWNER, KazitaRole.ADMIN, KazitaRole.SELLER).forEach { role ->
+            viewModel.enterPrototypeRole(role, modaId)
+            ShadowLooper.idleMainLooper()
+            assertTrue("Role $role should be blocked", viewModel.isActiveStoreBlocked.value)
+        }
+
+        // Superuser restores Moda Sur -> team regains access and all data is preserved
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        assertTrue(viewModel.setStoreArchivedBySuperuser(modaId, archived = false))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.stores.value.first { it.id == modaId }.active)
+
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.isActiveStoreBlocked.value)
+        assertEquals(productsBeforeArchive, viewModel.activeStoreProducts.value.size)
+    }
+
+    @Test
+    fun stagedBatchDeleteHelper_splitsAt400AbortsSafelyBeforeStoreRootAndResumesIdempotently() = runBlocking {
+        val productPaths = (0 until 450).map { "stores/st_big/products/p_$it" }
+        val memberPaths = (0 until 10).map { "stores/st_big/members/m_$it" }
+        val stages = listOf(
+            StoreDeletionStage("Productos", productPaths),
+            StoreDeletionStage("Miembros", memberPaths),
+            StoreDeletionStage("Documento de tienda", listOf("stores/st_big"))
+        )
+
+        val chunks = chunkDeleteOperations(productPaths, MAX_DELETE_BATCH_OPS)
+        assertEquals(listOf(400, 50), chunks.map { it.size })
+
+        // First run fails at second batch (p_400..p_449) -> MUST NOT touch members or stores/st_big
+        val remaining = linkedSetOf<String>().apply {
+            addAll(productPaths)
+            addAll(memberPaths)
+            add("stores/st_big")
+        }
+        var failSecondBatch = true
+        val firstAttempt = executeStagedBatchDeletes(
+            stages = stages,
+            maxBatchSize = MAX_DELETE_BATCH_OPS,
+            pathOf = { it }
+        ) { batch ->
+            assertTrue(batch.size <= MAX_DELETE_BATCH_OPS)
+            if (failSecondBatch && batch.first() == "stores/st_big/products/p_400") {
+                throw IllegalStateException("Transient network error")
+            }
+            remaining.removeAll(batch.toSet())
+        }
+        assertTrue(firstAttempt.isFailure)
+        val stageEx = firstAttempt.exceptionOrNull() as? StoreDeletionStageException
+        assertNotNull(stageEx)
+        assertEquals("Productos", stageEx!!.failure.stageLabel)
+        assertEquals("stores/st_big/products/p_400", stageEx.failure.failedPath)
+        assertEquals(400, stageEx.failure.deletedCount)
+        assertTrue("stores/st_big" in remaining)
+        assertTrue("stores/st_big/members/m_0" in remaining)
+
+        // Idempotent retry skips already-deleted docs and deletes remaining ones cleanly, finishing with stores/st_big last
+        failSecondBatch = false
+        val deletedOrder = mutableListOf<String>()
+        val retryStages = stages.map { st -> st.copy(items = st.items.filter { it in remaining }) }
+        val secondAttempt = executeStagedBatchDeletes(
+            stages = retryStages,
+            maxBatchSize = MAX_DELETE_BATCH_OPS,
+            pathOf = { it }
+        ) { batch ->
+            remaining.removeAll(batch.toSet())
+            deletedOrder.addAll(batch)
+        }
+        assertTrue(secondAttempt.isSuccess)
+        assertEquals(61, secondAttempt.getOrNull())
+        assertTrue(remaining.isEmpty())
+        assertEquals("stores/st_big", deletedOrder.last())
+    }
+
+    @Test
+    fun deleteStorePermanentFlow_requiresExactNameClearsStoreAndResetsGhostMembers() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        val modaStore = viewModel.stores.value.first { it.id == modaId }
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        viewModel.prepareDeleteStore(modaStore)
+        ShadowLooper.idleMainLooper()
+
+        val readyState = viewModel.storeDeletionState.value as? StoreDeletionState.ReadyToConfirm
+        assertNotNull(readyState)
+        assertTrue(readyState!!.impact.totalDocuments > 1)
+        assertTrue(readyState.impact.estimatedPeopleAffected >= 1)
+        assertTrue(readyState.impact.hasActiveOwnersOrSellers)
+
+        // Mismatched confirmation name MUST NOT delete
+        assertFalse(viewModel.confirmDeleteStorePermanently(modaStore, "Moda"))
+        assertTrue(viewModel.stores.value.any { it.id == modaId })
+
+        // Exact name confirms deletion and removes store + subcollections without ghost member fallback
+        assertTrue(viewModel.confirmDeleteStorePermanently(modaStore, modaStore.name))
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(StoreDeletionState.Idle, viewModel.storeDeletionState.value)
+        assertFalse(viewModel.stores.value.any { it.id == modaId })
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "STORE_DELETED" && it.targetId == modaId })
+
+        val ownerAfterDelete = viewModel.resolveSessionForEmail(
+            email = modaStore.ownerEmail,
+            displayName = modaStore.ownerName,
+            uid = "uid_old_owner",
+            isCloudAuthenticated = false
+        )
+        assertTrue(ownerAfterDelete.isPendingAccessReview)
+        assertEquals("", ownerAfterDelete.activeStoreId)
+    }
+
+    @Test
+    fun publicCatalogHtml_displaysCatalogoNoDisponibleWhenStoreArchived() {
+        val candidates = listOf(
+            java.io.File("public/catalogo.html"),
+            java.io.File("../public/catalogo.html")
+        )
+        val htmlFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("Expected public/catalogo.html to exist", htmlFile)
+        val html = htmlFile!!.readText()
+        assertTrue(html.contains("storeInactive: \"Catálogo no disponible\""))
+        assertTrue(html.contains("if (activeStore.active === false)"))
     }
 }

@@ -77,6 +77,20 @@ class KazitaLocalSandboxStore(context: Context) {
         prefs.edit().putStringSet("delivered_local_notif_keys", next).apply()
     }
 
+    fun loadNotifiedSolicitudIds(): Set<String> =
+        prefs.getStringSet("notified_solicitud_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun hasNotifiedSolicitud(solicitudId: String): Boolean =
+        solicitudId.isNotBlank() && solicitudId in loadNotifiedSolicitudIds()
+
+    fun markSolicitudNotified(solicitudId: String) {
+        if (solicitudId.isBlank()) return
+        val existing = prefs.getStringSet("notified_solicitud_ids", emptySet())?.toList() ?: emptyList()
+        if (solicitudId in existing) return
+        val next = (existing.takeLast(499) + solicitudId).distinct().toSet()
+        prefs.edit().putStringSet("notified_solicitud_ids", next).apply()
+    }
+
     fun clearLowStockNotificationHistory(storeId: String, productId: String) {
         val prefix = "low_${storeId}_${productId}_"
         val existing = prefs.getStringSet("delivered_local_notif_keys", emptySet()) ?: return

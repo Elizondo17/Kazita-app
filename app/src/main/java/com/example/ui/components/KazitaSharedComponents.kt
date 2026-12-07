@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -608,5 +609,41 @@ fun openWhatsAppChat(context: Context, rawPhone: String, message: String) {
         context.startActivity(intent)
     } catch (_: Exception) {
         sharePlainText(context, message, "Enviar por WhatsApp")
+    }
+}
+
+fun openSafeExternalUrl(context: Context, url: String) {
+    val clean = url.trim()
+    if (!clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("http://", ignoreCase = true)) {
+        Toast.makeText(context, "Enlace no disponible.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "No se encontró una app compatible para abrir el enlace.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun openBatteryOptimizationSettings(context: Context) {
+    val opened = runCatching {
+        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }.isSuccess
+    if (!opened) {
+        runCatching {
+            val detailsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(detailsIntent)
+        }.onFailure {
+            Toast.makeText(context, "Abre Ajustes > Aplicaciones > Kazita > Batería.", Toast.LENGTH_LONG).show()
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Badge
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,6 +93,8 @@ import com.example.ui.screens.StoreDashboardScreen
 import com.example.ui.screens.StoreSettingsScreen
 import com.example.ui.screens.SuperuserMasterScreen
 import com.example.service.KazitaExpiryCheckWorker
+import com.example.service.KazitaNotificationHelper
+import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.resolveIsDarkTheme
@@ -106,9 +110,12 @@ enum class KazitaNavTab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingDeepLinkDestination by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { com.google.firebase.FirebaseApp.initializeApp(this) }
+        pendingDeepLinkDestination = intent?.getStringExtra(KazitaNotificationHelper.EXTRA_OPEN_DESTINATION)
         enableEdgeToEdge()
         setContent {
             val viewModel: KazitaViewModel = viewModel()
@@ -147,20 +154,38 @@ class MainActivity : ComponentActivity() {
                 themeMode = themeMode,
                 fontScaleLevel = fontScaleLevel
             ) {
-                KazitaAppRoot(viewModel = viewModel)
+                KazitaAppRoot(
+                    viewModel = viewModel,
+                    deepLinkDestination = pendingDeepLinkDestination,
+                    onConsumeDeepLink = { pendingDeepLinkDestination = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val dest = intent.getStringExtra(KazitaNotificationHelper.EXTRA_OPEN_DESTINATION)
+        if (!dest.isNullOrBlank()) {
+            pendingDeepLinkDestination = dest
         }
     }
 }
 
 @Composable
-fun KazitaAppRoot(viewModel: KazitaViewModel) {
+fun KazitaAppRoot(
+    viewModel: KazitaViewModel,
+    deepLinkDestination: String? = null,
+    onConsumeDeepLink: () -> Unit = {}
+) {
     val context = LocalContext.current
     val session by viewModel.sessionUser.collectAsState()
     val activeStore by viewModel.activeStore.collectAsState()
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
     val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
+    val pendingSolicitudesCount by viewModel.pendingSolicitudesCount.collectAsState()
     val feedback by viewModel.actionFeedback.collectAsState()
     val brand = LocalKazitaBrand.current
 
@@ -204,6 +229,17 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
             activeSession.role != KazitaRole.SELLER
         ) {
             KazitaExpiryCheckWorker.schedule(context)
+        }
+    }
+
+    LaunchedEffect(deepLinkDestination, session?.role, session?.isPendingAccessReview, session?.isRejectedAccess) {
+        val activeSession = session ?: return@LaunchedEffect
+        if (deepLinkDestination == KazitaNotificationHelper.DEST_SUPERUSER_SOLICITUDES) {
+            if (activeSession.role == KazitaRole.SUPERUSER && !activeSession.isPendingAccessReview && !activeSession.isRejectedAccess) {
+                if (drawerState.isOpen) drawerState.close()
+                viewModel.openSuperuserSolicitudesInbox()
+            }
+            onConsumeDeepLink()
         }
     }
 
@@ -460,6 +496,21 @@ fun KazitaAppRoot(viewModel: KazitaViewModel) {
                             },
                             icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null) },
                             label = { Text("Panel Superusuario", fontWeight = FontWeight.SemiBold) },
+                            badge = if (pendingSolicitudesCount > 0) {
+                                {
+                                    Badge(
+                                        containerColor = CoralVibrant,
+                                        contentColor = Color.White,
+                                        modifier = Modifier.testTag("drawer_superuser_pending_badge")
+                                    ) {
+                                        Text(
+                                            text = pendingSolicitudesCount.toString(),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            } else null,
                             colors = drawerItemColors,
                             modifier = Modifier
                                 .padding(horizontal = 12.dp, vertical = 2.dp)

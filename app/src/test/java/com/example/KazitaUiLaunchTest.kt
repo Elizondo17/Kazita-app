@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.KazitaRole
@@ -390,6 +391,152 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("stock_lazy_column")
             .performScrollToNode(hasTestTag("low_stock_collapsed_row"))
         composeRule.onNodeWithTag("low_stock_collapsed_row").assertIsDisplayed()
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun accessRequestAlertsUi_drawerBadgePanelCardInlineApproveBatteryHelpAndWhatsappCta() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        // 1) Brand-new user lands in PendingReview; WhatsApp button is hidden until Superuser configures a number
+        composeRule.runOnUiThread {
+            vm.signInLocalEmailForTesting("visitante.wa@gmail.com", "Mateo Visitante", "uid_visitante_wa")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pending_whatsapp_notify_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("refresh_access_status_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pending_review_title").assertIsDisplayed()
+
+        // 2) Superuser configures support WhatsApp -> PendingReview shows "Avisar por WhatsApp"
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+            vm.saveSuperuserWhatsapp("+54 9 11 4444-7777")
+            vm.signInLocalEmailForTesting("visitante.wa@gmail.com", "Mateo Visitante", "uid_visitante_wa")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pending_whatsapp_notify_button").performScrollTo().assertIsDisplayed()
+
+        // 3) Superuser Panel displays live badge + "Solicitudes pendientes" card with inline Approve / Reject
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_panel_pending_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("superuser_pending_requests_card"))
+        composeRule.onNodeWithTag("superuser_pending_requests_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("superuser_pending_requests_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("panel_approve_solicitud_sol_uid_visitante_wa").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("panel_reject_solicitud_sol_uid_visitante_wa").performScrollTo().assertIsDisplayed()
+
+        // 4) Superuser enters own store -> Drawer item "Panel Superusuario" has live badge, Settings has WhatsApp & Battery cards
+        composeRule.runOnUiThread {
+            vm.openSuperuserOwnStore()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer_superuser_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer_superuser_pending_badge", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("superuser_whatsapp_config_card"))
+        composeRule.onNodeWithTag("save_superuser_whatsapp_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("battery_optimization_help_card"))
+        composeRule.onNodeWithTag("open_battery_settings_button").assertIsDisplayed()
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun superuserStoreMenu_archiveRestoreSectionAndDoubleConfirmPermanentDeleteUi() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        val modaStore = vm.stores.value.first { it.id == modaId }
+
+        // 1) Owner CANNOT see superuser store archive/delete controls
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("store_options_menu_$modaId").assertDoesNotExist()
+        composeRule.onNodeWithText("Archivar tienda").assertDoesNotExist()
+        composeRule.onNodeWithText("Eliminar definitivamente").assertDoesNotExist()
+
+        // 2) Superuser opens (⋮) on Moda Sur and chooses "Archivar tienda"
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
+        composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("menu_archive_store_$modaId").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_delete_store_$modaId").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_archive_store_$modaId").performClick()
+        composeRule.waitForIdle()
+
+        // Archived section + "Archivada" badge appear, and (⋮) now offers "Restaurar tienda"
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("archived_stores_section_header"))
+        composeRule.onNodeWithTag("archived_stores_section_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_status_badge_$modaId"))
+        composeRule.onNodeWithTag("store_status_badge_$modaId").assertIsDisplayed()
+        composeRule.onNodeWithText("Archivada").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_restore_store_$modaId").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu_archive_store_$modaId").assertDoesNotExist()
+
+        // Close menu and verify Owner of archived store sees the exact Spanish deactivated message
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("plan_blocked_title").assertIsDisplayed()
+        composeRule.onNodeWithText("Esta tienda está desactivada. Hablá con el administrador.").assertIsDisplayed()
+
+        // 3) Superuser restores store, then opens "Eliminar definitivamente" double-confirmation dialog
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
+        composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_restore_store_$modaId").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
+        composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_delete_store_$modaId").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("delete_store_impact_summary").assertIsDisplayed()
+        composeRule.onNodeWithTag("delete_store_active_staff_warning").assertIsDisplayed()
+        composeRule.onNodeWithTag("delete_dialog_archive_instead_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_permanent_delete_button").assertIsNotEnabled()
+
+        // Typing exact store name enables deletion confirm and deletes the store
+        composeRule.onNodeWithTag("delete_store_name_confirm_input").performTextInput(modaStore.name)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_permanent_delete_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertFalse(vm.stores.value.any { it.id == modaId })
+        composeRule.onNodeWithTag("store_quota_card_$modaId").assertDoesNotExist()
+
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
 }

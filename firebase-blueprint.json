@@ -562,6 +562,17 @@
       },
       "required": ["publicBaseUrl", "updatedAtMs", "updatedAt"]
     },
+    "AppContactConfig": {
+      "title": "AppContactConfig",
+      "description": "Superuser WhatsApp contact configuration (app_config/contact), readable by signed-in users and writable only by Superuser.",
+      "type": "object",
+      "properties": {
+        "superuserWhatsapp": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["superuserWhatsapp", "updatedAtMs", "updatedAt"]
+    },
     "Superuser": {
       "title": "Superuser",
       "description": "Server-managed superuser authorization marker document keyed by Firebase UID (superusers/{uid}).",
@@ -736,7 +747,7 @@
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
-      "description": "Publicly readable remote base URL config writable only by Superuser"
+      "description": "Global config docs (kazita publicBaseUrl public-read, contact superuserWhatsapp signed-in-read), writable only by Superuser"
     },
     "/superusers/{uid}": {
       "schema": { "$ref": "#/entities/Superuser" },

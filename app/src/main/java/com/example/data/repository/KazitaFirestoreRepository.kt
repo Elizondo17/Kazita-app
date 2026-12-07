@@ -29,13 +29,19 @@ import com.example.data.model.PublicCatalogSellerInfo
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.SellerCommission
+import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreCodeLookup
+import com.example.data.model.StoreDeletionImpact
+import com.example.data.model.StoreDeletionStage
+import com.example.data.model.StoreDeletionStageException
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.emailToClaimDocId
+import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.generateRandomCode
 import com.example.data.model.sanitizeWhatsappNumber
@@ -49,6 +55,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Filter
@@ -816,6 +823,47 @@ class KazitaFirestoreRepository(context: Context) {
                     throw error
                 }
         )
+    }
+
+    suspend fun fetchMySolicitudOnce(uid: String, email: String): Result<AccessSolicitud?> {
+        val cleanUid = uid.trim()
+        val normalizedEmail = email.trim().lowercase()
+        val docRef = db.collection("solicitudes").document("sol_$cleanUid")
+        return try {
+            requireUserId()
+            val directSnap = docRef.get().await()
+            if (directSnap.exists()) {
+                val direct = directSnap.toObject(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                return Result.success(direct)
+            }
+            val listSnap = db.collection("solicitudes")
+                .whereEqualTo("correo", normalizedEmail)
+                .limit(5)
+                .get()
+                .await()
+            val latest = listSnap
+                .toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .maxByOrNull { it.fechaMs }
+            Result.success(latest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPendingSolicitudesOnce(limit: Long = 25L): List<AccessSolicitud> {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return emptyList()
+        return runCatching {
+            db.collection("solicitudes")
+                .whereEqualTo("estado", SolicitudStatus.PENDIENTE.raw)
+                .limit(limit.coerceIn(1L, 50L))
+                .get()
+                .await()
+                .toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.fechaMs }
+        }.getOrElse { emptyList() }
     }
 
     fun observeAllSolicitudes(): Flow<List<AccessSolicitud>> = flow {
@@ -1660,6 +1708,279 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    /**
+     * Archiva (`active = false`) o restaura (`active = true`) una tienda con actualización parcial
+     * exclusiva de superusuario, conservando intactos todos los documentos y sincronizando
+     * el estado `active` en `public_catalog/{storeId}` y `store_codes/{storeCode}` si existen.
+     */
+    suspend fun updateStoreActiveBySuperuser(
+        storeId: String,
+        storeCode: String,
+        active: Boolean
+    ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            db.document(docPath).update(
+                mapOf(
+                    "active" to active,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val pubRef = db.collection("public_catalog").document(storeId)
+            val pubExists = runCatching { pubRef.get().await().exists() }.getOrDefault(false)
+            if (pubExists) {
+                runCatching {
+                    pubRef.update(
+                        mapOf(
+                            "active" to active,
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            val cleanCode = storeCode.trim().uppercase()
+            if (cleanCode.length >= 4) {
+                val codeRef = db.collection("store_codes").document(cleanCode)
+                val codeExists = runCatching { codeRef.get().await().exists() }.getOrDefault(false)
+                if (codeExists) {
+                    runCatching {
+                        codeRef.update(
+                            mapOf(
+                                "active" to active,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    private suspend fun collectStoreDeletionPlan(store: StoreSummary): List<StoreDeletionStage<DocumentReference>> {
+        val storeId = store.id
+        val storeRef = db.collection("stores").document(storeId)
+
+        val productDocs = storeRef.collection("products").get().await().documents
+        val productPrivateRefs = mutableListOf<DocumentReference>()
+        for (prodDoc in productDocs) {
+            val privDocs = prodDoc.reference.collection("private").get().await().documents
+            privDocs.forEach { productPrivateRefs.add(it.reference) }
+        }
+        val productRefs = productDocs.map { it.reference }
+        val memberRefs = storeRef.collection("members").get().await().documents.map { it.reference }
+        val clientRefs = storeRef.collection("clients").get().await().documents.map { it.reference }
+        val saleRefs = storeRef.collection("sales").get().await().documents.map { it.reference }
+        val preOrderRefs = storeRef.collection("pre_orders").get().await().documents.map { it.reference }
+        val auditLogRefs = storeRef.collection("audit_logs").get().await().documents.map { it.reference }
+        val storePrivateRefs = storeRef.collection("private").get().await().documents.map { it.reference }
+
+        val pubRef = db.collection("public_catalog").document(storeId)
+        val pubSubRefs = mutableListOf<DocumentReference>()
+        pubRef.collection("items").get().await().documents.forEach { pubSubRefs.add(it.reference) }
+        pubRef.collection("orders").get().await().documents.forEach { pubSubRefs.add(it.reference) }
+        val pubRootRefs = if (pubRef.get().await().exists()) listOf(pubRef) else emptyList()
+
+        val codeRefsByPath = linkedMapOf<String, DocumentReference>()
+        db.collection("store_codes").whereEqualTo("storeId", storeId).get().await().documents
+            .forEach { codeRefsByPath[it.reference.path] = it.reference }
+        val candidateCode = store.effectiveStoreCode().trim().uppercase()
+        if (candidateCode.length >= 4) {
+            val codeSnap = db.collection("store_codes").document(candidateCode).get().await()
+            if (codeSnap.exists() && codeSnap.getString("storeId") == storeId) {
+                codeRefsByPath[codeSnap.reference.path] = codeSnap.reference
+            }
+        }
+
+        val claimRefsByPath = linkedMapOf<String, DocumentReference>()
+        db.collection("owner_claims").whereEqualTo("storeId", storeId).get().await().documents
+            .forEach { claimRefsByPath[it.reference.path] = it.reference }
+        (store.resolvedOwnerEmails() + store.ownerEmail.trim().lowercase())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .forEach { ownerEmail ->
+                val claimId = emailToClaimDocId(ownerEmail)
+                val claimSnap = db.collection("owner_claims").document(claimId).get().await()
+                if (claimSnap.exists() && claimSnap.getString("storeId") == storeId) {
+                    claimRefsByPath[claimSnap.reference.path] = claimSnap.reference
+                }
+            }
+
+        val userAccessRefs = db.collection("users").whereEqualTo("storeId", storeId).get().await()
+            .documents.map { it.reference }
+
+        val storeRootRefs = if (storeRef.get().await().exists()) listOf(storeRef) else emptyList()
+
+        return listOf(
+            StoreDeletionStage("Eliminando datos privados de productos", productPrivateRefs),
+            StoreDeletionStage("Eliminando productos", productRefs),
+            StoreDeletionStage("Eliminando miembros", memberRefs),
+            StoreDeletionStage("Eliminando clientes", clientRefs),
+            StoreDeletionStage("Eliminando ventas", saleRefs),
+            StoreDeletionStage("Eliminando encargos", preOrderRefs),
+            StoreDeletionStage("Eliminando auditoría de tienda", auditLogRefs),
+            StoreDeletionStage("Eliminando configuración privada de tienda", storePrivateRefs),
+            StoreDeletionStage("Eliminando subcolecciones de catálogo público", pubSubRefs),
+            StoreDeletionStage("Eliminando catálogo público", pubRootRefs),
+            StoreDeletionStage("Eliminando códigos y reclamos de dueño", codeRefsByPath.values.toList() + claimRefsByPath.values.toList()),
+            StoreDeletionStage("Eliminando accesos de usuarios", userAccessRefs),
+            StoreDeletionStage("Eliminando documento de tienda", storeRootRefs)
+        )
+    }
+
+    suspend fun inspectStoreDeletionImpact(store: StoreSummary): Result<StoreDeletionImpact> {
+        val storePath = "stores/${store.id}"
+        return try {
+            requireUserId()
+            val storeRef = db.collection("stores").document(store.id)
+            val storeSnap = storeRef.get().await()
+            val memberSnaps = storeRef.collection("members").get().await().documents
+            val productSnaps = storeRef.collection("products").get().await().documents
+            var productPrivateCount = 0
+            for (prodDoc in productSnaps) {
+                productPrivateCount += prodDoc.reference.collection("private").get().await().size()
+            }
+            val clientsCount = storeRef.collection("clients").get().await().size()
+            val salesCount = storeRef.collection("sales").get().await().size()
+            val preOrdersCount = storeRef.collection("pre_orders").get().await().size()
+            val auditLogsCount = storeRef.collection("audit_logs").get().await().size()
+            val storePrivateCount = storeRef.collection("private").get().await().size()
+
+            val pubRef = db.collection("public_catalog").document(store.id)
+            val pubRootCount = if (pubRef.get().await().exists()) 1 else 0
+            val pubItemsCount = pubRef.collection("items").get().await().size()
+            val pubOrdersCount = pubRef.collection("orders").get().await().size()
+
+            val codePaths = linkedSetOf<String>()
+            db.collection("store_codes").whereEqualTo("storeId", store.id).get().await().documents
+                .forEach { codePaths.add(it.reference.path) }
+            val candidateCode = store.effectiveStoreCode().trim().uppercase()
+            if (candidateCode.length >= 4) {
+                val cSnap = db.collection("store_codes").document(candidateCode).get().await()
+                if (cSnap.exists() && cSnap.getString("storeId") == store.id) {
+                    codePaths.add(cSnap.reference.path)
+                }
+            }
+
+            val claimPaths = linkedSetOf<String>()
+            db.collection("owner_claims").whereEqualTo("storeId", store.id).get().await().documents
+                .forEach { claimPaths.add(it.reference.path) }
+            (store.resolvedOwnerEmails() + store.ownerEmail.trim().lowercase())
+                .filter { it.isNotBlank() }
+                .distinct()
+                .forEach { ownerEmail ->
+                    val cSnap = db.collection("owner_claims").document(emailToClaimDocId(ownerEmail)).get().await()
+                    if (cSnap.exists() && cSnap.getString("storeId") == store.id) {
+                        claimPaths.add(cSnap.reference.path)
+                    }
+                }
+
+            val userDocs = db.collection("users").whereEqualTo("storeId", store.id).get().await().documents
+
+            var activeOwners = 0
+            var activeAdmins = 0
+            var activeSellers = 0
+            val uniqueEmails = linkedSetOf<String>()
+            store.resolvedOwnerEmails().forEach { if (it.isNotBlank()) uniqueEmails.add(it) }
+            store.adminEmails.forEach { e -> e.trim().lowercase().takeIf { it.isNotBlank() }?.let { uniqueEmails.add(it) } }
+            store.sellerEmails.forEach { e -> e.trim().lowercase().takeIf { it.isNotBlank() }?.let { uniqueEmails.add(it) } }
+            store.memberEmails.forEach { e -> e.trim().lowercase().takeIf { it.isNotBlank() }?.let { uniqueEmails.add(it) } }
+
+            memberSnaps.forEach { doc ->
+                val email = doc.getString("email")?.trim()?.lowercase().orEmpty()
+                if (email.isNotBlank()) uniqueEmails.add(email)
+                val isActiveMember = (doc.getBoolean("active") ?: true) && (doc.getBoolean("enabled") ?: true)
+                val roleRaw = doc.getString("roleRaw")?.uppercase().orEmpty()
+                if (isActiveMember) {
+                    when (roleRaw) {
+                        "OWNER" -> activeOwners++
+                        "ADMIN" -> activeAdmins++
+                        "SELLER" -> activeSellers++
+                    }
+                }
+            }
+            if (store.active && memberSnaps.isEmpty()) {
+                activeOwners = store.resolvedOwnerEmails().size.coerceAtLeast(if (store.ownerEmail.isNotBlank()) 1 else 0)
+                activeAdmins = store.adminEmails.size
+                activeSellers = store.sellerEmails.size
+            }
+
+            Result.success(
+                StoreDeletionImpact(
+                    storeId = store.id,
+                    storeName = store.name,
+                    isCurrentlyActive = store.active,
+                    membersCount = memberSnaps.size,
+                    activeOwnersCount = activeOwners,
+                    activeAdminsCount = activeAdmins,
+                    activeSellersCount = activeSellers,
+                    productsCount = productSnaps.size,
+                    productPrivateDocsCount = productPrivateCount,
+                    clientsCount = clientsCount,
+                    salesCount = salesCount,
+                    preOrdersCount = preOrdersCount,
+                    auditLogsCount = auditLogsCount,
+                    storePrivateDocsCount = storePrivateCount,
+                    storeCodesCount = codePaths.size,
+                    publicCatalogDocsCount = pubRootCount + pubItemsCount + pubOrdersCount,
+                    ownerClaimsCount = claimPaths.size,
+                    userAccessDocsCount = userDocs.size,
+                    storeDocCount = if (storeSnap.exists()) 1 else 0,
+                    estimatedPeopleAffected = maxOf(uniqueEmails.size, memberSnaps.size, userDocs.size)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.GET, storePath))
+        }
+    }
+
+    suspend fun deleteStorePermanentlyInStages(
+        store: StoreSummary,
+        onProgress: (stageLabel: String, deletedDocs: Int, totalEstimate: Int) -> Unit
+    ): Result<Int> {
+        val storePath = "stores/${store.id}"
+        return try {
+            requireUserId()
+            val stages = collectStoreDeletionPlan(store)
+            val result = executeStagedBatchDeletes(
+                stages = stages,
+                maxBatchSize = MAX_DELETE_BATCH_OPS,
+                pathOf = { ref -> ref.path },
+                onProgress = onProgress,
+                commitBatch = { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { ref -> batch.delete(ref) }
+                    batch.commit().await()
+                }
+            )
+            result.onFailure { err ->
+                val stageFail = (err as? StoreDeletionStageException)?.failure
+                handleFirestoreError(
+                    err as? Exception ?: RuntimeException(err.message),
+                    OperationType.DELETE,
+                    stageFail?.failedPath ?: storePath
+                )
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.DELETE, storePath))
         }
     }
 
@@ -3416,6 +3737,55 @@ class KazitaFirestoreRepository(context: Context) {
                 )
             ).await()
             Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchSuperuserWhatsapp(): String {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return ""
+        return runCatching {
+            val snap = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+                .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
+                .get()
+                .await()
+            sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty())
+        }.getOrDefault("")
+    }
+
+    fun observeSuperuserWhatsapp(): Flow<String> = flow {
+        requireUserId()
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+            .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty())
+                }
+                .catch { emit("") }
+        )
+    }
+
+    suspend fun saveSuperuserWhatsapp(normalizedDigits: String): Result<String> {
+        val clean = sanitizeWhatsappNumber(normalizedDigits)
+        if (clean.isNotEmpty() && clean.length !in 8..20) {
+            return Result.failure(IllegalArgumentException("Número de WhatsApp inválido. Usa código de país (ej: 5491155551234)."))
+        }
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+            .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
+        return try {
+            requireUserId()
+            docRef.set(
+                mapOf(
+                    KazitaSampleData.SUPERUSER_WHATSAPP_FIELD to clean,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(clean)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

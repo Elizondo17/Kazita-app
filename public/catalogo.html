@@ -131,7 +131,8 @@
         shareOrderBtn: "📋 Copiar / Compartir Pedido",
         missingStoreCode: "Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.",
         notPublishedYet: "Catálogo todavía no publicado",
-        storeInactiveOrExpired: "Catálogo no disponible: tienda vencida o suspendida.",
+        storeInactive: "Catálogo no disponible",
+        storeExpired: "Catálogo no disponible: tienda vencida.",
         noVisibleProducts: "Sin productos visibles",
         noFilterMatches: "No hay productos que coincidan con tu búsqueda o categoría.",
         loadErrorPrefix: "No se pudo cargar"
@@ -608,9 +609,14 @@
           debugState.itemsArrayPresent = Array.isArray(activeStore.items);
 
           var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
-          if (activeStore.active === false || isExpired) {
-            debugState.errorExacto = activeStore.active === false ? "Tienda inactiva" : "Tienda vencida";
-            renderBlocked(CATALOG_MESSAGES.storeInactiveOrExpired);
+          if (activeStore.active === false) {
+            debugState.errorExacto = "Tienda archivada o desactivada (active=false)";
+            renderBlocked(CATALOG_MESSAGES.storeInactive);
+            return;
+          }
+          if (isExpired) {
+            debugState.errorExacto = "Tienda vencida";
+            renderBlocked(CATALOG_MESSAGES.storeExpired);
             return;
           }
 

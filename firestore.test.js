@@ -2042,4 +2042,319 @@ test("Part C E2E: deleting SELLER works even on expired store with desynced coun
   await assertSucceeds(adminDel.commit());
 });
 
+test("Brand-new storeless user solicitud flow (get non-existent sol_{uid} -> set -> superuser pending query) and app_config/contact rules", async () => {
+  const uidNew = "uid-brand-new-user";
+  const newEmail = "nuevo.emprendedor@gmail.com";
+  const solId = `sol_${uidNew}`;
+
+  const superDb = testEnv
+    .authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true })
+    .firestore();
+  const newUserDb = testEnv
+    .authenticatedContext(uidNew, { email: newEmail, email_verified: true })
+    .firestore();
+  const intruderDb = testEnv
+    .authenticatedContext("uid-intruder", { email: "intruso@gmail.com", email_verified: true })
+    .firestore();
+  const visitorDb = testEnv.unauthenticatedContext().firestore();
+
+  // Signed-in storeless user can get non-existent app_config/contact (before superuser configures it); visitor cannot
+  await assertSucceeds(newUserDb.collection("app_config").doc("contact").get());
+  await assertFails(visitorDb.collection("app_config").doc("contact").get());
+
+  // Previously failed with PERMISSION_DENIED because resource was null on docRef.get() in ensureOrGetMySolicitud
+  const mySolRef = newUserDb.collection("solicitudes").doc(solId);
+  await assertSucceeds(mySolRef.get());
+  await assertFails(intruderDb.collection("solicitudes").doc(solId).get());
+
+  const now = pastDate(1000);
+  await assertSucceeds(
+    mySolRef.set({
+      correo: newEmail,
+      nombre: "Emprendedor Sin Tienda",
+      uid: uidNew,
+      codigoTienda: "",
+      targetStoreId: "",
+      targetOwnerEmails: [],
+      estado: "pendiente",
+      assignedStoreId: "",
+      motivoRechazo: "",
+      fechaMs: Date.now() - 1000,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Applicant can re-read via direct get or filtered list ("Verificar estado"), cannot self-approve
+  await assertSucceeds(mySolRef.get());
+  await assertSucceeds(
+    newUserDb.collection("solicitudes").where("correo", "==", newEmail).get()
+  );
+  await assertFails(mySolRef.update({ estado: "aprobada", updatedAt: pastDate(200) }));
+
+  // Superuser lightweight WorkManager query (estado == 'pendiente' + limit) sees the brand-new request
+  const pendingSnap = await assertSucceeds(
+    superDb.collection("solicitudes").where("estado", "==", "pendiente").limit(25).get()
+  );
+  assert.ok(pendingSnap.docs.some((d) => d.id === solId && d.data().correo === newEmail));
+
+  // app_config/contact: writable ONLY by superuser with valid phone digits or empty string; readable by any signed-in user
+  const invalidContact = {
+    superuserWhatsapp: "+54 9 11",
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(200),
+  };
+  const validContact = {
+    superuserWhatsapp: "5491155551234",
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(200),
+  };
+  await assertFails(newUserDb.collection("app_config").doc("contact").set(validContact));
+  await assertFails(intruderDb.collection("app_config").doc("contact").set(validContact));
+  await assertFails(superDb.collection("app_config").doc("contact").set(invalidContact));
+  await assertSucceeds(superDb.collection("app_config").doc("contact").set(validContact));
+  const contactSnap = await assertSucceeds(newUserDb.collection("app_config").doc("contact").get());
+  assert.equal(contactSnap.data().superuserWhatsapp, "5491155551234");
+  await assertFails(visitorDb.collection("app_config").doc("contact").get());
+
+  // Superuser can clear WhatsApp to empty string
+  await assertSucceeds(
+    superDb.collection("app_config").doc("contact").set({
+      superuserWhatsapp: "",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Superuser ONLY can archive/restore store and delete complete store (subcollections + store_codes + public_catalog + owner_claims + users) while owner/admin/seller are denied", async () => {
+  const storeId = "store_archive_delete";
+  const storeCode = "DEL999";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        name: "Tienda Borrable",
+        storeCode,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("private").doc("data").set({
+      pinCode: "1234",
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, { uid: "uid-owner", name: "Carla Dueña", email: OWNER_MODA_EMAIL, roleRaw: "OWNER", sellerCode: "OWN1234", catalogCode: "OWN1234" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin").set(
+      buildMemberDoc(storeId, { uid: "uid-admin", name: "Ana Admin", email: ADMIN_MODA_EMAIL, roleRaw: "ADMIN", sellerCode: "ADM1234", catalogCode: "ADM1234" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller").set(
+      buildMemberDoc(storeId, { uid: "uid-s1", name: "Camila", email: SELLER_MODA_EMAIL, roleRaw: "SELLER", sellerCode: "CAM1234", catalogCode: "CAM1234" })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("p1").set(
+      buildProductDoc(storeId, { name: "Cartera" })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("p1").collection("private").doc("data").set(
+      buildProductPrivateDoc({ unitCost: 15000 })
+    );
+    await db.collection("stores").doc(storeId).collection("clients").doc("cli1").set(
+      buildClientDoc(storeId)
+    );
+    await db.collection("stores").doc(storeId).collection("sales").doc("sale1").set({
+      storeId,
+      sellerId: "mem_seller",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "1x Cartera",
+      totalAmount: 45000,
+      sellerProfitEarned: 4500,
+      createdAtMs: Date.now() - 1000,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("stores").doc(storeId).collection("pre_orders").doc("po1").set(
+      buildPreOrderDoc(storeId)
+    );
+    await db.collection("stores").doc(storeId).collection("audit_logs").doc("aud1").set({
+      storeId,
+      actorUid: "uid-owner",
+      actorEmail: OWNER_MODA_EMAIL,
+      actorRole: "OWNER",
+      actionType: "CREATED",
+      targetId: storeId,
+      summary: "Inicio tienda",
+      createdAtMs: Date.now() - 1000,
+      createdAt: pastDate(1000),
+    });
+    await db.collection("store_codes").doc(storeCode).set({
+      storeCode,
+      storeId,
+      storeName: "Tienda Borrable",
+      ownerEmails: [OWNER_MODA_EMAIL],
+      active: true,
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode,
+      name: "Tienda Borrable",
+      active: true,
+      publicCatalogEnabled: true,
+      expiresAtMs: futureMs(10),
+      ownerWhatsapp: "5491144445566",
+      publicSellers: {},
+      items: [],
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("public_catalog").doc(storeId).collection("items").doc("legacy_item").set({
+      name: "Item legado",
+      salePrice: 1000,
+    });
+    await db.collection("public_catalog").doc(storeId).collection("orders").doc("legacy_order").set({
+      storeId,
+      customerName: "Cliente Web",
+    });
+    await db.collection("owner_claims").doc(emailToClaimId(OWNER_MODA_EMAIL)).set({
+      email: OWNER_MODA_EMAIL,
+      storeId,
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("users").doc("uid-owner").set({
+      uid: "uid-owner",
+      email: OWNER_MODA_EMAIL,
+      storeId,
+      roleRaw: "OWNER",
+      memberId: "mem_owner",
+      active: true,
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    });
+    await db.collection("users").doc("uid-s1").set({
+      uid: "uid-s1",
+      email: SELLER_MODA_EMAIL,
+      storeId,
+      roleRaw: "SELLER",
+      memberId: "mem_seller",
+      active: true,
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // 1) Owner, Admin, Seller CANNOT archive (update active=false) or restore or delete store/sales/audit/store_codes/users
+  await assertFails(ownerDb.collection("stores").doc(storeId).update({ active: false, updatedAtMs: Date.now(), updatedAt: pastDate(100) }));
+  await assertFails(adminDb.collection("stores").doc(storeId).update({ active: false, updatedAtMs: Date.now(), updatedAt: pastDate(100) }));
+  await assertFails(sellerDb.collection("stores").doc(storeId).update({ active: false, updatedAtMs: Date.now(), updatedAt: pastDate(100) }));
+
+  await assertFails(ownerDb.collection("stores").doc(storeId).delete());
+  await assertFails(adminDb.collection("stores").doc(storeId).delete());
+  await assertFails(sellerDb.collection("stores").doc(storeId).delete());
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale1").delete());
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("audit_logs").doc("aud1").delete());
+  await assertFails(ownerDb.collection("store_codes").doc(storeCode).delete());
+  await assertFails(ownerDb.collection("store_codes").get());
+  await assertFails(ownerDb.collection("users").doc("uid-s1").delete());
+  await assertFails(ownerDb.collection("owner_claims").doc(emailToClaimId(OWNER_MODA_EMAIL)).delete());
+
+  // 2) Superuser archives store via partial update (active -> false) + updates public_catalog & store_codes
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      active: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(80),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("public_catalog").doc(storeId).update({
+      active: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(80),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("store_codes").doc(storeCode).update({
+      active: false,
+      updatedAt: pastDate(80),
+    })
+  );
+
+  // While archived, Owner/Admin/Seller are blocked from store subcollections, while public_catalog stays readable with active=false
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("products").get());
+  await assertFails(adminDb.collection("stores").doc(storeId).collection("sales").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("clients").where("createdBy", "==", "uid-s1").get());
+  const pubArchived = await assertSucceeds(testEnv.unauthenticatedContext().firestore().collection("public_catalog").doc(storeId).get());
+  assert.equal(pubArchived.data().active, false);
+
+  // Non-super still CANNOT reactivate (active -> true)
+  await assertFails(ownerDb.collection("stores").doc(storeId).update({ active: true, updatedAtMs: Date.now(), updatedAt: pastDate(60) }));
+
+  // 3) Superuser restores store (active -> true) -> Owner/Admin regain access with data intact
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      active: true,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("public_catalog").doc(storeId).update({
+      active: true,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("store_codes").doc(storeCode).update({
+      active: true,
+      updatedAt: pastDate(50),
+    })
+  );
+  const restoredProds = await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("products").get());
+  assert.equal(restoredProds.docs.length, 1);
+
+  // 4) Superuser deletes complete store in staged independent batches (no get/getAfter dependency on store)
+  const batchSub = superDb.batch();
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("products").doc("p1").collection("private").doc("data"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("products").doc("p1"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("members").doc("mem_owner"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("members").doc("mem_admin"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("members").doc("mem_seller"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("clients").doc("cli1"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("sales").doc("sale1"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("pre_orders").doc("po1"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("audit_logs").doc("aud1"));
+  batchSub.delete(superDb.collection("stores").doc(storeId).collection("private").doc("data"));
+  await assertSucceeds(batchSub.commit());
+
+  // Global references: store_codes, public_catalog (+ subcollections), owner_claims, users
+  const matchingCodes = await assertSucceeds(superDb.collection("store_codes").where("storeId", "==", storeId).get());
+  assert.equal(matchingCodes.docs.length, 1);
+  const matchingUsers = await assertSucceeds(superDb.collection("users").where("storeId", "==", storeId).get());
+  assert.equal(matchingUsers.docs.length, 2);
+
+  const batchRefs = superDb.batch();
+  batchRefs.delete(superDb.collection("public_catalog").doc(storeId).collection("items").doc("legacy_item"));
+  batchRefs.delete(superDb.collection("public_catalog").doc(storeId).collection("orders").doc("legacy_order"));
+  batchRefs.delete(superDb.collection("public_catalog").doc(storeId));
+  matchingCodes.docs.forEach((d) => batchRefs.delete(d.ref));
+  batchRefs.delete(superDb.collection("owner_claims").doc(emailToClaimId(OWNER_MODA_EMAIL)));
+  matchingUsers.docs.forEach((d) => batchRefs.delete(d.ref));
+  await assertSucceeds(batchRefs.commit());
+
+  // Finally delete the store document itself
+  await assertSucceeds(superDb.collection("stores").doc(storeId).delete());
+  const gone = await superDb.collection("stores").doc(storeId).get();
+  assert.equal(gone.exists, false);
+});
+
+
 

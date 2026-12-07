@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,18 +25,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -43,10 +50,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -57,7 +69,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,12 +83,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AnnouncementLevel
 import com.example.data.model.AnnouncementScope
@@ -82,14 +98,20 @@ import com.example.data.model.AuditLogEntry
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.SolicitudStatus
+import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreSummary
+import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.formatShortDate
+import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.ui.components.KazitaTopHeader
+import com.example.ui.components.openBatteryOptimizationSettings
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -116,6 +138,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val teamNotifications by viewModel.teamNotifications.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
     val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
+    val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
+    val requestedTabIndex by viewModel.requestedSuperuserTabIndex.collectAsState()
+    val storeDeletionState by viewModel.storeDeletionState.collectAsState()
 
     var selectedTab by remember { mutableStateOf(SuperuserTab.STORES) }
     var solicitudFilter by remember { mutableStateOf<SolicitudStatus?>(null) }
@@ -123,8 +148,28 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var deleteCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
 
-    val pendingSolsCount = solicitudes.count { it.status == SolicitudStatus.PENDIENTE }
+    LaunchedEffect(requestedTabIndex) {
+        val targetIndex = requestedTabIndex ?: return@LaunchedEffect
+        SuperuserTab.entries.getOrNull(targetIndex)?.let { target ->
+            selectedTab = target
+        }
+        viewModel.consumeRequestedSuperuserTab()
+    }
+
+    LaunchedEffect(storeDeletionState) {
+        if (storeDeletionState is StoreDeletionState.Idle) {
+            deleteCandidateStore = null
+        }
+    }
+
+    val pendingSolicitudes = remember(solicitudes) {
+        solicitudes.filter { it.status == SolicitudStatus.PENDIENTE }
+    }
+    val activeStores = remember(stores) { stores.filter { it.active } }
+    val archivedStores = remember(stores) { stores.filter { !it.active } }
+    val pendingSolsCount = pendingSolicitudes.size
     val unreadInboxCount = inbox.count { !it.read } + teamNotifications.count { !it.read } + expiryWarnings.size
 
     Scaffold(
@@ -181,7 +226,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             when (selectedTab) {
                 SuperuserTab.STORES -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("superuser_stores_lazy_column"),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -216,7 +263,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             Surface(
                                                 onClick = { selectedTab = SuperuserTab.SOLICITUDES },
                                                 color = CoralVibrant,
-                                                shape = RoundedCornerShape(999.dp)
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("superuser_panel_pending_badge")
                                             ) {
                                                 Text(
                                                     text = "$pendingBadge pend.",
@@ -279,6 +327,137 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         }
 
                         item {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (pendingSolicitudes.isNotEmpty()) CoralVibrant.copy(alpha = 0.65f) else brand.border
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("superuser_pending_requests_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Solicitudes pendientes",
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp
+                                        )
+                                        Badge(
+                                            containerColor = if (pendingBadge > 0) CoralVibrant else brand.surfaceVariant,
+                                            contentColor = if (pendingBadge > 0) Color.White else brand.textMuted,
+                                            modifier = Modifier.testTag("superuser_pending_requests_badge")
+                                        ) {
+                                            Text(
+                                                text = pendingBadge.toString(),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    if (pendingSolicitudes.isEmpty()) {
+                                        Text(
+                                            text = "No hay solicitudes pendientes por revisar.",
+                                            color = brand.textMuted,
+                                            fontSize = 12.5.sp
+                                        )
+                                    } else {
+                                        pendingSolicitudes.take(5).forEach { sol ->
+                                            Surface(
+                                                color = brand.surfaceVariant,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, brand.border),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(
+                                                            text = sol.nombre.ifBlank { sol.correo.substringBefore("@") },
+                                                            color = brand.textPrimary,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 14.sp
+                                                        )
+                                                        Text(
+                                                            text = sol.correo,
+                                                            color = brand.textSecondary,
+                                                            fontSize = 12.sp
+                                                        )
+                                                        if (sol.codigoTienda.isNotBlank()) {
+                                                            Text(
+                                                                text = "Código ingresado: ${sol.codigoTienda}",
+                                                                color = brand.primaryContent,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = { rejectingSolicitud = sol },
+                                                            border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("panel_reject_solicitud_${sol.id}")
+                                                        ) {
+                                                            Icon(Icons.Default.Close, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold)
+                                                        }
+                                                        Button(
+                                                            onClick = { approvingSolicitud = sol },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("panel_approve_solicitud_${sol.id}")
+                                                        ) {
+                                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Aprobar", color = Color.White, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (pendingSolicitudes.size > 5) {
+                                            TextButton(
+                                                onClick = { selectedTab = SuperuserTab.SOLICITUDES },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Ver todas las solicitudes (${pendingSolicitudes.size})",
+                                                    color = brand.primaryContent,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
                             Surface(
                                 color = brand.surfaceVariant,
                                 shape = RoundedCornerShape(14.dp),
@@ -303,25 +482,86 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
 
                         item {
                             Text(
-                                text = "Tiendas Registradas (${stores.size})",
+                                text = "Tiendas Activas (${activeStores.size})",
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
+                                fontSize = 16.sp,
+                                modifier = Modifier.testTag("active_stores_section_header")
                             )
                         }
 
-                        items(stores, key = { it.id }) { store ->
-                            StoreQuotaCard(
-                                store = store,
-                                isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
-                                onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
-                                onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
-                                onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
-                                onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
-                                onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
-                                onManualDate = { manualDateStore = store },
-                                onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
-                            )
+                        if (activeStores.isEmpty()) {
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                    border = BorderStroke(1.dp, brand.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "No hay tiendas activas en este momento.",
+                                        color = brand.textMuted,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(activeStores, key = { it.id }) { store ->
+                                StoreQuotaCard(
+                                    store = store,
+                                    isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                    isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                    onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                    onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                    onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                    onRequestDeleteStore = {
+                                        deleteCandidateStore = store
+                                        viewModel.prepareDeleteStore(store)
+                                    },
+                                    onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                    onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                    onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                    onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                    onManualDate = { manualDateStore = store },
+                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                )
+                            }
+                        }
+
+                        if (archivedStores.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Tiendas Archivadas (${archivedStores.size})",
+                                    color = brand.textSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier
+                                        .padding(top = 6.dp)
+                                        .testTag("archived_stores_section_header")
+                                )
+                            }
+
+                            items(archivedStores, key = { it.id }) { store ->
+                                StoreQuotaCard(
+                                    store = store,
+                                    isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                    isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                    onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                    onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                    onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                    onRequestDeleteStore = {
+                                        deleteCandidateStore = store
+                                        viewModel.prepareDeleteStore(store)
+                                    },
+                                    onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                    onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                    onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                    onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                    onManualDate = { manualDateStore = store },
+                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                )
+                            }
                         }
                     }
                 }
@@ -416,6 +656,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         stores = stores,
                         publicBaseUrl = publicBaseUrl,
                         onSavePublicBaseUrl = { url -> viewModel.savePublicBaseUrl(url) },
+                        superuserWhatsapp = superuserWhatsapp,
+                        onSaveSuperuserWhatsapp = { phone -> viewModel.saveSuperuserWhatsapp(phone) },
                         current = announcements.firstOrNull { it.id == "current" } ?: announcements.firstOrNull(),
                         onPublish = { active, level, scope, targetStoreId, recName, recCode, minName, minCode, title, msg, url ->
                             viewModel.publishAppAnnouncement(
@@ -486,13 +728,42 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             }
         )
     }
+
+    val targetForDelete = deleteCandidateStore
+    if (targetForDelete != null && storeDeletionState !is StoreDeletionState.Idle) {
+        DeleteStoreConfirmationDialog(
+            store = targetForDelete,
+            deletionState = storeDeletionState,
+            onArchiveInstead = {
+                viewModel.setStoreArchivedBySuperuser(targetForDelete.id, archived = true)
+                viewModel.dismissDeleteStoreDialog()
+                deleteCandidateStore = null
+            },
+            onConfirmDelete = { typedName ->
+                viewModel.confirmDeleteStorePermanently(targetForDelete, typedName)
+            },
+            onRetryDelete = {
+                viewModel.confirmDeleteStorePermanently(targetForDelete, targetForDelete.name)
+            },
+            onDismiss = {
+                viewModel.dismissDeleteStoreDialog()
+                if (storeDeletionState !is StoreDeletionState.Deleting) {
+                    deleteCandidateStore = null
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun StoreQuotaCard(
     store: StoreSummary,
     isOwnStore: Boolean,
+    isSuperuser: Boolean,
     onToggleActive: () -> Unit,
+    onArchiveStore: () -> Unit,
+    onRestoreStore: () -> Unit,
+    onRequestDeleteStore: () -> Unit,
     onAdjustOwners: (Int) -> Unit,
     onAdjustAdmins: (Int) -> Unit,
     onAdjustSellers: (Int) -> Unit,
@@ -503,12 +774,24 @@ private fun StoreQuotaCard(
     val brand = LocalKazitaBrand.current
     val remainingDays = store.remainingDaysAt()
     val isExpired = store.isExpiredAt()
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = brand.surface),
-        border = BorderStroke(1.dp, if (isOwnStore) brand.primaryContent.copy(alpha = 0.55f) else brand.border),
-        modifier = Modifier.fillMaxWidth()
+        colors = CardDefaults.cardColors(
+            containerColor = if (store.active) brand.surface else brand.surfaceVariant.copy(alpha = 0.72f)
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                !store.active -> brand.errorRed.copy(alpha = 0.45f)
+                isOwnStore -> brand.primaryContent.copy(alpha = 0.55f)
+                else -> brand.border
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("store_quota_card_${store.id}")
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -562,14 +845,15 @@ private fun StoreQuotaCard(
                             else -> brand.positiveGreen
                         }
                         val statusText = when {
-                            !store.active -> "Suspendida"
+                            !store.active -> "Archivada"
                             isExpired -> "Vencida"
                             remainingDays == null -> "Activa • Sin vencimiento"
                             else -> "Activa • Vence ${formatShortDate(store.expiresAtMs)} (${remainingDays}d)"
                         }
                         Surface(
                             color = badgeColor.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("store_status_badge_${store.id}")
                         ) {
                             Text(
                                 text = statusText,
@@ -581,15 +865,84 @@ private fun StoreQuotaCard(
                         }
                     }
                 }
-                Switch(
-                    checked = store.active,
-                    onCheckedChange = { onToggleActive() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = EmeraldDeep
-                    ),
-                    modifier = Modifier.testTag("store_active_switch_${store.id}")
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Switch(
+                        checked = store.active,
+                        onCheckedChange = { onToggleActive() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = EmeraldDeep
+                        ),
+                        modifier = Modifier.testTag("store_active_switch_${store.id}")
+                    )
+                    if (isSuperuser) {
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("store_options_menu_${store.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Opciones de tienda ${store.name}",
+                                    tint = brand.textSecondary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                if (store.active) {
+                                    DropdownMenuItem(
+                                        text = { Text("Archivar tienda", fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onArchiveStore()
+                                        },
+                                        modifier = Modifier.testTag("menu_archive_store_${store.id}")
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text("Restaurar tienda", fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.RestoreFromTrash, contentDescription = null, tint = EmeraldDeep)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRestoreStore()
+                                        },
+                                        modifier = Modifier.testTag("menu_restore_store_${store.id}")
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Eliminar definitivamente",
+                                            color = brand.errorRed,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.DeleteForever, contentDescription = null, tint = brand.errorRed)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestDeleteStore()
+                                    },
+                                    modifier = Modifier.testTag("menu_delete_store_${store.id}")
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Quotas: Dueños / Admins / Vendedores
@@ -1034,11 +1387,15 @@ private fun SuperuserAnnouncementConfigSection(
     stores: List<StoreSummary>,
     publicBaseUrl: String,
     onSavePublicBaseUrl: (String) -> Unit,
+    superuserWhatsapp: String,
+    onSaveSuperuserWhatsapp: (String) -> Unit,
     current: com.example.data.model.AppAnnouncementConfig?,
     onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     var editablePublicUrl by remember(publicBaseUrl) { mutableStateOf(publicBaseUrl) }
+    var editableSuperuserWa by remember(superuserWhatsapp) { mutableStateOf(superuserWhatsapp) }
     var active by remember(current?.active) { mutableStateOf(current?.active ?: true) }
     var level by remember(current?.levelRaw) { mutableStateOf(current?.level ?: AnnouncementLevel.INFORMATIVO) }
     var scope by remember(current?.targetScope) { mutableStateOf(current?.scope ?: AnnouncementScope.ALL) }
@@ -1058,6 +1415,117 @@ private fun SuperuserAnnouncementConfigSection(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            val hasValidWa = hasValidWhatsappNumber(editableSuperuserWa)
+            val waValidation = normalizeAndValidateWhatsappPhone(editableSuperuserWa)
+            val waErrorMsg = when (waValidation) {
+                is WhatsappNormalizationResult.Valid -> null
+                is WhatsappNormalizationResult.MissingCountryCode -> waValidation.message
+                is WhatsappNormalizationResult.Invalid -> waValidation.message
+            }
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, if (hasValidWa) WhatsAppGreen.copy(alpha = 0.55f) else brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = stringResource(R.string.superuser_whatsapp_card_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = "Quienes esperen aprobación verán el botón 'Avisar por WhatsApp' apuntando a este número. Si lo dejás vacío, el botón permanece oculto.",
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp
+                    )
+                    OutlinedTextField(
+                        value = editableSuperuserWa,
+                        onValueChange = { editableSuperuserWa = it },
+                        label = { Text("WhatsApp con código de país (ej: 5491155551234)") },
+                        placeholder = { Text("5491155551234") },
+                        isError = waErrorMsg != null,
+                        supportingText = waErrorMsg?.let { msg ->
+                            { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("superuser_panel_whatsapp_input")
+                    )
+                    Button(
+                        onClick = { onSaveSuperuserWhatsapp(editableSuperuserWa) },
+                        colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("save_superuser_panel_whatsapp_button")
+                    ) {
+                        Text("Guardar WhatsApp de Solicitudes", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Notifications, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = stringResource(R.string.battery_optimization_card_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.battery_optimization_card_body),
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    OutlinedButton(
+                        onClick = { openBatteryOptimizationSettings(context) },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("panel_open_battery_settings_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.battery_optimization_button),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -1543,5 +2011,289 @@ private fun PlatformAuditSection(logs: List<AuditLogEntry>) {
             }
         }
     }
+}
+
+@Composable
+private fun DeleteStoreConfirmationDialog(
+    store: StoreSummary,
+    deletionState: StoreDeletionState,
+    onArchiveInstead: () -> Unit,
+    onConfirmDelete: (String) -> Unit,
+    onRetryDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var typedName by remember(store.id) { mutableStateOf("") }
+    val isDeleting = deletionState is StoreDeletionState.Deleting
+
+    AlertDialog(
+        onDismissRequest = { if (!isDeleting) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !isDeleting,
+            dismissOnClickOutside = !isDeleting
+        ),
+        containerColor = brand.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.DeleteForever, contentDescription = null, tint = brand.errorRed)
+                Text(
+                    text = "Eliminar definitivamente",
+                    color = brand.errorRed,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (deletionState) {
+                    is StoreDeletionState.PreparingImpact -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = brand.primaryContent,
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp
+                            )
+                            Text(
+                                text = "Analizando documentos y personas afectadas de '${store.name}'...",
+                                color = brand.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+
+                    is StoreDeletionState.ReadyToConfirm -> {
+                        val impact = deletionState.impact
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("delete_store_impact_summary")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Impacto en '${impact.storeName}' (${store.effectiveStoreCode()})",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    text = "• Documentos totales a borrar: ${impact.totalDocuments}",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "• Personas afectadas: ${impact.estimatedPeopleAffected}",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "Detalle: ${impact.membersCount} miembros, ${impact.productsCount} productos (+${impact.productPrivateDocsCount} privados), ${impact.clientsCount} clientes, ${impact.salesCount} ventas, ${impact.preOrdersCount} encargos, ${impact.auditLogsCount} auditoría, ${impact.publicCatalogDocsCount} catálogo, ${impact.storeCodesCount + impact.ownerClaimsCount + impact.userAccessDocsCount} accesos/códigos.",
+                                    color = brand.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+
+                        if (impact.hasActiveOwnersOrSellers || impact.isCurrentlyActive) {
+                            Surface(
+                                color = StockAmber.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("delete_store_active_staff_warning")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "Conviene archivar primero",
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = "Esta tienda tiene ${impact.activeOwnersCount} dueño(s) y ${impact.activeSellersCount} vendedor(es) activos. Archivarla bloquea su acceso y el catálogo al instante sin perder datos.",
+                                        color = brand.textSecondary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                    OutlinedButton(
+                                        onClick = onArchiveInstead,
+                                        border = BorderStroke(1.dp, StockAmber),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("delete_dialog_archive_instead_button")
+                                    ) {
+                                        Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Archivar tienda en su lugar", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Acción irreversible. Para confirmar, escribí exactamente el nombre de la tienda:",
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = store.name,
+                            color = brand.errorRed,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp
+                        )
+                        OutlinedTextField(
+                            value = typedName,
+                            onValueChange = { typedName = it },
+                            label = { Text("Nombre exacto de la tienda") },
+                            placeholder = { Text(store.name) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("delete_store_name_confirm_input")
+                        )
+                    }
+
+                    is StoreDeletionState.Deleting -> {
+                        val ratio = if (deletionState.totalDocsEstimate > 0) {
+                            (deletionState.deletedDocs.toFloat() / deletionState.totalDocsEstimate.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        Text(
+                            text = deletionState.stageLabel,
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.testTag("delete_store_progress_stage")
+                        )
+                        LinearProgressIndicator(
+                            progress = { ratio },
+                            color = brand.errorRed,
+                            trackColor = brand.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${deletionState.deletedDocs} / ${deletionState.totalDocsEstimate} documentos procesados (lotes máx. 400)",
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    is StoreDeletionState.Failed -> {
+                        Surface(
+                            color = brand.errorRed.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("delete_store_error_box")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Falló en: ${deletionState.stageLabel}",
+                                    color = brand.errorRed,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "Ruta: ${deletionState.failedPath}",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = deletionState.errorMessage,
+                                    color = brand.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = "Se eliminaron ${deletionState.deletedDocs} documentos antes del corte. Podés reintentar para continuar desde los documentos restantes.",
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                    }
+
+                    StoreDeletionState.Idle -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            when (deletionState) {
+                is StoreDeletionState.ReadyToConfirm -> {
+                    val exactMatch = typedName.trim() == store.name.trim()
+                    Button(
+                        onClick = { onConfirmDelete(typedName) },
+                        enabled = exactMatch,
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_permanent_delete_button")
+                    ) {
+                        Text("Eliminar definitivamente", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                is StoreDeletionState.Failed -> {
+                    Button(
+                        onClick = onRetryDelete,
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("retry_permanent_delete_button")
+                    ) {
+                        Text("Reintentar eliminación", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                else -> Unit
+            }
+        },
+        dismissButton = {
+            if (!isDeleting) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_permanent_delete_button")
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        }
+    )
 }
 

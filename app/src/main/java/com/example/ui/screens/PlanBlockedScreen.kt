@@ -35,10 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.formatShortDate
 import com.example.ui.theme.LocalKazitaBrand
@@ -91,7 +93,11 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                 }
 
                 Text(
-                    text = "Tu plan venció, contacta al soporte",
+                    text = if (isSuspended) {
+                        stringResource(R.string.store_deactivated_message)
+                    } else {
+                        "Tu plan venció, contacta al soporte"
+                    },
                     color = brand.textPrimary,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -100,7 +106,11 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                 )
 
                 Text(
-                    text = "El acceso a la aplicación, al catálogo público y a todas las funciones de la tienda está completamente bloqueado hasta regularizar o reactivar el plan.",
+                    text = if (isSuspended) {
+                        "El acceso a esta tienda, su equipo y su catálogo público fue pausado temporalmente sin borrar tus datos."
+                    } else {
+                        "El acceso a la aplicación, al catálogo público y a todas las funciones de la tienda está completamente bloqueado hasta regularizar o reactivar el plan."
+                    },
                     color = brand.textSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
@@ -124,7 +134,7 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                         )
                         Text(
                             text = if (isSuspended) {
-                                "Estado: Tienda suspendida temporalmente por administración."
+                                "Estado: Tienda archivada / desactivada por administración."
                             } else {
                                 "Fecha de vencimiento: ${expiryText ?: "Vencida"}"
                             },

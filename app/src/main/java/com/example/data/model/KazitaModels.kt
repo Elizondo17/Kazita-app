@@ -855,6 +855,20 @@ fun hasValidWhatsappNumber(rawPhone: String): Boolean =
         it is WhatsappNormalizationResult.Valid && it.digits.isNotEmpty()
     }
 
+fun buildPendingReviewWhatsappMessage(name: String, email: String): String {
+    val cleanEmail = email.trim().lowercase()
+    val cleanName = name.trim().ifBlank { cleanEmail.substringBefore("@").ifBlank { "Usuario" } }
+    return "¡Hola! 😊 Soy $cleanName ($cleanEmail) y pedí acceso a Kazita. ¿Me ayudás a habilitarlo?"
+}
+
+fun buildPendingReviewWhatsappUrl(rawPhone: String, name: String, email: String): String? {
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    if (!hasValidWhatsappNumber(digits)) return null
+    val message = buildPendingReviewWhatsappMessage(name, email)
+    val encoded = java.net.URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    return "https://wa.me/$digits?text=$encoded"
+}
+
 fun emailToClaimDocId(email: String): String {
     // ID de owner_claims: ^[a-zA-Z0-9_-]{5,260}$.
     // Normaliza correo y reemplaza @ y . por _; también sanitiza cualquier otro
@@ -866,3 +880,136 @@ fun emailToClaimDocId(email: String): String {
         .replace(Regex("[^a-z0-9_-]"), "_")
     return "oc_$sanitized"
 }
+
+const val MAX_DELETE_BATCH_OPS = 400
+
+data class StoreDeletionImpact(
+    val storeId: String,
+    val storeName: String,
+    val isCurrentlyActive: Boolean,
+    val membersCount: Int = 0,
+    val activeOwnersCount: Int = 0,
+    val activeAdminsCount: Int = 0,
+    val activeSellersCount: Int = 0,
+    val productsCount: Int = 0,
+    val productPrivateDocsCount: Int = 0,
+    val clientsCount: Int = 0,
+    val salesCount: Int = 0,
+    val preOrdersCount: Int = 0,
+    val auditLogsCount: Int = 0,
+    val storePrivateDocsCount: Int = 0,
+    val storeCodesCount: Int = 0,
+    val publicCatalogDocsCount: Int = 0,
+    val ownerClaimsCount: Int = 0,
+    val userAccessDocsCount: Int = 0,
+    val storeDocCount: Int = 1,
+    val estimatedPeopleAffected: Int = 0
+) {
+    val totalDocuments: Int
+        get() = productPrivateDocsCount +
+            productsCount +
+            membersCount +
+            clientsCount +
+            salesCount +
+            preOrdersCount +
+            auditLogsCount +
+            storePrivateDocsCount +
+            storeCodesCount +
+            publicCatalogDocsCount +
+            ownerClaimsCount +
+            userAccessDocsCount +
+            storeDocCount
+
+    val hasActiveOwnersOrSellers: Boolean
+        get() = activeOwnersCount > 0 || activeSellersCount > 0
+}
+
+sealed class StoreDeletionState {
+    data object Idle : StoreDeletionState()
+    data class PreparingImpact(val storeId: String, val storeName: String) : StoreDeletionState()
+    data class ReadyToConfirm(val impact: StoreDeletionImpact) : StoreDeletionState()
+    data class Deleting(
+        val storeId: String,
+        val storeName: String,
+        val stageLabel: String,
+        val deletedDocs: Int,
+        val totalDocsEstimate: Int
+    ) : StoreDeletionState()
+    data class Failed(
+        val storeId: String,
+        val storeName: String,
+        val stageLabel: String,
+        val failedPath: String,
+        val errorMessage: String,
+        val deletedDocs: Int,
+        val totalDocsEstimate: Int
+    ) : StoreDeletionState()
+}
+
+data class StoreDeletionStage<out T>(
+    val stageLabel: String,
+    val items: List<T>
+)
+
+data class StoreDeletionRunFailure(
+    val stageLabel: String,
+    val failedPath: String,
+    val message: String,
+    val deletedCount: Int
+)
+
+class StoreDeletionStageException(
+    val failure: StoreDeletionRunFailure,
+    cause: Throwable? = null
+) : RuntimeException(failure.message, cause)
+
+fun <T> chunkDeleteOperations(
+    items: List<T>,
+    maxBatchSize: Int = MAX_DELETE_BATCH_OPS
+): List<List<T>> {
+    val safeSize = maxBatchSize.coerceIn(1, MAX_DELETE_BATCH_OPS)
+    if (items.isEmpty()) return emptyList()
+    return items.chunked(safeSize)
+}
+
+suspend fun <T> executeStagedBatchDeletes(
+    stages: List<StoreDeletionStage<T>>,
+    maxBatchSize: Int = MAX_DELETE_BATCH_OPS,
+    pathOf: (T) -> String,
+    onProgress: (stageLabel: String, deletedSoFar: Int, totalCount: Int) -> Unit = { _, _, _ -> },
+    commitBatch: suspend (List<T>) -> Unit
+): Result<Int> {
+    val totalCount = stages.sumOf { it.items.size }
+    var deletedSoFar = 0
+    for (stage in stages) {
+        if (stage.items.isEmpty()) continue
+        val chunks = chunkDeleteOperations(stage.items, maxBatchSize)
+        for (chunk in chunks) {
+            onProgress(stage.stageLabel, deletedSoFar, totalCount)
+            try {
+                commitBatch(chunk)
+                deletedSoFar += chunk.size
+                onProgress(stage.stageLabel, deletedSoFar, totalCount)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val samplePath = pathOf(chunk.first())
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                val errMsg = "Error en etapa '${stage.stageLabel}' (ruta: $samplePath): $detail"
+                return Result.failure(
+                    StoreDeletionStageException(
+                        failure = StoreDeletionRunFailure(
+                            stageLabel = stage.stageLabel,
+                            failedPath = samplePath,
+                            message = errMsg,
+                            deletedCount = deletedSoFar
+                        ),
+                        cause = e
+                    )
+                )
+            }
+        }
+    }
+    return Result.success(deletedSoFar)
+}
+

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Refresh
@@ -47,26 +48,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.SolicitudStatus
+import com.example.data.model.hasValidWhatsappNumber
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
 @Composable
 fun PendingReviewScreen(viewModel: KazitaViewModel) {
+    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val mySolicitud by viewModel.mySolicitud.collectAsState()
+    val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
+    val isCheckingAccessStatus by viewModel.isCheckingAccessStatus.collectAsState()
 
     val isRejected = session?.isRejectedAccess == true || mySolicitud?.status == SolicitudStatus.RECHAZADA
+    val hasSupportWhatsapp = !isRejected && hasValidWhatsappNumber(superuserWhatsapp)
     var storeCodeInput by remember(mySolicitud?.codigoTienda) {
         mutableStateOf(mySolicitud?.codigoTienda.orEmpty())
     }
@@ -194,12 +204,60 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                 }
             }
 
+            if (!isRejected && mySolicitud == null && session?.isCloudAuthenticated == true) {
+                Surface(
+                    color = brand.errorRed.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Tu solicitud aún no pudo confirmarse en la nube. Toca 'Verificar estado' para reintentar.",
+                        color = brand.errorRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (hasSupportWhatsapp) {
+                Button(
+                    onClick = {
+                        viewModel.buildPendingReviewWhatsappUrl()?.let { url ->
+                            openSafeExternalUrl(context, url)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("pending_whatsapp_notify_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.pending_review_whatsapp_button),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = { viewModel.refreshAccessStatus() },
+                    enabled = !isCheckingAccessStatus,
                     colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -209,7 +267,12 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Verificar estado", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = if (isCheckingAccessStatus) "Verificando..." else "Verificar estado",
+                        color = brand.onPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
                 OutlinedButton(
                     onClick = { viewModel.logout() },

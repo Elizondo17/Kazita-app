@@ -31,12 +31,17 @@ import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreClient
+import com.example.data.model.StoreDeletionImpact
+import com.example.data.model.StoreDeletionStageException
+import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.buildPendingReviewWhatsappMessage
+import com.example.data.model.buildPendingReviewWhatsappUrl
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
@@ -49,6 +54,7 @@ import com.example.data.repository.KazitaFirestoreRepository
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.OwnerClaimOp
 import com.example.data.repository.SandboxSnapshot
+import com.example.service.KazitaExpiryCheckWorker
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
@@ -61,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,6 +163,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _publicBaseUrl = MutableStateFlow(KazitaSampleData.effectiveHostingBaseUrl())
     val publicBaseUrl: StateFlow<String> = _publicBaseUrl.asStateFlow()
 
+    private val _superuserWhatsapp = MutableStateFlow("")
+    val superuserWhatsapp: StateFlow<String> = _superuserWhatsapp.asStateFlow()
+
+    private val _isCheckingAccessStatus = MutableStateFlow(false)
+    val isCheckingAccessStatus: StateFlow<Boolean> = _isCheckingAccessStatus.asStateFlow()
+
+    private val _requestedSuperuserTabIndex = MutableStateFlow<Int?>(null)
+    val requestedSuperuserTabIndex: StateFlow<Int?> = _requestedSuperuserTabIndex.asStateFlow()
+
     private val _cloudAuthLoading = MutableStateFlow(false)
     val cloudAuthLoading: StateFlow<Boolean> = _cloudAuthLoading.asStateFlow()
 
@@ -178,6 +194,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     val restockAlertBanner: StateFlow<String?> = _restockAlertBanner.asStateFlow()
 
     private val _dismissedLowStockVersion = MutableStateFlow(0)
+
+    private val _storeDeletionState = MutableStateFlow<StoreDeletionState>(StoreDeletionState.Idle)
+    val storeDeletionState: StateFlow<StoreDeletionState> = _storeDeletionState.asStateFlow()
 
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
@@ -237,11 +256,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val pendingSolicitudesCount: StateFlow<Int> =
-        combine(_solicitudes, superuserInbox) { sols, inbox ->
-            val pendingSols = sols.count { it.status == SolicitudStatus.PENDIENTE }
-            val unreadInbox = inbox.count { !it.read }
-            maxOf(pendingSols, unreadInbox)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+        _solicitudes
+            .map { sols -> sols.count { it.status == SolicitudStatus.PENDIENTE } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val pendingStoreSolicitudes: StateFlow<List<AccessSolicitud>> =
         combine(_solicitudes, _storeTargetedSolicitudes, activeStore, _sessionUser, _showSuperuserMasterPanel) { localSols, cloudSols, store, user, inMaster ->
@@ -722,9 +739,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        // Check active member match fallback (when local-only)
-        val matchingMember = _members.value.firstOrNull {
-            it.active && it.email.equals(cleanEmail, ignoreCase = true)
+        // Check active member match fallback (when local-only) ensuring the store still exists
+        val matchingMember = _members.value.firstOrNull { member ->
+            member.active &&
+                member.email.equals(cleanEmail, ignoreCase = true) &&
+                _stores.value.any { s -> s.id == member.storeId }
         }
         if (matchingMember != null) {
             val role = when (matchingMember.role) {
@@ -863,19 +882,29 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val resolved = resolveSessionForEmail(email, displayName, uid, isCloudAuthenticated = true, forceSuperuser = isSuperuser)
         if (!isSuperuser && (resolved.isPendingAccessReview || resolved.isRejectedAccess)) {
             val solRes = cloudRepo.ensureOrGetMySolicitud(email, displayName, uid)
-            solRes.getOrNull()?.let { sol ->
+            if (solRes.isSuccess) {
+                val sol = solRes.getOrNull()
                 _mySolicitud.value = sol
-                _sessionUser.value = resolved.copy(
-                    isPendingAccessReview = sol.status == SolicitudStatus.PENDIENTE,
-                    isRejectedAccess = sol.status == SolicitudStatus.RECHAZADA
-                )
-            } ?: run {
+                _sessionUser.value = if (sol != null) {
+                    resolved.copy(
+                        isPendingAccessReview = sol.status != SolicitudStatus.RECHAZADA,
+                        isRejectedAccess = sol.status == SolicitudStatus.RECHAZADA
+                    )
+                } else {
+                    resolved
+                }
+            } else {
+                _mySolicitud.value = null
                 _sessionUser.value = resolved
+                _actionFeedback.value = solRes.exceptionOrNull()?.message
+                    ?: "No se pudo registrar tu solicitud en Firestore. Toca 'Verificar estado' para reintentar."
             }
         } else {
             _mySolicitud.value = null
             _sessionUser.value = resolved
         }
+
+        _superuserWhatsapp.value = cloudRepo.fetchSuperuserWhatsapp()
 
         val activeSession = _sessionUser.value
         _showSuperuserMasterPanel.value = isSuperuser
@@ -913,10 +942,70 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (!user.isCloudAuthenticated) {
             val refreshed = resolveSessionForEmail(user.email, user.displayName, user.uid, isCloudAuthenticated = false)
             _sessionUser.value = refreshed
+            if (refreshed.isRejectedAccess) {
+                _actionFeedback.value = "Tu solicitud fue rechazada."
+            } else if (refreshed.isPendingAccessReview) {
+                _actionFeedback.value = "Tu solicitud sigue en revisión."
+            }
             return
         }
+        if (_isCheckingAccessStatus.value) return
         viewModelScope.launch {
-            attachCloudSession(user.uid, user.email, user.displayName)
+            _isCheckingAccessStatus.value = true
+            try {
+                val email = user.email.trim().lowercase()
+                val isSuperuser = email == KazitaSampleData.SUPERUSER_EMAIL || cloudRepo.hasSuperuserDocument(user.uid)
+                val cloudStores = cloudRepo.fetchAuthorizedStoresOnce(isSuperuser, email)
+                if (cloudStores.isNotEmpty()) {
+                    _stores.value = cloudStores
+                    persistLocal()
+                } else if (!isSuperuser) {
+                    _stores.value = _stores.value.filter {
+                        it.ownerEmail.equals(email, ignoreCase = true) ||
+                            it.memberEmails.any { m -> m.equals(email, ignoreCase = true) }
+                    }
+                }
+                _superuserWhatsapp.value = cloudRepo.fetchSuperuserWhatsapp()
+
+                val nextResolved = resolveSessionForEmail(
+                    email = email,
+                    displayName = user.displayName,
+                    uid = user.uid,
+                    isCloudAuthenticated = true,
+                    forceSuperuser = isSuperuser
+                )
+                if (!nextResolved.isPendingAccessReview && !nextResolved.isRejectedAccess) {
+                    attachCloudSession(user.uid, email, user.displayName)
+                    return@launch
+                }
+
+                val mySolRes = cloudRepo.fetchMySolicitudOnce(user.uid, email)
+                val remoteSol = mySolRes.getOrNull() ?: if (mySolRes.isSuccess) {
+                    cloudRepo.ensureOrGetMySolicitud(email, user.displayName, user.uid).getOrNull()
+                } else null
+                if (remoteSol != null) {
+                    _mySolicitud.value = remoteSol
+                }
+                val isRejected = remoteSol?.status == SolicitudStatus.RECHAZADA
+                _sessionUser.value = nextResolved.copy(
+                    isPendingAccessReview = !isRejected,
+                    isRejectedAccess = isRejected
+                )
+                _actionFeedback.value = when {
+                    mySolRes.isFailure && remoteSol == null ->
+                        mySolRes.exceptionOrNull()?.message ?: "No se pudo consultar Firestore. Revisa tu conexión."
+                    remoteSol == null ->
+                        "No se encontró tu solicitud en Firestore. Toca nuevamente para reintentar."
+                    remoteSol.status == SolicitudStatus.RECHAZADA ->
+                        "Tu solicitud fue rechazada."
+                    remoteSol.status == SolicitudStatus.APROBADA ->
+                        "Tu solicitud figura aprobada, pero tu tienda aún no está disponible. Reintenta en unos segundos."
+                    else ->
+                        "Tu solicitud sigue en revisión."
+                }
+            } finally {
+                _isCheckingAccessStatus.value = false
+            }
         }
     }
 
@@ -987,6 +1076,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
 
+            // 0b. Teléfono de WhatsApp del superusuario (app_config/contact) legible por usuarios con sesión iniciada
+            launch {
+                val initialWa = runCatching { cloudRepo.fetchSuperuserWhatsapp() }.getOrDefault("")
+                _superuserWhatsapp.value = initialWa
+                cloudRepo.observeSuperuserWhatsapp()
+                    .catch { }
+                    .collect { wa -> _superuserWhatsapp.value = wa }
+            }
+
             // 1. App announcements (Phase 4) + team notifications for everyone (plan Spark: en vivo sin Cloud Functions)
             launch {
                 cloudRepo.observeTeamNotificationsForUser(email, isSuperuser)
@@ -1025,22 +1123,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRepo.observeAllSolicitudes()
                         .catch { }
                         .collect { list ->
-                            val hadBaseline = solicitudesBaselineLoaded
                             solicitudesBaselineLoaded = true
                             _solicitudes.value = list
                             persistLocal()
-                            list.filter {
-                                it.status == SolicitudStatus.PENDIENTE &&
-                                    (hadBaseline || it.fechaMs >= sessionConnectedAtMs - 120_000L)
-                            }.forEach { sol ->
-                                KazitaNotificationHelper.showNewSolicitudNotification(
-                                    context = getApplication(),
-                                    localStore = localStore,
-                                    solicitudId = sol.id,
-                                    applicantName = sol.nombre,
-                                    applicantEmail = sol.correo
-                                )
-                            }
+                            KazitaNotificationHelper.dispatchNewSolicitudesNotifications(
+                                context = getApplication(),
+                                localStore = localStore,
+                                solicitudes = list
+                            )
                         }
                 }
                 launch {
@@ -1074,6 +1164,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                     _sessionUser.value = cur.copy(isPendingAccessReview = false, isRejectedAccess = true)
                                 } else if (sol.status == SolicitudStatus.PENDIENTE) {
                                     _sessionUser.value = cur.copy(isPendingAccessReview = true, isRejectedAccess = false)
+                                } else if (sol.status == SolicitudStatus.APROBADA && !_isCheckingAccessStatus.value) {
+                                    refreshAccessStatus()
                                 }
                             }
                         }
@@ -1449,12 +1541,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         publicOrdersBaselineStoreId = null
         lastKnownProductStocks.clear()
         localStore.saveLastNotificationSession("", "", "", false)
+        KazitaExpiryCheckWorker.cancel(getApplication())
         val wasCloud = _sessionUser.value?.isCloudAuthenticated == true
         _sessionUser.value = null
         _mySolicitud.value = null
         _storeTargetedSolicitudes.value = emptyList()
         _publicCatalogOrders.value = emptyList()
+        _superuserWhatsapp.value = ""
+        _requestedSuperuserTabIndex.value = null
+        _isCheckingAccessStatus.value = false
         _showSuperuserMasterPanel.value = false
+        _storeDeletionState.value = StoreDeletionState.Idle
         if (wasCloud) {
             viewModelScope.launch {
                 cloudRepo.signOutCloud()
@@ -1479,6 +1576,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return
         if (user.role != KazitaRole.SUPERUSER) return
         _showSuperuserMasterPanel.value = true
+    }
+
+    fun openSuperuserSolicitudesInbox() {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER) return
+        _showSuperuserMasterPanel.value = true
+        _requestedSuperuserTabIndex.value = 1
+    }
+
+    fun consumeRequestedSuperuserTab() {
+        _requestedSuperuserTabIndex.value = null
     }
 
     fun markInboxNoticeRead(noticeId: String) {
@@ -1818,33 +1926,220 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleStoreActiveBySuperuser(storeId: String) {
         val current = _stores.value.firstOrNull { it.id == storeId } ?: return
-        val updated = current.copy(active = !current.active, updatedAtMs = System.currentTimeMillis())
+        setStoreArchivedBySuperuser(storeId, archived = current.active)
+    }
+
+    fun setStoreArchivedBySuperuser(storeId: String, archived: Boolean): Boolean {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el superusuario puede archivar o restaurar tiendas."
+            return false
+        }
+        val current = _stores.value.firstOrNull { it.id == storeId } ?: return false
+        val nextActive = !archived
+        if (current.active == nextActive) return true
+
+        val updated = current.copy(active = nextActive, updatedAtMs = System.currentTimeMillis())
         _stores.value = _stores.value.map { if (it.id == storeId) updated else it }
         emitPlatformAudit(
-            if (updated.active) "STORE_REACTIVATED" else "STORE_SUSPENDED",
+            if (archived) "STORE_ARCHIVED" else "STORE_RESTORED",
             storeId,
-            "${updated.name} ${if (updated.active) "reactivada" else "suspendida"}."
+            "${updated.name} ${if (archived) "archivada" else "restaurada"}."
         )
         persistLocal()
-        _actionFeedback.value = if (updated.active) "Tienda '${updated.name}' reactivada." else "Tienda '${updated.name}' suspendida."
+        _actionFeedback.value = if (archived) {
+            "Tienda '${updated.name}' archivada."
+        } else {
+            "Tienda '${updated.name}' restaurada."
+        }
 
-        if (_sessionUser.value?.isCloudAuthenticated == true) {
+        if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.updateStorePlanAndQuotas(
+                val res = cloudRepo.updateStoreActiveBySuperuser(
                     storeId = storeId,
-                    active = updated.active,
-                    maxOwners = updated.maxOwners,
-                    maxAdmins = updated.maxAdmins,
-                    maxSellers = updated.maxSellers,
-                    expiresAtMs = updated.expiresAtMs
+                    storeCode = updated.effectiveStoreCode(),
+                    active = updated.active
                 )
                 if (res.isFailure) {
                     _stores.value = _stores.value.map { if (it.id == storeId) current else it }
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar estado de tienda."
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "Error al actualizar estado de la tienda en Firestore."
                 }
             }
         }
+        return true
+    }
+
+    fun prepareDeleteStore(store: StoreSummary) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el superusuario puede eliminar tiendas."
+            return
+        }
+        if (_storeDeletionState.value is StoreDeletionState.Deleting) return
+
+        if (user.isCloudAuthenticated) {
+            _storeDeletionState.value = StoreDeletionState.PreparingImpact(store.id, store.name)
+            viewModelScope.launch {
+                val res = cloudRepo.inspectStoreDeletionImpact(store)
+                res.onSuccess { impact ->
+                    _storeDeletionState.value = StoreDeletionState.ReadyToConfirm(impact)
+                }.onFailure { err ->
+                    _storeDeletionState.value = StoreDeletionState.Failed(
+                        storeId = store.id,
+                        storeName = store.name,
+                        stageLabel = "Inspección previa de documentos",
+                        failedPath = "stores/${store.id}",
+                        errorMessage = err.message ?: "No se pudieron contar los documentos de la tienda.",
+                        deletedDocs = 0,
+                        totalDocsEstimate = 1
+                    )
+                }
+            }
+        } else {
+            _storeDeletionState.value = StoreDeletionState.ReadyToConfirm(buildLocalDeletionImpact(store))
+        }
+    }
+
+    fun dismissDeleteStoreDialog() {
+        if (_storeDeletionState.value is StoreDeletionState.Deleting) return
+        _storeDeletionState.value = StoreDeletionState.Idle
+    }
+
+    fun confirmDeleteStorePermanently(store: StoreSummary, typedConfirmationName: String): Boolean {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el superusuario puede eliminar tiendas definitivamente."
+            return false
+        }
+        if (_storeDeletionState.value is StoreDeletionState.Deleting) return false
+
+        val cleanTyped = typedConfirmationName.trim()
+        val expectedName = store.name.trim()
+        if (cleanTyped != expectedName) {
+            _actionFeedback.value = "Escribí exactamente '$expectedName' para confirmar la eliminación."
+            return false
+        }
+
+        val currentState = _storeDeletionState.value
+        val totalEstimate = when (currentState) {
+            is StoreDeletionState.ReadyToConfirm -> maxOf(currentState.impact.totalDocuments, 1)
+            is StoreDeletionState.Failed -> maxOf(currentState.totalDocsEstimate, 1)
+            else -> maxOf(buildLocalDeletionImpact(store).totalDocuments, 1)
+        }
+
+        if (user.isCloudAuthenticated) {
+            _storeDeletionState.value = StoreDeletionState.Deleting(
+                storeId = store.id,
+                storeName = store.name,
+                stageLabel = "Preparando lotes de eliminación...",
+                deletedDocs = 0,
+                totalDocsEstimate = totalEstimate
+            )
+            viewModelScope.launch {
+                val res = cloudRepo.deleteStorePermanentlyInStages(store) { stageLabel, deletedDocs, total ->
+                    _storeDeletionState.value = StoreDeletionState.Deleting(
+                        storeId = store.id,
+                        storeName = store.name,
+                        stageLabel = stageLabel,
+                        deletedDocs = deletedDocs,
+                        totalDocsEstimate = maxOf(total, totalEstimate)
+                    )
+                }
+                res.onSuccess { deletedTotal ->
+                    finalizeLocalStoreDeletion(store)
+                    emitPlatformAudit(
+                        "STORE_DELETED",
+                        store.id,
+                        "Tienda '${store.name}' (${store.effectiveStoreCode()}) eliminada definitivamente ($deletedTotal docs)."
+                    )
+                    _storeDeletionState.value = StoreDeletionState.Idle
+                    _actionFeedback.value = "Tienda '${store.name}' eliminada definitivamente ($deletedTotal documentos)."
+                }.onFailure { err ->
+                    val stageFailure = (err as? StoreDeletionStageException)?.failure
+                    _storeDeletionState.value = StoreDeletionState.Failed(
+                        storeId = store.id,
+                        storeName = store.name,
+                        stageLabel = stageFailure?.stageLabel ?: "Eliminación de tienda",
+                        failedPath = stageFailure?.failedPath ?: "stores/${store.id}",
+                        errorMessage = err.message ?: "Falló la eliminación por lotes en Firestore.",
+                        deletedDocs = stageFailure?.deletedCount ?: 0,
+                        totalDocsEstimate = totalEstimate
+                    )
+                    _actionFeedback.value = stageFailure?.message ?: err.message ?: "Error al eliminar tienda."
+                }
+            }
+        } else {
+            finalizeLocalStoreDeletion(store)
+            emitPlatformAudit(
+                "STORE_DELETED",
+                store.id,
+                "Tienda '${store.name}' (${store.effectiveStoreCode()}) eliminada definitivamente."
+            )
+            _storeDeletionState.value = StoreDeletionState.Idle
+            _actionFeedback.value = "Tienda '${store.name}' eliminada definitivamente."
+        }
+        return true
+    }
+
+    private fun buildLocalDeletionImpact(store: StoreSummary): StoreDeletionImpact {
+        val storeMembers = _members.value.filter { it.storeId == store.id }
+        val storeProducts = _products.value.filter { it.storeId == store.id }
+        val activeMembers = storeMembers.filter { it.active && it.enabled }
+        val activeOwners = activeMembers.count { it.role == StoreMemberRole.OWNER }
+            .let { if (it == 0 && store.active) store.resolvedOwnerEmails().size.coerceAtLeast(if (store.ownerEmail.isNotBlank()) 1 else 0) else it }
+        val activeAdmins = activeMembers.count { it.role == StoreMemberRole.ADMIN }
+            .let { if (it == 0 && store.active) store.adminEmails.size else it }
+        val activeSellers = activeMembers.count { it.role == StoreMemberRole.SELLER }
+            .let { if (it == 0 && store.active) store.sellerEmails.size else it }
+
+        val people = linkedSetOf<String>()
+        store.resolvedOwnerEmails().forEach { if (it.isNotBlank()) people.add(it) }
+        store.adminEmails.forEach { e -> e.trim().lowercase().takeIf { it.isNotBlank() }?.let { people.add(it) } }
+        store.sellerEmails.forEach { e -> e.trim().lowercase().takeIf { it.isNotBlank() }?.let { people.add(it) } }
+        storeMembers.forEach { m -> m.email.trim().lowercase().takeIf { it.isNotBlank() }?.let { people.add(it) } }
+
+        val hasCatalog = _publishedCatalogSnapshot.value?.storeId == store.id
+        return StoreDeletionImpact(
+            storeId = store.id,
+            storeName = store.name,
+            isCurrentlyActive = store.active,
+            membersCount = storeMembers.size,
+            activeOwnersCount = activeOwners,
+            activeAdminsCount = activeAdmins,
+            activeSellersCount = activeSellers,
+            productsCount = storeProducts.size,
+            productPrivateDocsCount = storeProducts.size,
+            clientsCount = _clients.value.count { it.storeId == store.id },
+            salesCount = _sales.value.count { it.storeId == store.id },
+            preOrdersCount = _preOrders.value.count { it.storeId == store.id },
+            auditLogsCount = _auditLogs.value.count { it.storeId == store.id },
+            storePrivateDocsCount = 1,
+            storeCodesCount = if (store.effectiveStoreCode().isNotBlank()) 1 else 0,
+            publicCatalogDocsCount = if (hasCatalog) 1 else 0,
+            ownerClaimsCount = store.resolvedOwnerEmails().size,
+            userAccessDocsCount = people.size,
+            storeDocCount = 1,
+            estimatedPeopleAffected = maxOf(people.size, storeMembers.size)
+        )
+    }
+
+    private fun finalizeLocalStoreDeletion(store: StoreSummary) {
+        val storeId = store.id
+        _stores.value = _stores.value.filterNot { it.id == storeId }
+        _members.value = _members.value.filterNot { it.storeId == storeId }
+        _products.value = _products.value.filterNot { it.storeId == storeId }
+        _clients.value = _clients.value.filterNot { it.storeId == storeId }
+        _sales.value = _sales.value.filterNot { it.storeId == storeId }
+        _preOrders.value = _preOrders.value.filterNot { it.storeId == storeId }
+        _auditLogs.value = _auditLogs.value.filterNot { it.storeId == storeId }
+        _publicCatalogOrders.value = _publicCatalogOrders.value.filterNot { it.storeId == storeId }
+        _storeTargetedSolicitudes.value = _storeTargetedSolicitudes.value.filterNot { it.targetStoreId == storeId }
+        if (_publishedCatalogSnapshot.value?.storeId == storeId) {
+            _publishedCatalogSnapshot.value = null
+        }
+        persistLocal()
     }
 
     fun adjustStoreQuotas(storeId: String, deltaOwners: Int = 0, deltaAdmins: Int = 0, deltaSellers: Int = 0) {
@@ -2013,6 +2308,68 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    fun saveSuperuserWhatsapp(rawPhone: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el Superusuario puede configurar el WhatsApp de soporte."
+            return false
+        }
+        val normResult = normalizeAndValidateWhatsappPhone(rawPhone)
+        val normalizedDigits = when (normResult) {
+            is WhatsappNormalizationResult.Valid -> normResult.digits
+            is WhatsappNormalizationResult.MissingCountryCode -> {
+                _actionFeedback.value = normResult.message
+                return false
+            }
+            is WhatsappNormalizationResult.Invalid -> {
+                _actionFeedback.value = normResult.message
+                return false
+            }
+        }
+        val previous = _superuserWhatsapp.value
+        _superuserWhatsapp.value = normalizedDigits
+        emitPlatformAudit(
+            "SUPERUSER_WHATSAPP_UPDATED",
+            KazitaSampleData.APP_CONFIG_CONTACT_DOC,
+            if (normalizedDigits.isBlank()) "WhatsApp de soporte eliminado." else "WhatsApp de soporte actualizado."
+        )
+        _actionFeedback.value = if (normalizedDigits.isBlank()) {
+            "WhatsApp del superusuario eliminado."
+        } else {
+            "WhatsApp del superusuario guardado (+$normalizedDigits)."
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveSuperuserWhatsapp(normalizedDigits)
+                if (res.isFailure) {
+                    _superuserWhatsapp.value = previous
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando app_config/contact."
+                }
+            }
+        }
+        return true
+    }
+
+    fun buildPendingReviewWhatsappMessage(): String {
+        val sol = _mySolicitud.value
+        val user = _sessionUser.value
+        val email = sol?.correo?.takeIf { it.isNotBlank() } ?: user?.email.orEmpty()
+        val name = sol?.nombre?.takeIf { it.isNotBlank() } ?: user?.displayName.orEmpty()
+        return buildPendingReviewWhatsappMessage(name = name, email = email)
+    }
+
+    fun buildPendingReviewWhatsappUrl(): String? {
+        val sol = _mySolicitud.value
+        val user = _sessionUser.value
+        val email = sol?.correo?.takeIf { it.isNotBlank() } ?: user?.email.orEmpty()
+        val name = sol?.nombre?.takeIf { it.isNotBlank() } ?: user?.displayName.orEmpty()
+        return buildPendingReviewWhatsappUrl(
+            rawPhone = _superuserWhatsapp.value,
+            name = name,
+            email = email
+        )
     }
 
     // ==================== FASE 5: COMPARTIR APP & SOLICITUDES DE TIENDA ====================
@@ -4214,6 +4571,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _isSensitiveValuesHidden.value = false
         localStore.saveSensitiveValuesHidden(false)
         _mySolicitud.value = null
+        _storeDeletionState.value = StoreDeletionState.Idle
         _actionFeedback.value = "Datos de ejemplo restaurados."
     }
 }

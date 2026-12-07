@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PersonOutline
@@ -73,10 +74,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
@@ -86,6 +89,7 @@ import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.openBatteryOptimizationSettings
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.LocalKazitaBrand
@@ -107,6 +111,7 @@ fun StoreSettingsScreen(
     val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
+    val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
 
     val currentStore = store ?: return
     val isAdmin = session?.role?.isStoreManager == true
@@ -118,6 +123,9 @@ fun StoreSettingsScreen(
 
     var myWhatsapp by remember(myMemberProfile?.id, myMemberProfile?.whatsappPhone) {
         mutableStateOf(myMemberProfile?.whatsappPhone.orEmpty())
+    }
+    var superuserWaInput by remember(superuserWhatsapp) {
+        mutableStateOf(superuserWhatsapp)
     }
     var myShowContactInCatalog by remember(myMemberProfile?.id, myMemberProfile?.showContactInCatalog) {
         mutableStateOf(myMemberProfile?.showContactInCatalog ?: false)
@@ -416,6 +424,160 @@ fun StoreSettingsScreen(
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Guardar WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b. Superuser-only WhatsApp de soporte (app_config/contact) y aviso de batería en segundo plano
+        if (isSuperuser) {
+            item {
+                val hasValidSuperWa = hasValidWhatsappNumber(superuserWaInput)
+                val superWaValidation = normalizeAndValidateWhatsappPhone(superuserWaInput)
+                val superWaError = when (superWaValidation) {
+                    is WhatsappNormalizationResult.Valid -> null
+                    is WhatsappNormalizationResult.MissingCountryCode -> superWaValidation.message
+                    is WhatsappNormalizationResult.Invalid -> superWaValidation.message
+                }
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasValidSuperWa) WhatsAppGreen.copy(alpha = 0.55f) else brand.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("superuser_whatsapp_config_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = if (hasValidSuperWa) WhatsAppGreen else brand.secondaryContent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.superuser_whatsapp_card_title),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            Surface(
+                                color = if (hasValidSuperWa) WhatsAppGreen.copy(alpha = 0.14f) else brand.surfaceVariant,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (hasValidSuperWa) "Configurado" else "Opcional",
+                                    color = if (hasValidSuperWa) WhatsAppGreen else brand.textMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Quienes estén en 'Tu solicitud está en revisión' verán el botón 'Avisar por WhatsApp' para escribirte directo. Si queda vacío, el botón se oculta.",
+                            color = brand.textMuted,
+                            fontSize = 12.sp
+                        )
+                        OutlinedTextField(
+                            value = superuserWaInput,
+                            onValueChange = { superuserWaInput = it },
+                            label = { Text("WhatsApp de soporte (con código de país, ej: 5491155551234)") },
+                            placeholder = { Text("5491155551234") },
+                            isError = superWaError != null,
+                            supportingText = superWaError?.let { msg ->
+                                { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("superuser_whatsapp_input")
+                        )
+                        Button(
+                            onClick = { viewModel.saveSuperuserWhatsapp(superuserWaInput) },
+                            colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_superuser_whatsapp_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Guardar WhatsApp de Soporte", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("battery_optimization_help_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = null,
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.battery_optimization_card_title),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.battery_optimization_card_body),
+                            color = brand.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                        OutlinedButton(
+                            onClick = { openBatteryOptimizationSettings(context) },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_battery_settings_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.battery_optimization_button),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

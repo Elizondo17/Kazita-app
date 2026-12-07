@@ -11,8 +11,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.AccessSolicitud
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StoreSummary
 import com.example.data.model.formatShortDate
@@ -20,6 +22,9 @@ import com.example.data.repository.KazitaLocalSandboxStore
 import kotlin.math.abs
 
 object KazitaNotificationHelper {
+
+    const val EXTRA_OPEN_DESTINATION = "open_destination"
+    const val DEST_SUPERUSER_SOLICITUDES = "superuser_solicitudes"
 
     fun collectExpiryWarningsForSession(
         stores: List<StoreSummary>,
@@ -163,17 +168,44 @@ object KazitaNotificationHelper {
         solicitudId: String,
         applicantName: String,
         applicantEmail: String
-    ) {
+    ): Boolean {
+        if (solicitudId.isBlank() || localStore.hasNotifiedSolicitud(solicitudId)) return false
+        localStore.markSolicitudNotified(solicitudId)
+        val displayName = applicantName.trim().ifBlank { applicantEmail.trim().substringBefore("@") }
         val dedupeKey = "sol_$solicitudId"
-        if (localStore.hasDeliveredLocalNotification(dedupeKey)) return
-        localStore.markLocalNotificationDelivered(dedupeKey)
         showLocalNotification(
             context = context,
             channelId = KazitaFirebaseMessagingService.CHANNEL_REQUESTS,
             notificationId = abs(dedupeKey.hashCode()),
             title = "Nueva solicitud de acceso",
-            body = "$applicantName ($applicantEmail) solicitó acceso en Kazita."
+            body = "$displayName ($applicantEmail) solicitó acceso en Kazita.",
+            openDestination = DEST_SUPERUSER_SOLICITUDES
         )
+        return true
+    }
+
+    fun dispatchNewSolicitudesNotifications(
+        context: Context,
+        localStore: KazitaLocalSandboxStore,
+        solicitudes: List<AccessSolicitud>
+    ): Int {
+        var notifiedCount = 0
+        solicitudes
+            .filter { it.status == SolicitudStatus.PENDIENTE }
+            .forEach { sol ->
+                if (
+                    showNewSolicitudNotification(
+                        context = context,
+                        localStore = localStore,
+                        solicitudId = sol.id,
+                        applicantName = sol.nombre,
+                        applicantEmail = sol.correo
+                    )
+                ) {
+                    notifiedCount += 1
+                }
+            }
+        return notifiedCount
     }
 
     fun showLocalNotification(
@@ -181,7 +213,8 @@ object KazitaNotificationHelper {
         channelId: String,
         notificationId: Int,
         title: String,
-        body: String
+        body: String,
+        openDestination: String? = null
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -193,7 +226,10 @@ object KazitaNotificationHelper {
 
         KazitaFirebaseMessagingService.ensureChannels(context)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (!openDestination.isNullOrBlank()) {
+                putExtra(EXTRA_OPEN_DESTINATION, openDestination)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

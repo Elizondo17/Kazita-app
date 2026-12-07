@@ -12,10 +12,12 @@ object KazitaSampleData {
     const val PUBLIC_CATALOG_BASE_URL = HOSTING_BASE_URL + "catalogo"
     const val DEFAULT_DOWNLOAD_URL = HOSTING_BASE_URL
 
-    // Configuración remota (Firestore) del enlace público.
+    // Configuración remota (Firestore) del enlace público y contacto de soporte.
     const val APP_CONFIG_COLLECTION = "app_config"
     const val APP_CONFIG_DOC = "kazita"
     const val PUBLIC_BASE_URL_FIELD = "publicBaseUrl"
+    const val APP_CONFIG_CONTACT_DOC = "contact"
+    const val SUPERUSER_WHATSAPP_FIELD = "superuserWhatsapp"
 
     @Volatile
     private var remoteHostingBaseUrl: String? = null
