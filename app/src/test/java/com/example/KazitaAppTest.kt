@@ -19,18 +19,29 @@ import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.SellerCommission
+import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
+import com.example.data.model.SolicitudStepActionResult
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.AccessSolicitud
+import com.example.data.model.BLOCKED_REASON_PAYMENT
 import com.example.data.model.MAX_DELETE_BATCH_OPS
+import com.example.data.model.MILLIS_PER_DAY
+import com.example.data.model.StoreDeletionImpact
 import com.example.data.model.StoreDeletionStage
 import com.example.data.model.StoreDeletionStageException
 import com.example.data.model.StoreDeletionState
+import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
+import com.example.data.model.buildBlockedStoreWhatsappMessage
+import com.example.data.model.buildBlockedStoreWhatsappUrl
+import com.example.data.model.buildPaymentReminderWhatsappMessage
+import com.example.data.model.buildPaymentReminderWhatsappUrl
 import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
 import com.example.data.model.buildTeamInviteWhatsappMessage
 import com.example.data.model.buildTeamInviteWhatsappUrl
+import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.chunkDeleteOperations
 import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
@@ -38,6 +49,7 @@ import com.example.data.model.formatCurrency
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeGoogleEmail
 import com.example.data.repository.KazitaLocalSandboxStore
+import com.example.data.repository.SandboxSnapshot
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
@@ -630,17 +642,39 @@ class KazitaAppTest {
 
     @Test
     fun quotaTransactions_addRemoveAdminAndSellerEnforceLimitsAndOwnerBoundaries() {
-        // Owner can add ADMIN and SELLER up to quota and cannot add OWNER
-        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        // Admin CANNOT add OWNER; Owner CAN add OWNER within maxOwners (Moda Sur has 1 of maxOwners=2)
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, KazitaSampleData.MODA_SUR_STORE_ID)
         ShadowLooper.idleMainLooper()
-
         assertFalse(
             viewModel.addOrUpdateStoreMember(
                 existingId = null,
-                name = "Segundo Dueño Prohibido",
-                email = "codueno.prohibido@gmail.com",
+                name = "Dueño Desde Admin",
+                email = "owner.from.admin@gmail.com",
                 role = StoreMemberRole.OWNER,
                 whatsappPhone = "+5491155557777"
+            )
+        )
+
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.addOrUpdateStoreMember(
+                existingId = null,
+                name = "Segundo Dueño Moda",
+                email = "codueno.moda@gmail.com",
+                role = StoreMemberRole.OWNER,
+                whatsappPhone = "+5491155557777"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(2, viewModel.activeStore.value!!.currentOwnersCount)
+
+        // Third owner exceeds maxOwners=2 -> blocked
+        assertFalse(
+            viewModel.addOwnerWithQuota(
+                name = "Tercer Dueño Bloqueado",
+                email = "tercer.dueno@gmail.com",
+                whatsappPhone = "+5491155558888"
             )
         )
 
@@ -1393,6 +1427,376 @@ class KazitaAppTest {
         viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
         viewModel.refreshAccessStatus(silent = false)
         ShadowLooper.idleMainLooper()
-        assertTrue(viewModel.actionFeedback.value?.contains("vencida") == true)
+        assertTrue(viewModel.actionFeedback.value?.contains("bloqueada por falta de pago") == true)
+    }
+
+    @Test
+    fun partB_renewalCalculationWhatsappBuildersAndStoreStatusHelpersWorkCorrectly() {
+        val nowMs = 1_700_000_000_000L
+        // When expired/in the past, extends from nowMs; when active in future, extends from currentExpiresAtMs
+        assertEquals(nowMs + 30L * MILLIS_PER_DAY, calculateRenewalExpiresAtMs(nowMs - 5L * MILLIS_PER_DAY, 30, nowMs))
+        val futureExp = nowMs + 5L * MILLIS_PER_DAY
+        assertEquals(futureExp + 30L * MILLIS_PER_DAY, calculateRenewalExpiresAtMs(futureExp, 30, nowMs))
+
+        val paymentBlockedStore = StoreSummary(
+            id = "s1",
+            name = "Moda Sur",
+            active = false,
+            blockedReason = BLOCKED_REASON_PAYMENT,
+            blockedAtMs = nowMs - 1000L,
+            blockMessage = "Falta abonar abril",
+            expiresAtMs = nowMs + 10L * MILLIS_PER_DAY
+        )
+        assertTrue(paymentBlockedStore.isPaymentBlocked())
+        assertFalse(paymentBlockedStore.isArchivedOnly())
+        assertFalse(paymentBlockedStore.isExpiringWithinDaysAt(7L, nowMs))
+
+        val archivedStore = StoreSummary(id = "s2", name = "Archivo", active = false, blockedReason = "")
+        assertFalse(archivedStore.isPaymentBlocked())
+        assertTrue(archivedStore.isArchivedOnly())
+
+        val expiringStore = StoreSummary(id = "s3", name = "Pronto", active = true, expiresAtMs = nowMs + 4L * MILLIS_PER_DAY)
+        assertTrue(expiringStore.isExpiringWithinDaysAt(7L, nowMs))
+        assertFalse(expiringStore.isExpiringWithinDaysAt(7L, nowMs - 10L * MILLIS_PER_DAY))
+
+        // Reminder strips parenthesized roles from owner name and uses ownerPhone when valid
+        val remMsg = buildPaymentReminderWhatsappMessage(
+            ownerName = "Carla López (Dueño)",
+            storeName = "Moda Sur",
+            expiresAtMs = futureExp
+        )
+        assertTrue(remMsg.startsWith("¡Hola Carla!"))
+        assertFalse(remMsg.contains("Dueño"))
+        assertTrue(remMsg.contains("*Moda Sur*"))
+
+        val withPhoneUrl = buildPaymentReminderWhatsappUrl("+5491144445555", "Carla (Dueño)", "Moda Sur", futureExp)
+        assertTrue(withPhoneUrl.startsWith("https://wa.me/5491144445555?text="))
+        val withoutPhoneUrl = buildPaymentReminderWhatsappUrl("", "Carla", "Moda Sur", futureExp)
+        assertTrue(withoutPhoneUrl.startsWith("https://wa.me/?text="))
+
+        // Blocked store WhatsApp CTA returns null unless superuser phone is valid
+        assertNull(buildBlockedStoreWhatsappUrl("", "Moda Sur", "Carla", "carla@gmail.com"))
+        val blockedUrl = buildBlockedStoreWhatsappUrl("+54 9 11 9988-7766", "Moda Sur", "Carla (Dueño)", "Carla@Gmail.com")
+        assertNotNull(blockedUrl)
+        assertTrue(blockedUrl!!.startsWith("https://wa.me/5491199887766?text="))
+        val blockedMsg = buildBlockedStoreWhatsappMessage("Moda Sur", "Carla (Dueño)", "Carla@Gmail.com")
+        assertTrue(blockedMsg.contains("Soy Carla (carla@gmail.com)"))
+        assertFalse(blockedMsg.contains("Dueño"))
+
+        // StoreDeletionImpact totalDocuments includes paymentsCount (Part A + B alignment)
+        val impact = StoreDeletionImpact(
+            storeId = "store_b1388beb",
+            storeName = "Moda Sur",
+            isCurrentlyActive = true,
+            membersCount = 2,
+            productsCount = 3,
+            paymentsCount = 4,
+            storePrivateDocsCount = 1,
+            storeDocCount = 1
+        )
+        assertEquals(11, impact.totalDocuments)
+    }
+
+    @Test
+    fun partB_paymentBlockingAtomicPaymentRegistrationHistoryGatingAndSandboxRoundTrip() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // Non-superuser CANNOT block, unblock or register payment
+        listOf(KazitaRole.OWNER, KazitaRole.ADMIN, KazitaRole.SELLER).forEach { role ->
+            viewModel.enterPrototypeRole(role, modaId)
+            ShadowLooper.idleMainLooper()
+            assertFalse(viewModel.blockStoreForPayment(modaId, "Sin autorización"))
+            assertFalse(viewModel.unblockStoreFromPayment(modaId))
+            assertFalse(viewModel.registerStorePayment(modaId, 15000.0, System.currentTimeMillis(), 30, "Intento"))
+            assertTrue(viewModel.storePaymentsByStore.value.isEmpty())
+        }
+
+        // Superuser blocks Moda Sur for payment
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.blockStoreForPayment(modaId, "Cuota impaga"))
+        val blockedStore = viewModel.stores.value.first { it.id == modaId }
+        assertFalse(blockedStore.active)
+        assertEquals(BLOCKED_REASON_PAYMENT, blockedStore.blockedReason)
+        assertEquals("Cuota impaga", blockedStore.blockMessage)
+        assertTrue(blockedStore.isPaymentBlocked())
+
+        // Team refreshAccessStatus shows payment blocked copy + publicCatalog shows "Catálogo no disponible por el momento"
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.isActiveStoreBlocked.value)
+        viewModel.refreshAccessStatus(silent = false)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.actionFeedback.value?.contains("bloqueada por falta de pago") == true)
+        assertTrue(viewModel.storePaymentsByStore.value.isEmpty())
+
+        // Superuser registers two payments -> unblocks store, extends expiresAtMs, records audit log, and orders history descending by paidAtMs
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        val olderPaidAt = System.currentTimeMillis() - 2 * MILLIS_PER_DAY
+        val newerPaidAt = System.currentTimeMillis()
+        assertTrue(viewModel.registerStorePayment(modaId, 18000.0, olderPaidAt, 30, "Primer pago"))
+        assertTrue(viewModel.registerStorePayment(modaId, 25000.0, newerPaidAt, 60, "Segundo pago"))
+        ShadowLooper.idleMainLooper()
+
+        val paidStore = viewModel.stores.value.first { it.id == modaId }
+        assertTrue(paidStore.active)
+        assertEquals("", paidStore.blockedReason)
+        assertEquals("", paidStore.blockMessage)
+        assertEquals(25000.0, paidStore.lastPaymentAmount, 0.01)
+        assertEquals(newerPaidAt, paidStore.lastPaymentAtMs)
+        assertTrue(paidStore.expiresAtMs > System.currentTimeMillis() + 80L * MILLIS_PER_DAY)
+
+        val history = viewModel.storePaymentsByStore.value[modaId].orEmpty()
+        assertEquals(2, history.size)
+        assertEquals("Segundo pago", history[0].note)
+        assertEquals("Primer pago", history[1].note)
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "PAYMENT_RECORDED" && it.targetId == modaId })
+
+        // Verify KazitaLocalSandboxStore round-trip preserves payment fields and storePayments
+        val sandboxStore = KazitaLocalSandboxStore(app)
+        val snapshot = SandboxSnapshot(
+            stores = listOf(paidStore, blockedStore.copy(id = "store_blocked_sample")),
+            products = emptyList(),
+            members = emptyList(),
+            sales = emptyList(),
+            preOrders = emptyList(),
+            clients = emptyList(),
+            storePayments = history
+        )
+        sandboxStore.saveSnapshot(snapshot)
+        val reloaded = sandboxStore.loadSnapshot()
+        assertNotNull(reloaded)
+        assertEquals(2, reloaded!!.storePayments.size)
+        assertEquals(25000.0, reloaded.storePayments[0].amount, 0.01)
+        val reloadedBlocked = reloaded.stores.first { it.id == "store_blocked_sample" }
+        assertTrue(reloadedBlocked.isPaymentBlocked())
+        assertEquals("Cuota impaga", reloadedBlocked.blockMessage)
+    }
+
+    @Test
+    fun publicCatalogHtml_distinguishesPaymentBlockedFromArchivedStoreMessage() {
+        val candidates = listOf(
+            java.io.File("public/catalogo.html"),
+            java.io.File("../public/catalogo.html")
+        )
+        val htmlFile = candidates.first { it.exists() }
+        val html = htmlFile.readText()
+        assertTrue(html.contains("storeInactive: \"Catálogo no disponible\""))
+        assertTrue(html.contains("storeBlockedPayment: \"Catálogo no disponible por el momento\""))
+        assertTrue(html.contains("blockedReason === \"PAYMENT\""))
+    }
+
+    @Test
+    fun workstreamA_solicitudStepIsolation_paso2RetryPreservesStoreAndPaso3IsBestEffort() {
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+
+        // Create a fresh pending solicitud
+        viewModel.signInLocalEmailForTesting("elena.pasos@gmail.com", "Elena Pasos", "uid_elena_pasos")
+        ShadowLooper.idleMainLooper()
+        val sol = viewModel.solicitudes.value.first { it.correo == "elena.pasos@gmail.com" }
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+
+        var step1Calls = 0
+        var step2ShouldFail = true
+        var step3ShouldFail = true
+        var rejectStep1ShouldFail = true
+        viewModel.forceCloudSolicitudWorkflowForTesting = true
+        viewModel.solicitudWorkflowGatewayForTesting = object : KazitaViewModel.SolicitudWorkflowGateway {
+            override suspend fun createStoreStep1(
+                store: StoreSummary,
+                initialOwner: com.example.data.model.StoreMember
+            ): SolicitudStepActionResult {
+                step1Calls++
+                return SolicitudStepActionResult.Success
+            }
+
+            override suspend fun markApprovedStep2(solicitudId: String, assignedStoreId: String): SolicitudStepActionResult {
+                return if (step2ShouldFail) {
+                    SolicitudStepActionResult.StepFailed(
+                        stepNumber = 2,
+                        stepName = "Actualizar solicitud",
+                        operation = "update",
+                        path = "solicitudes/$solicitudId",
+                        detail = "PERMISSION_DENIED simulated"
+                    )
+                } else SolicitudStepActionResult.Success
+            }
+
+            override suspend fun notifyApprovedBestEffortStep3(
+                ownerEmailRaw: String,
+                storeName: String,
+                storeCode: String
+            ): SolicitudStepActionResult {
+                return if (step3ShouldFail) {
+                    SolicitudStepActionResult.StepFailed(
+                        stepNumber = 3,
+                        stepName = "Notificar solicitante",
+                        operation = "set",
+                        path = "team_notifications/ntf_test",
+                        detail = "PERMISSION_DENIED simulated"
+                    )
+                } else SolicitudStepActionResult.Success
+            }
+
+            override suspend fun markRejectedStep1(solicitudId: String, reason: String): SolicitudStepActionResult {
+                return if (rejectStep1ShouldFail) {
+                    SolicitudStepActionResult.StepFailed(
+                        stepNumber = 1,
+                        stepName = "Marcar rechazada",
+                        operation = "update",
+                        path = "solicitudes/$solicitudId",
+                        detail = "PERMISSION_DENIED simulated"
+                    )
+                } else SolicitudStepActionResult.Success
+            }
+
+            override suspend fun notifyRejectedBestEffortStep2(
+                targetEmailRaw: String,
+                reason: String
+            ): SolicitudStepActionResult = SolicitudStepActionResult.Success
+        }
+
+        assertTrue(viewModel.approveSolicitud(sol, "Kazita Elena Pasos", 2, 1, 3, 30))
+        ShadowLooper.idleMainLooper()
+
+        // Paso 1 succeeded once, store was preserved locally, and retry state points cleanly to Paso 2
+        assertEquals(1, step1Calls)
+        assertTrue(viewModel.stores.value.any { it.name == "Kazita Elena Pasos" })
+        val retryState = viewModel.solicitudRetryState.value
+        assertTrue(retryState is SolicitudActionRetryState.ApprovalStep2Failed)
+        val createdStoreId = (retryState as SolicitudActionRetryState.ApprovalStep2Failed).createdStore.id
+
+        // Retry Paso 2 -> does NOT re-run Paso 1 (no duplicate store!), completes Paso 2, and tolerates Paso 3 failure as best-effort
+        step2ShouldFail = false
+        viewModel.retryPendingSolicitudAction()
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(1, step1Calls)
+        assertEquals(SolicitudActionRetryState.Idle, viewModel.solicitudRetryState.value)
+        assertEquals(
+            SolicitudStatus.APROBADA,
+            viewModel.solicitudes.value.first { it.id == sol.id }.status
+        )
+        assertEquals(
+            createdStoreId,
+            viewModel.solicitudes.value.first { it.id == sol.id }.assignedStoreId
+        )
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "SOLICITUDE_APPROVE_NOTIFY_FAILED" })
+
+        // Rejection Paso 1 failure isolates into RejectionStep1Failed and retries cleanly
+        viewModel.signInLocalEmailForTesting("reje.pasos@gmail.com", "Reje Pasos", "uid_reje_pasos")
+        ShadowLooper.idleMainLooper()
+        val rejSol = viewModel.solicitudes.value.first { it.correo == "reje.pasos@gmail.com" }
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+
+        viewModel.rejectSolicitud(rejSol.id, "Datos incompletos")
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.solicitudRetryState.value is SolicitudActionRetryState.RejectionStep1Failed)
+
+        rejectStep1ShouldFail = false
+        viewModel.retryPendingSolicitudAction()
+        ShadowLooper.idleMainLooper()
+        assertEquals(SolicitudActionRetryState.Idle, viewModel.solicitudRetryState.value)
+        assertEquals(SolicitudStatus.RECHAZADA, viewModel.solicitudes.value.first { it.id == rejSol.id }.status)
+    }
+
+    @Test
+    fun workstreamB_multiOwnerAddRemovePrimarySwitchAndWhatsappPriority() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // Increase Moda Sur maxOwners from 2 to 3 via Superuser
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        viewModel.adjustStoreQuotas(modaId, deltaOwners = 1)
+        ShadowLooper.idleMainLooper()
+
+        // Create pending solicitud for future 2nd owner ("codueno.uno@gmail.com")
+        viewModel.signInLocalEmailForTesting("codueno.uno@gmail.com", "Sofia CoDueña", "uid_codueno_uno")
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.solicitudes.value.any { it.correo == "codueno.uno@gmail.com" && it.status == SolicitudStatus.PENDIENTE })
+
+        // Primary owner (Carla) adds Sofia as co-owner -> normalizes email, increments count, resolves pending solicitud, builds WhatsApp invite
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.addOwnerWithQuota("Sofia CoDueña", "  CoDueno.Uno @Gmail.com ", "+54 9 11 7777-8888"))
+        ShadowLooper.idleMainLooper()
+        val afterAdd1 = viewModel.stores.value.first { it.id == modaId }
+        assertEquals(2, afterAdd1.currentOwnersCount)
+        assertTrue("codueno.uno@gmail.com" in afterAdd1.ownerEmails)
+        assertEquals(
+            SolicitudStatus.APROBADA,
+            viewModel.solicitudes.value.first { it.correo == "codueno.uno@gmail.com" }.status
+        )
+        assertEquals(StoreMemberRole.OWNER, viewModel.pendingMemberInvite.value?.role)
+        viewModel.dismissPendingMemberInvite()
+
+        // Sofia (NON-primary co-owner) logs in -> CAN add 3rd owner up to maxOwners=3!
+        val sofiaMember = viewModel.activeStoreMembers.value.first { it.email == "codueno.uno@gmail.com" }
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId, sofiaMember.id)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.addOwnerWithQuota("Tercer Dueño", "tercero.moda@gmail.com", "+54 9 11 9999-0000"))
+        ShadowLooper.idleMainLooper()
+        assertEquals(3, viewModel.stores.value.first { it.id == modaId }.currentOwnersCount)
+        viewModel.dismissPendingMemberInvite()
+
+        // Quota full (3 de 3) -> 4th owner fails cleanly
+        assertFalse(viewModel.addOwnerWithQuota("Cuarto Dueño", "cuarto.moda@gmail.com"))
+        assertTrue(viewModel.actionFeedback.value?.contains("Cupo de Dueños lleno (3 de 3)") == true)
+
+        // Sofia (NON-primary co-owner) CANNOT remove tercero.moda or carla
+        val terceroMember = viewModel.activeStoreMembers.value.first { it.email == "tercero.moda@gmail.com" }
+        val carlaMember = viewModel.activeStoreMembers.value.first { it.email == "carla.modasur@gmail.com" }
+        assertFalse(viewModel.removeOwnerWithQuota(modaId, terceroMember.id, terceroMember.email))
+        assertFalse(viewModel.removeOwnerWithQuota(modaId, carlaMember.id, carlaMember.email))
+
+        // Primary owner (Carla) CANNOT remove self, CAN remove co-owner (tercero)
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId, carlaMember.id)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.removeOwnerWithQuota(modaId, carlaMember.id, carlaMember.email))
+        assertTrue(viewModel.removeOwnerWithQuota(modaId, terceroMember.id, terceroMember.email))
+        ShadowLooper.idleMainLooper()
+        assertEquals(2, viewModel.stores.value.first { it.id == modaId }.currentOwnersCount)
+        assertTrue(viewModel.activeStoreAuditLogs.value.isEmpty()) // Audit log stays hidden from non-superuser roles
+        assertTrue(
+            KazitaLocalSandboxStore(app).loadSnapshot()?.auditLogs.orEmpty()
+                .any { it.storeId == modaId && it.actionType == "OWNER_REMOVED" }
+        )
+
+        // Update Carla phone too so we prove Sofia's (primary) number wins over co-owner's
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId, carlaMember.id)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.updateOwnWhatsappPhone("+5491122223333"))
+        assertFalse(viewModel.setPrimaryStoreOwner(modaId, sofiaMember.email)) // Owner CANNOT elect primary
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.setPrimaryStoreOwner(modaId, sofiaMember.email, sofiaMember.name, sofiaMember.uid))
+        ShadowLooper.idleMainLooper()
+        val switchedStore = viewModel.stores.value.first { it.id == modaId }
+        assertEquals("codueno.uno@gmail.com", switchedStore.ownerEmail)
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "PRIMARY_OWNER_CHANGED" && it.targetId == modaId })
+
+        // Reminder WhatsApp URL uses Sofia's (primary) number first
+        var resolvedReminderUrl = ""
+        viewModel.resolvePaymentReminderWhatsappUrl(switchedStore) { resolvedReminderUrl = it }
+        ShadowLooper.idleMainLooper()
+        assertTrue(resolvedReminderUrl.startsWith("https://wa.me/5491177778888?text="))
+
+        // Superuser removing primary (Sofia) requires replacementPrimaryEmail; fails without it, succeeds with Carla!
+        assertFalse(viewModel.removeOwnerWithQuota(modaId, sofiaMember.id, sofiaMember.email, replacementPrimaryEmail = null))
+        assertTrue(viewModel.removeOwnerWithQuota(modaId, sofiaMember.id, sofiaMember.email, replacementPrimaryEmail = carlaMember.email))
+        ShadowLooper.idleMainLooper()
+        val afterSuperRemove = viewModel.stores.value.first { it.id == modaId }
+        assertEquals(carlaMember.email, afterSuperRemove.ownerEmail)
+        assertEquals(1, afterSuperRemove.currentOwnersCount)
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "OWNER_REMOVED" && it.targetId == modaId })
+
+        // Cannot remove last remaining owner (never 0 owners)
+        assertFalse(viewModel.removeOwnerWithQuota(modaId, carlaMember.id, carlaMember.email, replacementPrimaryEmail = "x@y.com"))
     }
 }

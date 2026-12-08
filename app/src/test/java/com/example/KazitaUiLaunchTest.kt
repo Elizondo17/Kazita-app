@@ -12,10 +12,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.SolicitudStepActionResult
+import com.example.data.model.StoreMember
+import com.example.data.model.StoreSummary
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.KazitaViewModel
@@ -219,7 +223,7 @@ class KazitaUiLaunchTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("plan_blocked_title").assertIsDisplayed()
-        composeRule.onNodeWithText("Tu plan venció, contacta al soporte").assertIsDisplayed()
+        composeRule.onNodeWithText("Tu tienda está bloqueada por falta de pago. Comunicate con el administrador para regularizar.").assertIsDisplayed()
         composeRule.onNodeWithTag("plan_blocked_description").assertIsDisplayed()
         composeRule.onNodeWithTag("contact_support_button").assertDoesNotExist()
         composeRule.onNodeWithTag("nav_tab_catalog").assertDoesNotExist()
@@ -606,6 +610,291 @@ class KazitaUiLaunchTest {
         )
 
         composeRule.runOnUiThread { vm.dismissPendingMemberInvite() }
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun partB_paymentBlockingWhatsappCtaAndAtomicPaymentRegistrationUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // Set Moda Sur to expire in 3 days so it appears in "Vencen en los próximos 7 días", and clear WhatsApp initially
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+            vm.saveSuperuserWhatsapp("")
+            vm.setStoreExpirationMs(modaId, System.currentTimeMillis() + 3L * 86_400_000L)
+        }
+        composeRule.waitForIdle()
+
+        // Superuser lands directly on SuperuserMasterScreen; verify 7d card and filter chips
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("expiring_7d_section"))
+        composeRule.onNodeWithTag("expiring_7d_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("filter_chip_blocked"))
+        composeRule.onNodeWithTag("filter_chip_blocked").assertIsDisplayed()
+        composeRule.onNodeWithTag("filter_chip_expiring").assertIsDisplayed()
+
+        // Block Moda Sur for payment via overflow menu
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
+        composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_block_payment_store_$modaId").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("block_payment_message_input").performTextInput("Falta abonar cuota de abril")
+        composeRule.onNodeWithTag("confirm_block_payment_button").performClick()
+        composeRule.waitForIdle()
+
+        // Filter chip "Bloqueadas" shows blocked badge
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("filter_chip_blocked"))
+        composeRule.onNodeWithTag("filter_chip_blocked").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_status_badge_$modaId"))
+        composeRule.onNodeWithText("Bloqueada por pago").assertIsDisplayed()
+
+        // Switch to Owner without superuserWhatsapp -> sees payment blocked copy + custom message, WhatsApp CTA hidden
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("plan_blocked_title").assertIsDisplayed()
+        composeRule.onNodeWithText("Tu tienda está bloqueada por falta de pago. Comunicate con el administrador para regularizar.").assertIsDisplayed()
+        composeRule.onNodeWithText("Falta abonar cuota de abril").assertIsDisplayed()
+        composeRule.onNodeWithTag("plan_blocked_whatsapp_button").assertDoesNotExist()
+
+        // Configure superuserWhatsapp -> WhatsApp CTA appears
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+            assertTrue(vm.saveSuperuserWhatsapp("+5491199887766"))
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("plan_blocked_whatsapp_button").assertIsDisplayed()
+        assertTrue(vm.storePaymentsByStore.value.isEmpty())
+
+        // Back as Superuser -> register payment via dialog -> store unblocked & payment appears in history
+        composeRule.runOnUiThread {
+            vm.clearFeedback()
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("filter_chip_all"))
+        composeRule.onNodeWithTag("filter_chip_all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_payments_toggle_$modaId"))
+        composeRule.onNodeWithTag("register_payment_btn_$modaId").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("payment_amount_input").performTextReplacement("25000")
+        composeRule.onNodeWithTag("payment_days_preset_30").performScrollTo().performClick()
+        composeRule.onNodeWithTag("payment_note_input").performScrollTo().performTextInput("Transferencia Banco")
+        composeRule.onNodeWithTag("confirm_register_payment_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_register_payment_button").assertDoesNotExist()
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+
+        // Payment history shows the recorded entry
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_payments_toggle_$modaId"))
+        composeRule.onNodeWithTag("store_payments_toggle_$modaId").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("store_payments_history_$modaId").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Transferencia Banco", substring = true).performScrollTo().assertIsDisplayed()
+
+        // Owner regains access immediately after payment
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("plan_blocked_title").assertDoesNotExist()
+        assertTrue(vm.storePaymentsByStore.value.isEmpty())
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun workstreamA_solicitudRetryBannerAndIdempotentRetryUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        composeRule.runOnUiThread {
+            vm.signInLocalEmailForTesting("retry.ui@gmail.com", "Elena Retry", "uid_retry_ui")
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+
+        var step2Fail = true
+        vm.forceCloudSolicitudWorkflowForTesting = true
+        vm.solicitudWorkflowGatewayForTesting = object : KazitaViewModel.SolicitudWorkflowGateway {
+            override suspend fun createStoreStep1(store: StoreSummary, initialOwner: StoreMember): SolicitudStepActionResult =
+                SolicitudStepActionResult.Success
+
+            override suspend fun markApprovedStep2(solicitudId: String, assignedStoreId: String): SolicitudStepActionResult {
+                return if (step2Fail) {
+                    SolicitudStepActionResult.StepFailed(
+                        stepNumber = 2,
+                        stepName = "Actualizar solicitud",
+                        operation = "update",
+                        path = "solicitudes/$solicitudId",
+                        detail = "PERMISSION_DENIED UI test"
+                    )
+                } else SolicitudStepActionResult.Success
+            }
+
+            override suspend fun notifyApprovedBestEffortStep3(
+                ownerEmailRaw: String,
+                storeName: String,
+                storeCode: String
+            ): SolicitudStepActionResult = SolicitudStepActionResult.Success
+
+            override suspend fun markRejectedStep1(solicitudId: String, reason: String): SolicitudStepActionResult =
+                SolicitudStepActionResult.Success
+
+            override suspend fun notifyRejectedBestEffortStep2(
+                targetEmailRaw: String,
+                reason: String
+            ): SolicitudStepActionResult = SolicitudStepActionResult.Success
+        }
+
+        val sol = vm.solicitudes.value.first { it.correo == "retry.ui@gmail.com" }
+        composeRule.runOnUiThread {
+            vm.approveSolicitud(sol, "Tienda Retry UI", 2, 1, 3, 30)
+        }
+        composeRule.waitForIdle()
+
+        // Retry banner is shown on SuperuserMasterScreen with exact Paso 2 failure detail and retry button
+        composeRule.onNodeWithTag("solicitud_retry_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("solicitud_retry_error_detail").assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("solicitudes/sol_uid_retry_ui", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        composeRule.onNodeWithTag("retry_solicitud_step_button").assertIsDisplayed()
+
+        // Allow Paso 2 to succeed and tap retry button -> banner disappears
+        step2Fail = false
+        composeRule.onNodeWithTag("retry_solicitud_step_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("solicitud_retry_banner").assertDoesNotExist()
+
+        composeRule.runOnUiThread {
+            vm.solicitudWorkflowGatewayForTesting = null
+            vm.forceCloudSolicitudWorkflowForTesting = false
+            vm.resetPrototypeSampleData()
+        }
+    }
+
+    @Test
+    fun workstreamB_multiOwnerAddRemovePrimarySwitchAndSuperuserUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) Bazar Norte has maxOwners = 1 (1 de 1 usados) -> "Agregar dueño" disabled with quota full message
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.BAZAR_NORTE_STORE_ID)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_owner_button"))
+        composeRule.onNodeWithText("Dueños: 1 de 1", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("add_owner_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("team_owners_quota_full_message").assertIsDisplayed()
+
+        // 2) Moda Sur primary owner (Carla) opens Settings -> sees "Dueños: 1 de 2", "Principal" badge, enabled "Agregar dueño", adds Sofia via UI dialog
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_owner_button"))
+        composeRule.onNodeWithText("Dueños: 1 de 2", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("add_owner_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("member_name_input").performScrollTo().performTextInput("Sofia UI CoDueña")
+        composeRule.onNodeWithTag("member_email_input").performScrollTo().performTextInput("sofia.ui@gmail.com")
+        composeRule.onNodeWithTag("save_member_dialog_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.dismissPendingMemberInvite() }
+        composeRule.waitForIdle()
+
+        val carlaMember = vm.activeStoreMembers.value.first { it.email == "carla.modasur@gmail.com" }
+        val sofiaMember = vm.activeStoreMembers.value.first { it.email == "sofia.ui@gmail.com" }
+
+        // Quota now 2 de 2 -> add_owner_button disabled; Carla sees Principal badge on herself and remove button on Sofia
+        composeRule.onNodeWithText("Dueños: 2 de 2", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("add_owner_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("settings_lazy_column")
+            .performScrollToNode(hasTestTag("primary_owner_badge_${carlaMember.id}"))
+        composeRule.onNodeWithTag("primary_owner_badge_${carlaMember.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("remove_member_${carlaMember.id}").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_lazy_column")
+            .performScrollToNode(hasTestTag("remove_member_${sofiaMember.id}"))
+        composeRule.onNodeWithTag("remove_member_${sofiaMember.id}").assertIsDisplayed()
+
+        // 3) Sofia (non-primary co-owner) logs in -> CANNOT see remove button on any owner
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId, sofiaMember.id)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_lazy_column")
+            .performScrollToNode(hasTestTag("team_member_card_${carlaMember.id}"))
+        composeRule.onNodeWithTag("remove_member_${carlaMember.id}").assertDoesNotExist()
+        composeRule.onNodeWithTag("remove_member_${sofiaMember.id}").assertDoesNotExist()
+
+        // 4) Superuser opens Moda Sur StoreQuotaCard -> promotes Sofia to primary, then removes primary Carla requiring replacement
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("store_owners_section_$modaId"))
+        composeRule.onNodeWithTag("store_owners_section_$modaId").assertIsDisplayed()
+        composeRule.onNodeWithTag("make_primary_owner_${modaId}_sofia.ui@gmail.com")
+            .performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("sofia.ui@gmail.com", vm.stores.value.first { it.id == modaId }.ownerEmail)
+
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+
+        // Removing primary Sofia via Superuser requires selecting Carla as replacement primary
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("remove_store_owner_${modaId}_sofia.ui@gmail.com"))
+        composeRule.onNodeWithTag("remove_store_owner_${modaId}_sofia.ui@gmail.com")
+            .assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("confirm_remove_owner_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("replacement_primary_option_carla.modasur@gmail.com").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_remove_owner_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("carla.modasur@gmail.com", vm.stores.value.first { it.id == modaId }.ownerEmail)
+        assertEquals(1, vm.stores.value.first { it.id == modaId }.currentOwnersCount)
+
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
 }

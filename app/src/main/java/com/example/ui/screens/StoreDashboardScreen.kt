@@ -48,6 +48,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.data.model.GettingStartedChecklistState
+import com.example.data.model.GettingStartedStepId
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
@@ -68,7 +76,8 @@ fun StoreDashboardScreen(
     onNavigateNewSale: () -> Unit,
     onNavigateLiveCatalog: () -> Unit,
     onNavigateStock: () -> Unit,
-    onNavigatePreOrders: () -> Unit
+    onNavigatePreOrders: () -> Unit,
+    onNavigateSettings: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -83,6 +92,7 @@ fun StoreDashboardScreen(
     val expiryWarnings by viewModel.storeExpiryWarnings.collectAsState()
     val teamNotifications by viewModel.teamNotifications.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
+    val checklist by viewModel.gettingStartedChecklist.collectAsState()
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
@@ -203,6 +213,24 @@ fun StoreDashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (checklist?.shouldShowCard == true) {
+            item {
+                GettingStartedChecklistCard(
+                    state = checklist!!,
+                    onStepClick = { stepId ->
+                        when (stepId) {
+                            GettingStartedStepId.SAVE_PHONE,
+                            GettingStartedStepId.ADD_SELLER -> onNavigateSettings()
+                            GettingStartedStepId.ADD_PRODUCT -> onNavigateStock()
+                            GettingStartedStepId.PUBLISH_CATALOG,
+                            GettingStartedStepId.SHARE_CATALOG -> onNavigateLiveCatalog()
+                        }
+                    },
+                    onDismiss = { viewModel.dismissGettingStartedChecklist() }
+                )
             }
         }
 
@@ -569,14 +597,49 @@ fun StoreDashboardScreen(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(1.dp, brand.border),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("empty_sales_card")
                 ) {
-                    Text(
-                        text = "Aún no hay ventas registradas hoy. Toca 'Nueva Venta' para comenzar.",
-                        color = brand.textMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(16.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.empty_sales_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.empty_sales_body),
+                            color = brand.textMuted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                        Button(
+                            onClick = onNavigateNewSale,
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("empty_sales_cta_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddShoppingCart,
+                                contentDescription = null,
+                                tint = brand.onAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.empty_sales_cta),
+                                color = brand.onAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         } else {

@@ -304,6 +304,7 @@ fun DiscreetCounterEyeBottomCard(
 fun TeamMemberDialog(
     initial: StoreMember?,
     allowedRoles: List<StoreMemberRole>,
+    defaultRole: StoreMemberRole? = null,
     onDismiss: () -> Unit,
     onSave: (String, String, StoreMemberRole, String, String) -> Unit
 ) {
@@ -312,7 +313,10 @@ fun TeamMemberDialog(
     var email by remember { mutableStateOf(initial?.email ?: "") }
     var role by remember {
         mutableStateOf(
-            initial?.role?.takeIf { it in allowedRoles } ?: allowedRoles.lastOrNull() ?: StoreMemberRole.SELLER
+            initial?.role?.takeIf { it in allowedRoles }
+                ?: defaultRole?.takeIf { it in allowedRoles }
+                ?: allowedRoles.lastOrNull()
+                ?: StoreMemberRole.SELLER
         )
     }
     var phone by remember { mutableStateOf(initial?.whatsappPhone ?: "") }
@@ -323,7 +327,11 @@ fun TeamMemberDialog(
         containerColor = brand.surface,
         title = {
             Text(
-                text = if (initial == null) "Nuevo Integrante" else "Editar Integrante",
+                text = when {
+                    initial != null -> "Editar Integrante"
+                    defaultRole == StoreMemberRole.OWNER -> "Nuevo Dueño"
+                    else -> "Nuevo Integrante"
+                },
                 fontWeight = FontWeight.Bold,
                 color = brand.textPrimary
             )

@@ -51,9 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.formatCurrency
@@ -185,7 +187,76 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 }
             }
 
-            items(filtered, key = { it.id }) { prod ->
+            if (filtered.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("empty_products_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.empty_products_title),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp
+                            )
+                            Text(
+                                text = if (products.isEmpty()) {
+                                    stringResource(R.string.empty_products_body)
+                                } else {
+                                    stringResource(R.string.empty_products_filter_body)
+                                },
+                                color = brand.textMuted,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
+                            if (products.isEmpty() && isAdmin) {
+                                Button(
+                                    onClick = {
+                                        editingProduct = null
+                                        showProductDialog = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_products_cta_button")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.empty_products_cta),
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else if (products.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        query = ""
+                                        filter = StockFilter.ALL
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("Limpiar filtros", color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(filtered, key = { it.id }) { prod ->
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),

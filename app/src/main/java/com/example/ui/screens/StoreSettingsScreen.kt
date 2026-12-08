@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SettingsBrightness
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.KazitaPalettes
+import com.example.data.model.KazitaRole
+import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
@@ -91,6 +95,7 @@ import com.example.data.model.buildTeamInviteWhatsappUrl
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
+import com.example.data.model.normalizeGoogleEmail
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.openBatteryOptimizationSettings
 import com.example.ui.components.openSafeExternalUrl
@@ -118,6 +123,8 @@ fun StoreSettingsScreen(
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingMemberInvite by viewModel.pendingMemberInvite.collectAsState()
     val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
+    val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
+    val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
 
     val currentStore = store ?: return
     val isAdmin = session?.role?.isStoreManager == true
@@ -149,6 +156,7 @@ fun StoreSettingsScreen(
 
     var showMemberDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<StoreMember?>(null) }
+    var dialogDefaultRole by remember { mutableStateOf<StoreMemberRole?>(null) }
     var memberPendingRemoval by remember { mutableStateOf<StoreMember?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -604,6 +612,20 @@ fun StoreSettingsScreen(
         }
 
         // 5. Solicitudes dirigidas a esta tienda por Código de Tienda (Owner-only)
+        if (canManageOwnersAndAdmins &&
+            solicitudRetryState is SolicitudActionRetryState.RejectionStep1Failed &&
+            (solicitudRetryState as SolicitudActionRetryState.RejectionStep1Failed).storeIdForOwnerScope == currentStore.id
+        ) {
+            item {
+                SolicitudRetryBannerCard(
+                    retryState = solicitudRetryState,
+                    inFlight = solicitudStepInFlight,
+                    onRetry = { viewModel.retryPendingSolicitudAction() },
+                    onDismiss = { viewModel.dismissSolicitudRetryState() }
+                )
+            }
+        }
+
         if (canManageOwnersAndAdmins && pendingStoreSolicitudes.isNotEmpty()) {
             item {
                 Text(
@@ -1062,7 +1084,11 @@ fun StoreSettingsScreen(
         }
 
         item {
-            val ownersCount = members.count { it.active && it.role == StoreMemberRole.OWNER }
+            val ownersCount = (
+                currentStore.resolvedOwnerEmails() +
+                    members.filter { it.active && it.role == StoreMemberRole.OWNER }
+                        .map { normalizeGoogleEmail(it.email) }
+                ).filter { it.isNotBlank() }.distinct().size
             val adminsCount = members.count { it.active && it.role == StoreMemberRole.ADMIN }
             val sellersCount = members.count { it.active && it.role == StoreMemberRole.SELLER }
             Card(
@@ -1071,12 +1097,11 @@ fun StoreSettingsScreen(
                 border = BorderStroke(1.dp, brand.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val canAddOwner = isSuperuser && ownersCount < currentStore.maxOwners
+                val canAddOwner = (isSuperuser || canManageOwnersAndAdmins) && ownersCount < currentStore.maxOwners
                 val canAddAdmin = (isSuperuser || canManageOwnersAndAdmins) && adminsCount < currentStore.maxAdmins
                 val canAddSeller = isAdmin && sellersCount < currentStore.maxSellers
                 val canAddAny = when {
-                    isSuperuser -> canAddOwner || canAddAdmin || canAddSeller
-                    canManageOwnersAndAdmins -> canAddAdmin || canAddSeller
+                    isSuperuser || canManageOwnersAndAdmins -> canAddOwner || canAddAdmin || canAddSeller
                     else -> canAddSeller
                 }
                 val cupoMensaje = when {
@@ -1084,10 +1109,8 @@ fun StoreSettingsScreen(
                     canAddAny -> null
                     !canManageOwnersAndAdmins ->
                         "Cupo de vendedores lleno ($sellersCount de ${currentStore.maxSellers}). Contacta al Superusuario para aumentar el límite."
-                    isSuperuser ->
-                        "Cupo de equipo completo ($ownersCount de ${currentStore.maxOwners} dueños, $adminsCount de ${currentStore.maxAdmins} admins, $sellersCount de ${currentStore.maxSellers} vendedores)."
                     else ->
-                        "Cupo lleno ($adminsCount de ${currentStore.maxAdmins} admins, $sellersCount de ${currentStore.maxSellers} vendedores). Contacta al Superusuario para aumentar el límite."
+                        "Cupo de equipo completo ($ownersCount de ${currentStore.maxOwners} dueños, $adminsCount de ${currentStore.maxAdmins} admins, $sellersCount de ${currentStore.maxSellers} vendedores)."
                 }
 
                 Column(
@@ -1109,8 +1132,8 @@ fun StoreSettingsScreen(
                             Text(
                                 text = when {
                                     !isAdmin -> "Solo ves tu propio perfil asignado en ${currentStore.name}"
-                                    isSuperuser -> "Dueños: $ownersCount de ${currentStore.maxOwners} • Admins: $adminsCount de ${currentStore.maxAdmins} • Vend.: $sellersCount de ${currentStore.maxSellers}"
-                                    canManageOwnersAndAdmins -> "Admins: $adminsCount de ${currentStore.maxAdmins} • Vendedores: $sellersCount de ${currentStore.maxSellers}"
+                                    isSuperuser || canManageOwnersAndAdmins ->
+                                        "Dueños: $ownersCount de ${currentStore.maxOwners} • Admins: $adminsCount de ${currentStore.maxAdmins} • Vendedores: $sellersCount de ${currentStore.maxSellers}"
                                     else -> "Vendedores: $sellersCount de ${currentStore.maxSellers}"
                                 },
                                 color = brand.textSecondary,
@@ -1124,6 +1147,7 @@ fun StoreSettingsScreen(
                                 onClick = {
                                     if (canAddAny) {
                                         editingMember = null
+                                        dialogDefaultRole = null
                                         showMemberDialog = true
                                     }
                                 },
@@ -1143,6 +1167,52 @@ fun StoreSettingsScreen(
                             }
                         }
                     }
+
+                    if (canManageOwnersAndAdmins) {
+                        OutlinedButton(
+                            onClick = {
+                                if (canAddOwner) {
+                                    editingMember = null
+                                    dialogDefaultRole = StoreMemberRole.OWNER
+                                    showMemberDialog = true
+                                }
+                            },
+                            enabled = canAddOwner,
+                            border = BorderStroke(
+                                1.dp,
+                                if (canAddOwner) brand.primaryContent.copy(alpha = 0.6f) else brand.border
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("add_owner_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = if (canAddOwner) brand.primaryContent else brand.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.team_add_owner_button, ownersCount, currentStore.maxOwners),
+                                color = if (canAddOwner) brand.primaryContent else brand.textMuted,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (!canAddOwner) {
+                            Text(
+                                text = stringResource(R.string.team_owners_quota_full_message, ownersCount, currentStore.maxOwners),
+                                color = brand.errorRed,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("team_owners_quota_full_message")
+                            )
+                        }
+                    }
+
                     cupoMensaje?.let {
                         Text(
                             text = it,
@@ -1157,13 +1227,24 @@ fun StoreSettingsScreen(
         }
 
         items(members, key = { it.id }) { member ->
+            val callerEmail = normalizeGoogleEmail(session?.email.orEmpty())
+            val isCallerPrimaryOwner = session?.role == KazitaRole.OWNER &&
+                callerEmail == normalizeGoogleEmail(currentStore.ownerEmail)
+            val isPrimaryOwner = normalizeGoogleEmail(member.email) == normalizeGoogleEmail(currentStore.ownerEmail)
+            val isSelf = member.id == session?.activeMemberId || normalizeGoogleEmail(member.email) == callerEmail
             val canModifyMember = when {
                 isSuperuser -> true
                 canManageOwnersAndAdmins -> member.role != StoreMemberRole.OWNER
                 isAdmin -> member.role == StoreMemberRole.SELLER
                 else -> false
             }
-            val isPrimaryOwner = member.email.equals(currentStore.ownerEmail, ignoreCase = true)
+            val canToggleThisMember = canModifyMember && !isPrimaryOwner
+            val canRemoveThisMember = when {
+                member.role == StoreMemberRole.OWNER ->
+                    (isSuperuser || isCallerPrimaryOwner) && !isPrimaryOwner && !isSelf
+                else -> canModifyMember && !isPrimaryOwner
+            }
+
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -1201,6 +1282,32 @@ fun StoreSettingsScreen(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
+                                if (isPrimaryOwner) {
+                                    Surface(
+                                        color = brand.primary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.testTag("primary_owner_badge_${member.id}")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = null,
+                                                tint = brand.primaryContent,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.team_primary_owner_badge),
+                                                color = brand.primaryContent,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Text(
                                 text = "${member.role.label} • WhatsApp: ${member.whatsappPhone.ifBlank { "Sin definir" }}",
@@ -1217,6 +1324,7 @@ fun StoreSettingsScreen(
                             IconButton(
                                 onClick = {
                                     editingMember = member
+                                    dialogDefaultRole = member.role
                                     showMemberDialog = true
                                 },
                                 modifier = Modifier
@@ -1244,59 +1352,63 @@ fun StoreSettingsScreen(
                         }
                     }
 
-                    if (canModifyMember && !isPrimaryOwner) {
+                    if (canToggleThisMember || canRemoveThisMember) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { viewModel.toggleMemberActive(member.id) },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (member.active) brand.accent.copy(alpha = 0.6f) else brand.positiveGreen.copy(alpha = 0.6f)
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("toggle_member_${member.id}")
-                            ) {
-                                Icon(
-                                    imageVector = if (member.active) Icons.Default.PersonOff else Icons.Default.PersonOutline,
-                                    contentDescription = null,
-                                    tint = if (member.active) brand.accent else brand.positiveGreen,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (member.active) "Desactivar" else "Reactivar",
-                                    color = if (member.active) brand.accent else brand.positiveGreen,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            if (canToggleThisMember) {
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleMemberActive(member.id) },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (member.active) brand.accent.copy(alpha = 0.6f) else brand.positiveGreen.copy(alpha = 0.6f)
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("toggle_member_${member.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (member.active) Icons.Default.PersonOff else Icons.Default.PersonOutline,
+                                        contentDescription = null,
+                                        tint = if (member.active) brand.accent else brand.positiveGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (member.active) "Desactivar" else "Reactivar",
+                                        color = if (member.active) brand.accent else brand.positiveGreen,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
-                            OutlinedButton(
-                                onClick = { memberPendingRemoval = member },
-                                border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("remove_member_${member.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = brand.errorRed,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Quitar",
-                                    color = brand.errorRed,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            if (canRemoveThisMember) {
+                                OutlinedButton(
+                                    onClick = { memberPendingRemoval = member },
+                                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("remove_member_${member.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = brand.errorRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (member.role == StoreMemberRole.OWNER) "Quitar dueño" else "Quitar",
+                                        color = brand.errorRed,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -1314,7 +1426,11 @@ fun StoreSettingsScreen(
     }
 
     if (showMemberDialog) {
-        val ownersCount = members.count { it.active && it.role == StoreMemberRole.OWNER }
+        val ownersCount = (
+            currentStore.resolvedOwnerEmails() +
+                members.filter { it.active && it.role == StoreMemberRole.OWNER }
+                    .map { normalizeGoogleEmail(it.email) }
+            ).filter { it.isNotBlank() }.distinct().size
         val adminsCount = members.count { it.active && it.role == StoreMemberRole.ADMIN }
         val sellersCount = members.count { it.active && it.role == StoreMemberRole.SELLER }
         val allowedRoles = if (editingMember != null) {
@@ -1325,7 +1441,7 @@ fun StoreSettingsScreen(
             }
         } else {
             buildList {
-                if (isSuperuser && ownersCount < currentStore.maxOwners) add(StoreMemberRole.OWNER)
+                if ((isSuperuser || canManageOwnersAndAdmins) && ownersCount < currentStore.maxOwners) add(StoreMemberRole.OWNER)
                 if ((isSuperuser || canManageOwnersAndAdmins) && adminsCount < currentStore.maxAdmins) add(StoreMemberRole.ADMIN)
                 if (isAdmin && sellersCount < currentStore.maxSellers) add(StoreMemberRole.SELLER)
             }.ifEmpty {
@@ -1335,7 +1451,11 @@ fun StoreSettingsScreen(
         TeamMemberDialog(
             initial = editingMember,
             allowedRoles = allowedRoles,
-            onDismiss = { showMemberDialog = false },
+            defaultRole = dialogDefaultRole,
+            onDismiss = {
+                showMemberDialog = false
+                dialogDefaultRole = null
+            },
             onSave = { name, email, role, phone, code ->
                 val ok = viewModel.addOrUpdateStoreMember(
                     existingId = editingMember?.id,
@@ -1345,7 +1465,10 @@ fun StoreSettingsScreen(
                     whatsappPhone = phone,
                     catalogCode = code
                 )
-                if (ok) showMemberDialog = false
+                if (ok) {
+                    showMemberDialog = false
+                    dialogDefaultRole = null
+                }
             }
         )
     }
@@ -1356,13 +1479,23 @@ fun StoreSettingsScreen(
             onDismissRequest = { memberPendingRemoval = null },
             containerColor = brand.surface,
             title = {
-                Text("Quitar integrante", fontWeight = FontWeight.Bold, color = brand.textPrimary)
+                Text(
+                    text = if (removingTarget.role == StoreMemberRole.OWNER) "Quitar dueño" else "Quitar integrante",
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary
+                )
             },
             text = {
                 Text(
-                    text = "¿Confirmas quitar a ${removingTarget.name} (${removingTarget.role.label}) de la tienda? Su cupo volverá a quedar disponible.",
+                    text = stringResource(
+                        R.string.team_remove_member_confirm_with_email,
+                        removingTarget.name,
+                        removingTarget.email,
+                        removingTarget.role.label
+                    ),
                     color = brand.textSecondary,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    modifier = Modifier.testTag("confirm_remove_member_text")
                 )
             },
             confirmButton = {

@@ -12,6 +12,8 @@ import java.util.Date
 import java.util.Locale
 
 const val GENERAL_POOL_SELLER_ID = "GENERAL_POOL"
+const val BLOCKED_REASON_PAYMENT = "PAYMENT"
+const val MILLIS_PER_DAY = 86_400_000L
 private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 private val secureCodeRandom = SecureRandom()
 
@@ -195,6 +197,11 @@ data class StoreSummary(
     val expiresAtMs: Long = 0L,
     val expiryNotice5dSentForMs: Long = 0L,
     val expiryNotice3dSentForMs: Long = 0L,
+    val blockedReason: String = "",
+    val blockedAtMs: Long = 0L,
+    val blockMessage: String = "",
+    val lastPaymentAtMs: Long = 0L,
+    val lastPaymentAmount: Double = 0.0,
     val logoPresetId: String = StoreLogoPreset.KAZITA_DEFAULT.id,
     val customLogoUri: String = "",
     val paletteId: String = KazitaPalettes.MODELO_5.id,
@@ -206,11 +213,23 @@ data class StoreSummary(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun isPaymentBlocked(): Boolean =
+        !active && blockedReason.equals(BLOCKED_REASON_PAYMENT, ignoreCase = true)
+
+    fun isArchivedOnly(): Boolean =
+        !active && !isPaymentBlocked()
+
     fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtMs > 0L && nowMs > expiresAtMs
 
     fun isPlanBlockedAt(nowMs: Long = System.currentTimeMillis()): Boolean =
         !active || isExpiredAt(nowMs)
+
+    fun isExpiringWithinDaysAt(days: Long = 7L, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!active || expiresAtMs <= 0L || isExpiredAt(nowMs)) return false
+        val remaining = remainingDaysAt(nowMs) ?: return false
+        return remaining in 0L..days
+    }
 
     fun remainingDaysAt(nowMs: Long = System.currentTimeMillis()): Long? {
         if (expiresAtMs <= 0L) return null
@@ -244,13 +263,29 @@ data class StoreSummary(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class StorePayment(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val amount: Double = 0.0,
+    val paidAtMs: Long = System.currentTimeMillis(),
+    val days: Int = 30,
+    val newExpiresAtMs: Long = 0L,
+    val note: String = "",
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
 data class StoreExpiryWarning(
     val storeId: String,
     val storeName: String,
     val storeCode: String,
     val expiresAtMs: Long,
     val remainingDays: Long,
-    val milestoneDays: Int
+    val milestoneDays: Int,
+    val primaryOwnerEmail: String = ""
 ) {
     val dedupeKey: String get() = "exp_${storeId}_${milestoneDays}_${expiresAtMs}"
 }
@@ -911,6 +946,80 @@ fun buildPendingReviewWhatsappUrl(rawPhone: String, name: String, email: String)
     return "https://wa.me/$digits?text=$encoded"
 }
 
+fun calculateRenewalExpiresAtMs(
+    currentExpiresAtMs: Long,
+    addDays: Int,
+    nowMs: Long = System.currentTimeMillis()
+): Long {
+    val safeDays = addDays.coerceAtLeast(1).toLong()
+    val baseMs = maxOf(nowMs, currentExpiresAtMs)
+    return baseMs + safeDays * MILLIS_PER_DAY
+}
+
+fun buildPaymentReminderWhatsappMessage(
+    ownerName: String,
+    storeName: String,
+    expiresAtMs: Long,
+    ownerEmailFallback: String = ""
+): String {
+    val rawName = ownerName.trim().ifBlank { ownerEmailFallback.substringBefore("@").trim() }
+    val firstName = extractAttendantFirstName(rawName, fallback = "equipo")
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val dateLabel = if (expiresAtMs > 0L) formatShortDate(expiresAtMs) else "pronto"
+    return "¡Hola $firstName! 😊 Te escribo por la renovación de *$cleanStore* en Kazita, que vence el $dateLabel. ¿Coordinamos el pago?"
+}
+
+fun buildPaymentReminderWhatsappUrl(
+    ownerPhone: String,
+    ownerName: String,
+    storeName: String,
+    expiresAtMs: Long,
+    ownerEmailFallback: String = ""
+): String {
+    val message = buildPaymentReminderWhatsappMessage(
+        ownerName = ownerName,
+        storeName = storeName,
+        expiresAtMs = expiresAtMs,
+        ownerEmailFallback = ownerEmailFallback
+    )
+    val encoded = java.net.URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    val digits = sanitizeWhatsappNumber(ownerPhone)
+    return if (hasValidWhatsappNumber(digits)) {
+        "https://wa.me/$digits?text=$encoded"
+    } else {
+        "https://wa.me/?text=$encoded"
+    }
+}
+
+fun buildBlockedStoreWhatsappMessage(
+    storeName: String,
+    ownerName: String,
+    email: String
+): String {
+    val cleanEmail = normalizeGoogleEmail(email)
+    val rawName = ownerName.trim().ifBlank { cleanEmail.substringBefore("@").ifBlank { "Usuario" } }
+    val firstName = extractAttendantFirstName(rawName, fallback = "Usuario")
+    val cleanStore = storeName.trim().ifBlank { "mi tienda" }
+    return "¡Hola! 😊 Soy $firstName ($cleanEmail) de *$cleanStore*. Quiero coordinar el pago para reactivar mi tienda en Kazita."
+}
+
+fun buildBlockedStoreWhatsappUrl(
+    rawPhone: String,
+    storeName: String,
+    ownerName: String,
+    email: String
+): String? {
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    if (!hasValidWhatsappNumber(digits)) return null
+    val message = buildBlockedStoreWhatsappMessage(
+        storeName = storeName,
+        ownerName = ownerName,
+        email = email
+    )
+    val encoded = java.net.URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    return "https://wa.me/$digits?text=$encoded"
+}
+
 fun emailToClaimDocId(email: String): String {
     // ID de owner_claims: ^[a-zA-Z0-9_-]{5,260}$.
     // Normaliza correo y reemplaza @ y . por _; también sanitiza cualquier otro
@@ -939,6 +1048,7 @@ data class StoreDeletionImpact(
     val salesCount: Int = 0,
     val preOrdersCount: Int = 0,
     val auditLogsCount: Int = 0,
+    val paymentsCount: Int = 0,
     val storePrivateDocsCount: Int = 0,
     val storeCodesCount: Int = 0,
     val publicCatalogDocsCount: Int = 0,
@@ -955,6 +1065,7 @@ data class StoreDeletionImpact(
             salesCount +
             preOrdersCount +
             auditLogsCount +
+            paymentsCount +
             storePrivateDocsCount +
             storeCodesCount +
             publicCatalogDocsCount +
@@ -1054,4 +1165,49 @@ suspend fun <T> executeStagedBatchDeletes(
     }
     return Result.success(deletedSoFar)
 }
+
+sealed class SolicitudStepActionResult {
+    data object Success : SolicitudStepActionResult()
+    data class StepFailed(
+        val stepNumber: Int,
+        val stepName: String,
+        val operation: String,
+        val path: String,
+        val detail: String
+    ) : SolicitudStepActionResult() {
+        fun formattedMessage(): String =
+            "Falló Paso $stepNumber ($stepName) en $operation (ruta: $path): $detail"
+    }
+}
+
+sealed class SolicitudActionRetryState {
+    data object Idle : SolicitudActionRetryState()
+
+    data class ApprovalStep1Failed(
+        val solicitud: AccessSolicitud,
+        val candidateStore: StoreSummary,
+        val initialOwner: StoreMember,
+        val stepLabel: String,
+        val exactError: String
+    ) : SolicitudActionRetryState()
+
+    data class ApprovalStep2Failed(
+        val solicitud: AccessSolicitud,
+        val createdStore: StoreSummary,
+        val initialOwner: StoreMember,
+        val stepLabel: String,
+        val exactError: String
+    ) : SolicitudActionRetryState()
+
+    data class RejectionStep1Failed(
+        val solicitudId: String,
+        val targetEmail: String,
+        val applicantName: String,
+        val reason: String,
+        val storeIdForOwnerScope: String? = null,
+        val stepLabel: String,
+        val exactError: String
+    ) : SolicitudActionRetryState()
+}
+
 

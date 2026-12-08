@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,21 +27,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -61,6 +72,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
@@ -97,15 +109,22 @@ import com.example.data.model.AnnouncementScope
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreDeletionState
+import com.example.data.model.StoreMember
+import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.calculateRenewalExpiresAtMs
+import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
+import com.example.data.model.normalizeGoogleEmail
 import com.example.ui.components.KazitaTopHeader
 import com.example.ui.components.openBatteryOptimizationSettings
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
@@ -122,6 +141,14 @@ private enum class SuperuserTab(val label: String) {
     INBOX("Avisos"),
     UPDATES("App / Versión"),
     AUDIT("Auditoría")
+}
+
+private enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
+    ALL("Todas", "all"),
+    ACTIVE("Activas", "active"),
+    EXPIRING("Vencen pronto", "expiring"),
+    BLOCKED("Bloqueadas", "blocked"),
+    ARCHIVED("Archivadas", "archived")
 }
 
 @Composable
@@ -141,14 +168,22 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val requestedTabIndex by viewModel.requestedSuperuserTabIndex.collectAsState()
     val storeDeletionState by viewModel.storeDeletionState.collectAsState()
+    val storePaymentsByStore by viewModel.storePaymentsByStore.collectAsState()
+    val ownersByStore by viewModel.superuserOwnersByStore.collectAsState()
+    val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
+    val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
 
     var selectedTab by remember { mutableStateOf(SuperuserTab.STORES) }
+    var storeFilter by remember { mutableStateOf(SuperuserStoreFilter.ALL) }
     var solicitudFilter by remember { mutableStateOf<SolicitudStatus?>(null) }
     var showCreateStoreDialog by remember { mutableStateOf(false) }
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
     var deleteCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var blockPaymentCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var registerPaymentCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var removeOwnerCandidate by remember { mutableStateOf<Triple<StoreSummary, String, StoreMember?>?>(null) }
 
     LaunchedEffect(requestedTabIndex) {
         val targetIndex = requestedTabIndex ?: return@LaunchedEffect
@@ -167,8 +202,29 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val pendingSolicitudes = remember(solicitudes) {
         solicitudes.filter { it.status == SolicitudStatus.PENDIENTE }
     }
-    val activeStores = remember(stores) { stores.filter { it.active } }
-    val archivedStores = remember(stores) { stores.filter { !it.active } }
+    val nowMs = System.currentTimeMillis()
+    val expiring7dStores = remember(stores, nowMs) {
+        stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
+            .sortedBy { it.expiresAtMs }
+    }
+    val filteredStores = remember(stores, storeFilter, nowMs) {
+        when (storeFilter) {
+            SuperuserStoreFilter.ALL -> stores
+            SuperuserStoreFilter.ACTIVE -> stores.filter { it.active && !it.isExpiredAt(nowMs) }
+            SuperuserStoreFilter.EXPIRING -> stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
+            SuperuserStoreFilter.BLOCKED -> stores.filter { it.isPaymentBlocked() || (it.active && it.isExpiredAt(nowMs)) }
+            SuperuserStoreFilter.ARCHIVED -> stores.filter { it.isArchivedOnly() }
+        }
+    }
+    val activeStores = remember(filteredStores) {
+        filteredStores.filter { it.active }
+    }
+    val paymentBlockedStores = remember(filteredStores) {
+        filteredStores.filter { it.isPaymentBlocked() }
+    }
+    val archivedStores = remember(filteredStores) {
+        filteredStores.filter { it.isArchivedOnly() }
+    }
     val pendingSolsCount = pendingSolicitudes.size
     val unreadInboxCount = inbox.count { !it.read } + teamNotifications.count { !it.read } + expiryWarnings.size
 
@@ -221,6 +277,16 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         }
                     )
                 }
+            }
+
+            if (solicitudRetryState !is SolicitudActionRetryState.Idle) {
+                SolicitudRetryBannerCard(
+                    retryState = solicitudRetryState,
+                    inFlight = solicitudStepInFlight,
+                    onRetry = { viewModel.retryPendingSolicitudAction() },
+                    onDismiss = { viewModel.dismissSolicitudRetryState() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
             }
 
             when (selectedTab) {
@@ -480,41 +546,264 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                             }
                         }
 
-                        item {
-                            Text(
-                                text = "Tiendas Activas (${activeStores.size})",
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                modifier = Modifier.testTag("active_stores_section_header")
-                            )
-                        }
-
-                        if (activeStores.isEmpty()) {
+                        if (expiring7dStores.isNotEmpty()) {
                             item {
                                 Card(
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(18.dp),
                                     colors = CardDefaults.cardColors(containerColor = brand.surface),
-                                    border = BorderStroke(1.dp, brand.border),
-                                    modifier = Modifier.fillMaxWidth()
+                                    border = BorderStroke(1.2.dp, StockAmber.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("expiring_7d_section")
                                 ) {
-                                    Text(
-                                        text = "No hay tiendas activas en este momento.",
-                                        color = brand.textMuted,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.padding(14.dp)
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(20.dp))
+                                                Text(
+                                                    text = "Vencen en los próximos 7 días",
+                                                    color = brand.textPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.5.sp
+                                                )
+                                            }
+                                            Badge(containerColor = StockAmber, contentColor = Color.White) {
+                                                Text(expiring7dStores.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        expiring7dStores.forEach { expStore ->
+                                            val remDays = expStore.remainingDaysAt(nowMs) ?: 0L
+                                            Surface(
+                                                color = brand.surfaceVariant,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, brand.border),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("expiring_7d_item_${expStore.id}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = expStore.name,
+                                                                color = brand.textPrimary,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 14.sp
+                                                            )
+                                                            Text(
+                                                                text = "Vence ${formatShortDate(expStore.expiresAtMs)} (en ${remDays}d)",
+                                                                color = StockAmber,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                fontSize = 12.sp
+                                                            )
+                                                            if (expStore.ownerEmail.isNotBlank()) {
+                                                                Text(
+                                                                    text = "Principal: ${expStore.ownerEmail}",
+                                                                    color = brand.textMuted,
+                                                                    fontSize = 11.sp
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                viewModel.resolvePaymentReminderWhatsappUrl(expStore) { url ->
+                                                                    openSafeExternalUrl(context, url)
+                                                                }
+                                                            },
+                                                            border = BorderStroke(1.dp, WhatsAppGreen),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("expiring_remind_${expStore.id}")
+                                                        ) {
+                                                            Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Recordar", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                        }
+                                                        Button(
+                                                            onClick = { registerPaymentCandidateStore = expStore },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("expiring_register_payment_${expStore.id}")
+                                                        ) {
+                                                            Icon(Icons.Default.Payments, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Cobrar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SuperuserStoreFilter.entries.forEach { f ->
+                                    val count = when (f) {
+                                        SuperuserStoreFilter.ALL -> stores.size
+                                        SuperuserStoreFilter.ACTIVE -> stores.count { it.active && !it.isExpiredAt(nowMs) }
+                                        SuperuserStoreFilter.EXPIRING -> expiring7dStores.size
+                                        SuperuserStoreFilter.BLOCKED -> stores.count { it.isPaymentBlocked() || (it.active && it.isExpiredAt(nowMs)) }
+                                        SuperuserStoreFilter.ARCHIVED -> stores.count { it.isArchivedOnly() }
+                                    }
+                                    FilterChip(
+                                        selected = storeFilter == f,
+                                        onClick = { storeFilter = f },
+                                        label = { Text("${f.label} ($count)", fontSize = 12.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = brand.primary,
+                                            selectedLabelColor = brand.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("filter_chip_${f.tagKey}")
                                     )
                                 }
                             }
-                        } else {
-                            items(activeStores, key = { it.id }) { store ->
+                        }
+
+                        if (activeStores.isNotEmpty() || (storeFilter != SuperuserStoreFilter.BLOCKED && storeFilter != SuperuserStoreFilter.ARCHIVED)) {
+                            item {
+                                Text(
+                                    text = "Tiendas Activas (${activeStores.size})",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.testTag("active_stores_section_header")
+                                )
+                            }
+
+                            if (activeStores.isEmpty()) {
+                                item {
+                                    Card(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                        border = BorderStroke(1.dp, brand.border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "No hay tiendas activas en este filtro.",
+                                            color = brand.textMuted,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(14.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(activeStores, key = { it.id }) { store ->
+                                    StoreQuotaCard(
+                                        store = store,
+                                        payments = storePaymentsByStore[store.id].orEmpty(),
+                                        ownerMembers = ownersByStore[store.id].orEmpty(),
+                                        isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                        isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                        onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                        onSetPrimaryOwner = { email, name, uid ->
+                                            viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                        },
+                                        onRequestRemoveOwner = { email, member ->
+                                            removeOwnerCandidate = Triple(store, email, member)
+                                        },
+                                        onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                        onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                        onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                        onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                        onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                        onRemindPayment = {
+                                            viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                                openSafeExternalUrl(context, url)
+                                            }
+                                        },
+                                        onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
+                                        onRequestDeleteStore = {
+                                            deleteCandidateStore = store
+                                            viewModel.prepareDeleteStore(store)
+                                        },
+                                        onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                        onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                        onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                        onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                        onManualDate = { manualDateStore = store },
+                                        onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (paymentBlockedStores.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Bloqueadas por falta de pago (${paymentBlockedStores.size})",
+                                    color = brand.errorRed,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier
+                                        .padding(top = 6.dp)
+                                        .testTag("blocked_stores_section_header")
+                                )
+                            }
+
+                            items(paymentBlockedStores, key = { it.id }) { store ->
                                 StoreQuotaCard(
                                     store = store,
+                                    payments = storePaymentsByStore[store.id].orEmpty(),
+                                    ownerMembers = ownersByStore[store.id].orEmpty(),
                                     isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
                                     isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                    onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                    onSetPrimaryOwner = { email, name, uid ->
+                                        viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                    },
+                                    onRequestRemoveOwner = { email, member ->
+                                        removeOwnerCandidate = Triple(store, email, member)
+                                    },
                                     onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
                                     onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                     onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                    onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                    onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                    onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                    onRemindPayment = {
+                                        viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                            openSafeExternalUrl(context, url)
+                                        }
+                                    },
+                                    onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
                                     onRequestDeleteStore = {
                                         deleteCandidateStore = store
                                         viewModel.prepareDeleteStore(store)
@@ -545,11 +834,29 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                             items(archivedStores, key = { it.id }) { store ->
                                 StoreQuotaCard(
                                     store = store,
+                                    payments = storePaymentsByStore[store.id].orEmpty(),
+                                    ownerMembers = ownersByStore[store.id].orEmpty(),
                                     isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
                                     isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                    onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                    onSetPrimaryOwner = { email, name, uid ->
+                                        viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                    },
+                                    onRequestRemoveOwner = { email, member ->
+                                        removeOwnerCandidate = Triple(store, email, member)
+                                    },
                                     onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
                                     onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                     onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                    onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                    onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                    onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                    onRemindPayment = {
+                                        viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                            openSafeExternalUrl(context, url)
+                                        }
+                                    },
+                                    onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
                                     onRequestDeleteStore = {
                                         deleteCandidateStore = store
                                         viewModel.prepareDeleteStore(store)
@@ -753,16 +1060,67 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             }
         )
     }
+
+    blockPaymentCandidateStore?.let { store ->
+        BlockStoreForPaymentDialog(
+            store = store,
+            onDismiss = { blockPaymentCandidateStore = null },
+            onConfirmBlock = { message ->
+                viewModel.blockStoreForPayment(store.id, message)
+                blockPaymentCandidateStore = null
+            }
+        )
+    }
+
+    registerPaymentCandidateStore?.let { store ->
+        RegisterStorePaymentDialog(
+            store = store,
+            onDismiss = { registerPaymentCandidateStore = null },
+            onSavePayment = { amount, paidAtMs, days, note ->
+                if (viewModel.registerStorePayment(store.id, amount, paidAtMs, days, note)) {
+                    registerPaymentCandidateStore = null
+                }
+            }
+        )
+    }
+
+    removeOwnerCandidate?.let { (store, targetEmail, member) ->
+        RemoveOwnerBySuperuserDialog(
+            store = store,
+            targetEmail = targetEmail,
+            ownerMembers = ownersByStore[store.id].orEmpty(),
+            onDismiss = { removeOwnerCandidate = null },
+            onConfirm = { replacementPrimary ->
+                val ok = viewModel.removeOwnerWithQuota(
+                    storeId = store.id,
+                    memberId = member?.id.orEmpty(),
+                    targetEmail = targetEmail,
+                    replacementPrimaryEmail = replacementPrimary
+                )
+                if (ok) removeOwnerCandidate = null
+            }
+        )
+    }
 }
 
 @Composable
 private fun StoreQuotaCard(
     store: StoreSummary,
+    payments: List<StorePayment>,
+    ownerMembers: List<StoreMember> = emptyList(),
     isOwnStore: Boolean,
     isSuperuser: Boolean,
+    onLoadStoreOwners: () -> Unit = {},
+    onSetPrimaryOwner: (email: String, name: String, uid: String) -> Unit = { _, _, _ -> },
+    onRequestRemoveOwner: (email: String, member: StoreMember?) -> Unit = { _, _ -> },
     onToggleActive: () -> Unit,
     onArchiveStore: () -> Unit,
     onRestoreStore: () -> Unit,
+    onRequestBlockPayment: () -> Unit,
+    onUnblockPayment: () -> Unit,
+    onRequestRegisterPayment: () -> Unit,
+    onRemindPayment: () -> Unit,
+    onLoadPayments: () -> Unit,
     onRequestDeleteStore: () -> Unit,
     onAdjustOwners: (Int) -> Unit,
     onAdjustAdmins: (Int) -> Unit,
@@ -774,7 +1132,17 @@ private fun StoreQuotaCard(
     val brand = LocalKazitaBrand.current
     val remainingDays = store.remainingDaysAt()
     val isExpired = store.isExpiredAt()
+    val isPaymentBlocked = store.isPaymentBlocked()
     var menuExpanded by remember { mutableStateOf(false) }
+    var paymentsExpanded by remember { mutableStateOf(false) }
+    val resolvedOwnerEmails = remember(store.ownerEmail, store.ownerEmails) {
+        store.resolvedOwnerEmails()
+    }
+    LaunchedEffect(store.id, resolvedOwnerEmails.size) {
+        if (isSuperuser && resolvedOwnerEmails.size > 1) {
+            onLoadStoreOwners()
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -784,7 +1152,7 @@ private fun StoreQuotaCard(
         border = BorderStroke(
             width = 1.dp,
             color = when {
-                !store.active -> brand.errorRed.copy(alpha = 0.45f)
+                !store.active || isExpired -> brand.errorRed.copy(alpha = 0.55f)
                 isOwnStore -> brand.primaryContent.copy(alpha = 0.55f)
                 else -> brand.border
             }
@@ -835,18 +1203,27 @@ private fun StoreQuotaCard(
                         color = brand.textMuted,
                         fontSize = 11.sp
                     )
+                    if (store.lastPaymentAtMs > 0L) {
+                        Text(
+                            text = "Último pago: ${formatCurrency(store.lastPaymentAmount)} (${formatShortDate(store.lastPaymentAtMs)})",
+                            color = brand.positiveGreen,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         val badgeColor = when {
-                            !store.active || isExpired -> brand.errorRed
+                            isPaymentBlocked || !store.active || isExpired -> brand.errorRed
                             remainingDays != null && remainingDays <= 5L -> StockAmber
                             else -> brand.positiveGreen
                         }
                         val statusText = when {
+                            isPaymentBlocked -> "Bloqueada por pago"
                             !store.active -> "Archivada"
-                            isExpired -> "Vencida"
+                            isExpired -> "Vencida / pendiente de pago"
                             remainingDays == null -> "Activa • Sin vencimiento"
                             else -> "Activa • Vence ${formatShortDate(store.expiresAtMs)} (${remainingDays}d)"
                         }
@@ -896,6 +1273,43 @@ private fun StoreQuotaCard(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Registrar pago", fontWeight = FontWeight.SemiBold, color = EmeraldDeep) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Payments, contentDescription = null, tint = EmeraldDeep)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestRegisterPayment()
+                                    },
+                                    modifier = Modifier.testTag("menu_register_payment_${store.id}")
+                                )
+                                if (isPaymentBlocked) {
+                                    DropdownMenuItem(
+                                        text = { Text("Desbloquear", fontWeight = FontWeight.SemiBold, color = EmeraldDeep) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.LockOpen, contentDescription = null, tint = EmeraldDeep)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onUnblockPayment()
+                                        },
+                                        modifier = Modifier.testTag("menu_unblock_store_${store.id}")
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text("Bloquear por falta de pago", fontWeight = FontWeight.SemiBold, color = brand.errorRed) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Block, contentDescription = null, tint = brand.errorRed)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRequestBlockPayment()
+                                        },
+                                        modifier = Modifier.testTag("menu_block_payment_store_${store.id}")
+                                    )
+                                }
+                                HorizontalDivider()
                                 if (store.active) {
                                     DropdownMenuItem(
                                         text = { Text("Archivar tienda", fontWeight = FontWeight.SemiBold) },
@@ -976,6 +1390,196 @@ private fun StoreQuotaCard(
                 )
             }
 
+            if (isSuperuser) {
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("store_owners_section_${store.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.superuser_owners_section_title,
+                                    resolvedOwnerEmails.size,
+                                    store.maxOwners
+                                ),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                            IconButton(
+                                onClick = onLoadStoreOwners,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("refresh_store_owners_${store.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Actualizar dueños de ${store.name}",
+                                    tint = brand.primaryContent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        resolvedOwnerEmails.forEach { emailItem ->
+                            val matchedMember = ownerMembers.firstOrNull {
+                                normalizeGoogleEmail(it.email) == emailItem
+                            }
+                            val isPrimary = emailItem == normalizeGoogleEmail(store.ownerEmail)
+                            val ownerDisplayName = matchedMember?.name?.takeIf { it.isNotBlank() }
+                                ?: if (isPrimary && store.ownerName.isNotBlank()) store.ownerName else emailItem.substringBefore("@")
+
+                            Surface(
+                                color = brand.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isPrimary) brand.primaryContent.copy(alpha = 0.55f) else brand.border
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("store_owner_row_${store.id}_$emailItem")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ownerDisplayName,
+                                                color = brand.textPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                            Text(
+                                                text = emailItem,
+                                                color = brand.textSecondary,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                        if (isPrimary) {
+                                            Surface(
+                                                color = brand.primary.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("superuser_primary_badge_${store.id}_$emailItem")
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Star,
+                                                        contentDescription = null,
+                                                        tint = brand.primaryContent,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = stringResource(R.string.team_primary_owner_badge),
+                                                        color = brand.primaryContent,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.5.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (!isPrimary) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSetPrimaryOwner(
+                                                        emailItem,
+                                                        ownerDisplayName,
+                                                        matchedMember?.uid.orEmpty()
+                                                    )
+                                                },
+                                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("make_primary_owner_${store.id}_$emailItem")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Star,
+                                                    contentDescription = null,
+                                                    tint = brand.primaryContent,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.superuser_make_primary_button),
+                                                    color = brand.primaryContent,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        if (resolvedOwnerEmails.size > 1) {
+                                            OutlinedButton(
+                                                onClick = { onRequestRemoveOwner(emailItem, matchedMember) },
+                                                border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("remove_store_owner_${store.id}_$emailItem")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = brand.errorRed,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.superuser_remove_owner_button),
+                                                    color = brand.errorRed,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (resolvedOwnerEmails.size <= 1) {
+                            Text(
+                                text = stringResource(R.string.superuser_min_one_owner_hint),
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             // Phase 2: Usage days extension + manual date
             if (!isOwnStore) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1014,6 +1618,123 @@ private fun StoreQuotaCard(
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = CoralVibrant, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Fecha manual", color = CoralVibrant, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (isSuperuser) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRemindPayment,
+                            border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("remind_payment_${store.id}")
+                        ) {
+                            Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Recordar pago", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onRequestRegisterPayment,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("register_payment_btn_${store.id}")
+                        ) {
+                            Icon(Icons.Default.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Registrar pago", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val next = !paymentsExpanded
+                            paymentsExpanded = next
+                            if (next) onLoadPayments()
+                        },
+                        border = BorderStroke(1.dp, brand.border),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("store_payments_toggle_${store.id}")
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = brand.textSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Historial de pagos (${payments.size})",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (paymentsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = brand.textSecondary
+                        )
+                    }
+
+                    if (paymentsExpanded) {
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("store_payments_history_${store.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (payments.isEmpty()) {
+                                    Text(
+                                        text = "Sin pagos registrados aún para esta tienda.",
+                                        color = brand.textMuted,
+                                        fontSize = 12.sp
+                                    )
+                                } else {
+                                    payments.forEach { pay ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = formatCurrency(pay.amount),
+                                                    color = brand.positiveGreen,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 13.5.sp
+                                                )
+                                                Text(
+                                                    text = "${formatShortDate(pay.paidAtMs)} • +${pay.days}d",
+                                                    color = brand.textSecondary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 11.5.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = "Vence: ${formatShortDate(pay.newExpiresAtMs)}${if (pay.note.isNotBlank()) " • ${pay.note}" else ""}",
+                                                color = brand.textMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        if (pay != payments.last()) {
+                                            HorizontalDivider(color = brand.border.copy(alpha = 0.5f))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2296,4 +3017,474 @@ private fun DeleteStoreConfirmationDialog(
         }
     )
 }
+
+@Composable
+private fun BlockStoreForPaymentDialog(
+    store: StoreSummary,
+    onDismiss: () -> Unit,
+    onConfirmBlock: (String) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var blockMessage by remember(store.id) { mutableStateOf(store.blockMessage) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Block, contentDescription = null, tint = brand.errorRed)
+                Text(
+                    text = "Bloquear por falta de pago",
+                    color = brand.errorRed,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Vas a bloquear a '${store.name}' por falta de pago. El equipo no podrá vender ni editar, y su catálogo público mostrará 'Catálogo no disponible por el momento'.",
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+                OutlinedTextField(
+                    value = blockMessage,
+                    onValueChange = { if (it.length <= 300) blockMessage = it },
+                    label = { Text("Mensaje para el dueño (opcional)") },
+                    placeholder = { Text("Ej: Cuota vencida de mayo") },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("block_payment_message_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmBlock(blockMessage) },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_block_payment_button")
+            ) {
+                Text("Bloquear", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_block_payment_button")
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun RegisterStorePaymentDialog(
+    store: StoreSummary,
+    onDismiss: () -> Unit,
+    onSavePayment: (amount: Double, paidAtMs: Long, days: Int, note: String) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")) }
+    val todayLabel = remember { dateFormatter.format(System.currentTimeMillis()) }
+
+    var amountText by remember(store.id) { mutableStateOf("") }
+    var dateText by remember(store.id) { mutableStateOf(todayLabel) }
+    var daysText by remember(store.id) { mutableStateOf("30") }
+    var noteText by remember(store.id) { mutableStateOf("") }
+    var validationError by remember(store.id) { mutableStateOf<String?>(null) }
+
+    val parsedDays = daysText.trim().toIntOrNull()?.coerceIn(1, 3650) ?: 30
+    val previewExpiryMs = remember(store.expiresAtMs, parsedDays) {
+        calculateRenewalExpiresAtMs(store.expiresAtMs, parsedDays)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Payments, contentDescription = null, tint = EmeraldDeep)
+                Text(
+                    text = "Registrar pago",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Tienda: ${store.name}",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it; validationError = null },
+                    label = { Text("Monto pagado ($)") },
+                    placeholder = { Text("Ej: 15000") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_amount_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = dateText,
+                        onValueChange = { dateText = it; validationError = null },
+                        label = { Text("Fecha (dd/MM/yyyy)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("payment_date_input")
+                    )
+                    OutlinedButton(
+                        onClick = { dateText = dateFormatter.format(System.currentTimeMillis()) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("payment_date_today_chip")
+                    ) {
+                        Text("Hoy", fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedTextField(
+                    value = daysText,
+                    onValueChange = { daysText = it.filter(Char::isDigit).take(4); validationError = null },
+                    label = { Text("Días renovados") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_days_input")
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(30, 60, 90).forEach { preset ->
+                        FilterChip(
+                            selected = daysText == preset.toString(),
+                            onClick = { daysText = preset.toString() },
+                            label = { Text("+$preset d", fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("payment_days_preset_$preset")
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { if (it.length <= 300) noteText = it },
+                    label = { Text("Nota (opcional)") },
+                    placeholder = { Text("Ej: Transferencia Mercado Pago") },
+                    maxLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_note_input")
+                )
+                Surface(
+                    color = EmeraldDeep.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nuevo vencimiento estimado: ${formatShortDate(previewExpiryMs)} (reactiva y desbloquea la tienda)",
+                        color = EmeraldDeep,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                validationError?.let { err ->
+                    Text(text = err, color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amount = amountText.trim().replace(",", ".").toDoubleOrNull()
+                    val days = daysText.trim().toIntOrNull()
+                    val parsedDateMs = runCatching {
+                        dateFormatter.parse(dateText.trim())?.time
+                    }.getOrNull()
+                    when {
+                        amount == null || amount < 0.0 ->
+                            validationError = "Ingresá un monto válido (0 o mayor)."
+                        days == null || days <= 0 ->
+                            validationError = "Ingresá al menos 1 día renovado."
+                        parsedDateMs == null ->
+                            validationError = "Usá el formato dd/MM/yyyy para la fecha."
+                        else -> onSavePayment(amount, parsedDateMs, days, noteText)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_register_payment_button")
+            ) {
+                Text("Guardar pago", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_register_payment_button")
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun SolicitudRetryBannerCard(
+    retryState: SolicitudActionRetryState,
+    inFlight: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val brand = LocalKazitaBrand.current
+    val (stepLabel, exactError) = when (retryState) {
+        SolicitudActionRetryState.Idle -> return
+        is SolicitudActionRetryState.ApprovalStep1Failed -> retryState.stepLabel to retryState.exactError
+        is SolicitudActionRetryState.ApprovalStep2Failed -> retryState.stepLabel to retryState.exactError
+        is SolicitudActionRetryState.RejectionStep1Failed -> retryState.stepLabel to retryState.exactError
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CoralVibrant.copy(alpha = 0.10f)),
+        border = BorderStroke(1.2.dp, CoralVibrant.copy(alpha = 0.7f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("solicitud_retry_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = CoralVibrant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.solicitud_retry_banner_title),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = stepLabel,
+                        color = CoralVibrant,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Text(
+                text = exactError,
+                color = brand.textPrimary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.testTag("solicitud_retry_error_detail")
+            )
+            if (retryState is SolicitudActionRetryState.ApprovalStep2Failed) {
+                Text(
+                    text = "La tienda '${retryState.createdStore.name}' ya fue creada en el Paso 1; al reintentar solo se completará la solicitud sin duplicar la tienda.",
+                    color = brand.textMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onRetry,
+                    enabled = !inFlight,
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("retry_solicitud_step_button")
+                ) {
+                    if (inFlight) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.solicitud_retry_button),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !inFlight,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dismiss_solicitud_retry_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.solicitud_retry_dismiss_button),
+                        color = brand.textMuted,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoveOwnerBySuperuserDialog(
+    store: StoreSummary,
+    targetEmail: String,
+    ownerMembers: List<StoreMember>,
+    onDismiss: () -> Unit,
+    onConfirm: (replacementPrimaryEmail: String?) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val cleanTarget = normalizeGoogleEmail(targetEmail)
+    val isPrimary = cleanTarget == normalizeGoogleEmail(store.ownerEmail)
+    val remainingOwners = remember(store.ownerEmail, store.ownerEmails, cleanTarget) {
+        store.resolvedOwnerEmails().filterNot { it == cleanTarget }
+    }
+    var selectedReplacement by remember(cleanTarget, remainingOwners) {
+        mutableStateOf(remainingOwners.firstOrNull().orEmpty())
+    }
+    val canConfirm = remainingOwners.isNotEmpty() && (!isPrimary || selectedReplacement in remainingOwners)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text("Quitar dueño de ${store.name}", fontWeight = FontWeight.Bold, color = brand.textPrimary)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "¿Confirmás quitar al dueño $cleanTarget de '${store.name}'? Perderá acceso y su bloqueo en owner_claims se liberará.",
+                    color = brand.textSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.testTag("confirm_remove_owner_text")
+                )
+                if (isPrimary && remainingOwners.isNotEmpty()) {
+                    Text(
+                        text = "Es el dueño principal actual. Elegí qué dueño pasará a ser el dueño principal:",
+                        color = brand.errorRed,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                    remainingOwners.forEach { candidate ->
+                        val memberName = ownerMembers
+                            .firstOrNull { normalizeGoogleEmail(it.email) == candidate }
+                            ?.name
+                            ?.takeIf { it.isNotBlank() }
+                            ?: candidate.substringBefore("@")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedReplacement = candidate }
+                                .padding(vertical = 4.dp)
+                                .testTag("replacement_primary_option_$candidate")
+                        ) {
+                            RadioButton(
+                                selected = selectedReplacement == candidate,
+                                onClick = { selectedReplacement = candidate }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(memberName, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(candidate, color = brand.textSecondary, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                } else if (remainingOwners.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.superuser_min_one_owner_hint),
+                        color = brand.errorRed,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(if (isPrimary) selectedReplacement else null) },
+                enabled = canConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_remove_owner_button")
+            ) {
+                Text("Quitar dueño", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+
+
 

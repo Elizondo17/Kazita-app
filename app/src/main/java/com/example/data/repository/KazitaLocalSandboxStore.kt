@@ -10,6 +10,7 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
+import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.ui.theme.FontScaleLevel
@@ -27,7 +28,8 @@ data class SandboxSnapshot(
     val auditLogs: List<AuditLogEntry> = emptyList(),
     val solicitudes: List<AccessSolicitud> = emptyList(),
     val inboxNotices: List<SuperuserInboxNotice> = emptyList(),
-    val announcements: List<AppAnnouncementConfig> = emptyList()
+    val announcements: List<AppAnnouncementConfig> = emptyList(),
+    val storePayments: List<StorePayment> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
@@ -260,6 +262,11 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("expiresAtMs", st.expiresAtMs)
                     put("expiryNotice5dSentForMs", st.expiryNotice5dSentForMs)
                     put("expiryNotice3dSentForMs", st.expiryNotice3dSentForMs)
+                    put("blockedReason", st.blockedReason)
+                    put("blockedAtMs", st.blockedAtMs)
+                    put("blockMessage", st.blockMessage)
+                    put("lastPaymentAtMs", st.lastPaymentAtMs)
+                    put("lastPaymentAmount", st.lastPaymentAmount)
                     put("logoPresetId", st.logoPresetId)
                     put("customLogoUri", st.customLogoUri)
                     put("paletteId", st.paletteId)
@@ -453,6 +460,21 @@ class KazitaLocalSandboxStore(context: Context) {
                 })
             }
         })
+        root.put("storePayments", JSONArray().apply {
+            s.storePayments.forEach { p ->
+                put(JSONObject().apply {
+                    put("id", p.id)
+                    put("storeId", p.storeId)
+                    put("amount", p.amount)
+                    put("paidAtMs", p.paidAtMs)
+                    put("days", p.days)
+                    put("newExpiresAtMs", p.newExpiresAtMs)
+                    put("note", p.note)
+                    put("recordedByUid", p.recordedByUid)
+                    put("recordedByEmail", p.recordedByEmail)
+                })
+            }
+        })
         return root.toString()
     }
 
@@ -488,6 +510,11 @@ class KazitaLocalSandboxStore(context: Context) {
                 expiresAtMs = o.optLong("expiresAtMs", 0L),
                 expiryNotice5dSentForMs = o.optLong("expiryNotice5dSentForMs", 0L),
                 expiryNotice3dSentForMs = o.optLong("expiryNotice3dSentForMs", 0L),
+                blockedReason = o.optString("blockedReason", ""),
+                blockedAtMs = o.optLong("blockedAtMs", 0L),
+                blockMessage = o.optString("blockMessage", ""),
+                lastPaymentAtMs = o.optLong("lastPaymentAtMs", 0L),
+                lastPaymentAmount = o.optDouble("lastPaymentAmount", 0.0),
                 logoPresetId = o.optString("logoPresetId", "kazita_default"),
                 customLogoUri = o.optString("customLogoUri", ""),
                 paletteId = o.optString("paletteId", "modelo_5"),
@@ -700,6 +727,22 @@ class KazitaLocalSandboxStore(context: Context) {
             )
         }
 
+        val payArr = root.optJSONArray("storePayments") ?: JSONArray()
+        val storePayments = (0 until payArr.length()).map { i ->
+            val o = payArr.getJSONObject(i)
+            StorePayment(
+                id = o.getString("id"),
+                storeId = o.optString("storeId", ""),
+                amount = o.optDouble("amount", 0.0),
+                paidAtMs = o.optLong("paidAtMs", 0L),
+                days = o.optInt("days", 30),
+                newExpiresAtMs = o.optLong("newExpiresAtMs", 0L),
+                note = o.optString("note", ""),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", "")
+            )
+        }
+
         return SandboxSnapshot(
             stores = stores,
             members = members,
@@ -710,7 +753,8 @@ class KazitaLocalSandboxStore(context: Context) {
             auditLogs = auditLogs,
             solicitudes = solicitudes,
             inboxNotices = inbox,
-            announcements = announcements
+            announcements = announcements,
+            storePayments = storePayments
         )
     }
 }

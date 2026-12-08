@@ -20,8 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.LockClock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -31,9 +34,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -43,17 +49,28 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.formatShortDate
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
 @Composable
 fun PlanBlockedScreen(viewModel: KazitaViewModel) {
+    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val store by viewModel.activeStore.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
+    val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
 
-    val isSuspended = store?.active == false
+    val isPaymentBlocked = store?.isPaymentBlocked() == true
+    val isExpired = store?.isExpiredAt() == true
+    val isPaymentOrExpiryIssue = isPaymentBlocked || isExpired
+    val isArchivedOnly = store?.isArchivedOnly() == true
     val expiryText = store?.expiresAtMs?.takeIf { it > 0L }?.let { formatShortDate(it) }
+    val customBlockMessage = store?.blockMessage?.trim().orEmpty()
+    val blockedWhatsappUrl = remember(store, session, superuserWhatsapp) {
+        viewModel.buildBlockedStoreWhatsappUrl()
+    }
 
     Box(
         modifier = Modifier
@@ -93,23 +110,25 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                 }
 
                 Text(
-                    text = if (isSuspended) {
-                        stringResource(R.string.store_deactivated_message)
-                    } else {
-                        "Tu plan venció, contacta al soporte"
+                    text = when {
+                        isPaymentOrExpiryIssue -> stringResource(R.string.store_payment_blocked_message)
+                        isArchivedOnly -> stringResource(R.string.store_deactivated_message)
+                        else -> stringResource(R.string.store_deactivated_message)
                     },
                     color = brand.textPrimary,
-                    fontSize = 21.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("plan_blocked_title")
                 )
 
                 Text(
-                    text = if (isSuspended) {
-                        "El acceso a esta tienda, su equipo y su catálogo público fue pausado temporalmente sin borrar tus datos."
-                    } else {
-                        "El acceso a la aplicación, al catálogo público y a todas las funciones de la tienda está completamente bloqueado hasta regularizar o reactivar el plan."
+                    text = when {
+                        isPaymentOrExpiryIssue && customBlockMessage.isNotBlank() -> customBlockMessage
+                        isPaymentOrExpiryIssue ->
+                            "No podés registrar ventas ni editar el catálogo hasta regularizar el pago con el administrador."
+                        else ->
+                            "El acceso a esta tienda, su equipo y su catálogo público fue pausado temporalmente sin borrar tus datos."
                     },
                     color = brand.textSecondary,
                     fontSize = 13.sp,
@@ -133,10 +152,10 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                             fontSize = 14.sp
                         )
                         Text(
-                            text = if (isSuspended) {
-                                "Estado: Tienda archivada / desactivada por administración."
-                            } else {
-                                "Fecha de vencimiento: ${expiryText ?: "Vencida"}"
+                            text = when {
+                                isPaymentBlocked -> "Estado: Bloqueada por falta de pago."
+                                isExpired -> "Fecha de vencimiento: ${expiryText ?: "Vencida"}"
+                                else -> "Estado: Tienda archivada / desactivada por administración."
                             },
                             color = brand.textSecondary,
                             fontSize = 12.5.sp
@@ -152,6 +171,22 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp
                         )
+                    }
+                }
+
+                if (blockedWhatsappUrl != null && isPaymentOrExpiryIssue) {
+                    Button(
+                        onClick = { openSafeExternalUrl(context, blockedWhatsappUrl) },
+                        colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("plan_blocked_whatsapp_button")
+                    ) {
+                        Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Avisar por WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
 

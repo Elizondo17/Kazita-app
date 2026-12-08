@@ -25,6 +25,11 @@
         "expiresAtMs": { "type": "integer", "description": "Plan expiration timestamp in epoch milliseconds (0 means unlimited)" },
         "expiryNotice5dSentForMs": { "type": "integer", "description": "Deduplication marker for 5-day expiry push" },
         "expiryNotice3dSentForMs": { "type": "integer", "description": "Deduplication marker for 3-day expiry push" },
+        "blockedReason": { "type": "string", "description": "Reason store was deactivated (e.g., PAYMENT or empty for archived)" },
+        "blockedAtMs": { "type": "integer", "description": "Epoch timestamp when payment block was applied" },
+        "blockMessage": { "type": "string", "description": "Optional note shown to store team when blocked for payment" },
+        "lastPaymentAtMs": { "type": "integer", "description": "Epoch timestamp of most recent registered payment" },
+        "lastPaymentAmount": { "type": "number", "description": "Amount of most recent registered payment" },
         "logoPresetId": { "type": "string", "description": "Built-in logo preset identifier" },
         "customLogoUri": { "type": "string", "description": "Custom store logo URI or URL" },
         "paletteId": { "type": "string", "description": "Selected palette identifier" },
@@ -234,6 +239,7 @@
         "storeCode": { "type": "string" },
         "name": { "type": "string" },
         "active": { "type": "boolean" },
+        "blockedReason": { "type": "string" },
         "publicCatalogEnabled": { "type": "boolean" },
         "expiresAtMs": { "type": "integer" },
         "publicSellers": { "type": "object" },
@@ -632,7 +638,19 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "type": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "APP_UPDATE",
+            "SUPERUSER_GLOBAL",
+            "SUPERUSER_DIRECT",
+            "LEADER_COACHING",
+            "CATALOG_UPDATE",
+            "ASSIGNED_CONTACT",
+            "ACCESS_APPROVED",
+            "ACCESS_REJECTED"
+          ]
+        },
         "priority": { "type": "string" },
         "targetMode": { "type": "string", "enum": ["ALL", "USER"] },
         "targetEmail": { "type": "string" },
@@ -660,6 +678,33 @@
         "body",
         "read",
         "createdAtMs",
+        "createdAt"
+      ]
+    },
+    "StorePayment": {
+      "title": "StorePayment",
+      "description": "Immutable Superuser-only renewal payment record in stores/{storeId}/payments/{paymentId}.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "amount": { "type": "number" },
+        "paidAtMs": { "type": "integer" },
+        "days": { "type": "integer" },
+        "newExpiresAtMs": { "type": "integer" },
+        "note": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "recordedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId",
+        "amount",
+        "paidAtMs",
+        "days",
+        "newExpiresAtMs",
+        "note",
+        "recordedByUid",
+        "recordedByEmail",
         "createdAt"
       ]
     }
@@ -724,6 +769,10 @@
     "/stores/{storeId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Immutable store audit trail readable ONLY by Superuser"
+    },
+    "/stores/{storeId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/StorePayment" },
+      "description": "Store renewal payment history readable and writable ONLY by Superuser"
     },
     "/platform_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },

@@ -23,41 +23,61 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Help
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,11 +85,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,10 +101,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
+import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.sanitizeWhatsappNumber
 import com.example.ui.components.AnnouncementGateDialogOverlay
 import com.example.ui.components.KazitaTopHeader
 import com.example.ui.components.MandatoryUpdateBlockingScreen
+import com.example.ui.components.RemoteUpdateBannerCard
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LiveCatalogScreen
 import com.example.ui.screens.NewSaleScreen
@@ -97,6 +124,7 @@ import com.example.service.KazitaNotificationHelper
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.viewmodel.KazitaViewModel
 import kotlinx.coroutines.launch
@@ -185,6 +213,9 @@ fun KazitaAppRoot(
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
     val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
+    val remoteRecommendedBanner by viewModel.remoteRecommendedBanner.collectAsState()
+    val showOnboardingTour by viewModel.showOnboardingTour.collectAsState()
+    val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingSolicitudesCount by viewModel.pendingSolicitudesCount.collectAsState()
     val feedback by viewModel.actionFeedback.collectAsState()
     val brand = LocalKazitaBrand.current
@@ -196,6 +227,7 @@ fun KazitaAppRoot(
     var currentTabName by rememberSaveable { mutableStateOf(KazitaNavTab.DASHBOARD.name) }
     val currentTab = runCatching { KazitaNavTab.valueOf(currentTabName) }.getOrDefault(KazitaNavTab.DASHBOARD)
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showHelpScreen by rememberSaveable { mutableStateOf(false) }
 
     val sessionRouteKey = "${session?.uid.orEmpty()}|${session?.role?.name.orEmpty()}|${session?.activeStoreId.orEmpty()}|$showMasterPanel"
     var lastSessionRouteKey by rememberSaveable { mutableStateOf(sessionRouteKey) }
@@ -207,6 +239,7 @@ fun KazitaAppRoot(
     LaunchedEffect(Unit) {
         viewModel.refreshClock()
         viewModel.trySilentCloudSignIn()
+        viewModel.checkRemoteVersionIfNeeded()
     }
 
     LaunchedEffect(session?.isCloudAuthenticated) {
@@ -255,6 +288,7 @@ fun KazitaAppRoot(
         if (lastSessionRouteKey != sessionRouteKey) {
             lastSessionRouteKey = sessionRouteKey
             showSettingsScreen = false
+            showHelpScreen = false
             currentTabName = KazitaNavTab.DASHBOARD.name
             if (drawerState.isOpen) {
                 drawerState.close()
@@ -337,15 +371,17 @@ fun KazitaAppRoot(
         coroutineScope.launch { drawerState.close() }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && (showSettingsScreen || currentTab != KazitaNavTab.DASHBOARD)) {
-        if (showSettingsScreen) {
+    BackHandler(enabled = !drawerState.isOpen && (showHelpScreen || showSettingsScreen || currentTab != KazitaNavTab.DASHBOARD)) {
+        if (showHelpScreen) {
+            showHelpScreen = false
+        } else if (showSettingsScreen) {
             showSettingsScreen = false
         } else {
             currentTabName = KazitaNavTab.DASHBOARD.name
         }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER && !showMasterPanel && !showSettingsScreen && currentTab == KazitaNavTab.DASHBOARD) {
+    BackHandler(enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER && !showMasterPanel && !showSettingsScreen && !showHelpScreen && currentTab == KazitaNavTab.DASHBOARD) {
         viewModel.backToSuperuserMasterPanel()
     }
 
@@ -439,11 +475,12 @@ fun KazitaAppRoot(
                     )
 
                     KazitaNavTab.entries.forEach { tab ->
-                        val selected = !showSettingsScreen && currentTab == tab
+                        val selected = !showSettingsScreen && !showHelpScreen && currentTab == tab
                         NavigationDrawerItem(
                             selected = selected,
                             onClick = {
                                 showSettingsScreen = false
+                                showHelpScreen = false
                                 currentTabName = tab.name
                                 coroutineScope.launch { drawerState.close() }
                             },
@@ -469,8 +506,9 @@ fun KazitaAppRoot(
                     val settingsLabel = if (isManager) "Ajustes de Tienda" else "Mi Perfil y Preferencias"
                     val settingsIcon = if (isManager) Icons.Default.Settings else Icons.Default.Person
                     NavigationDrawerItem(
-                        selected = showSettingsScreen,
+                        selected = showSettingsScreen && !showHelpScreen,
                         onClick = {
+                            showHelpScreen = false
                             showSettingsScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -478,13 +516,33 @@ fun KazitaAppRoot(
                         label = {
                             Text(
                                 text = settingsLabel,
-                                fontWeight = if (showSettingsScreen) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (showSettingsScreen && !showHelpScreen) FontWeight.Bold else FontWeight.Medium
                             )
                         },
                         colors = drawerItemColors,
                         modifier = Modifier
                             .padding(horizontal = 12.dp, vertical = 2.dp)
                             .testTag("nav_tab_settings")
+                    )
+
+                    NavigationDrawerItem(
+                        selected = showHelpScreen,
+                        onClick = {
+                            showSettingsScreen = false
+                            showHelpScreen = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.AutoMirrored.Filled.Help, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_help),
+                                fontWeight = if (showHelpScreen) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_help")
                     )
 
                     if (currentUser.role == KazitaRole.SUPERUSER) {
@@ -569,36 +627,62 @@ fun KazitaAppRoot(
                 )
             }
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (showSettingsScreen) {
-                    StoreSettingsScreen(viewModel = viewModel)
-                } else {
-                    when (currentTab) {
-                        KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
-                            viewModel = viewModel,
-                            onNavigateNewSale = { currentTabName = KazitaNavTab.NEW_SALE.name },
-                            onNavigateLiveCatalog = { currentTabName = KazitaNavTab.CATALOG.name },
-                            onNavigateStock = { currentTabName = KazitaNavTab.STOCK.name },
-                            onNavigatePreOrders = { currentTabName = KazitaNavTab.PRE_ORDERS.name }
+                remoteRecommendedBanner?.let { banner ->
+                    RemoteUpdateBannerCard(
+                        remoteVersion = banner,
+                        onLater = { viewModel.dismissRemoteUpdateForSession() },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (showHelpScreen) {
+                        KazitaHelpScreen(
+                            superuserWhatsapp = superuserWhatsapp,
+                            storeName = activeStore?.name.orEmpty(),
+                            userEmail = currentUser.email,
+                            onBack = { showHelpScreen = false }
                         )
-                        KazitaNavTab.STOCK -> StockManagementScreen(viewModel = viewModel)
-                        KazitaNavTab.NEW_SALE -> NewSaleScreen(
-                            viewModel = viewModel,
-                            onSaleCompleted = { currentTabName = KazitaNavTab.DASHBOARD.name }
-                        )
-                        KazitaNavTab.CATALOG -> LiveCatalogScreen(
-                            viewModel = viewModel,
-                            onOpenSettings = { showSettingsScreen = true }
-                        )
-                        KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(viewModel = viewModel)
+                    } else if (showSettingsScreen) {
+                        StoreSettingsScreen(viewModel = viewModel)
+                    } else {
+                        when (currentTab) {
+                            KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
+                                viewModel = viewModel,
+                                onNavigateNewSale = { currentTabName = KazitaNavTab.NEW_SALE.name },
+                                onNavigateLiveCatalog = { currentTabName = KazitaNavTab.CATALOG.name },
+                                onNavigateStock = { currentTabName = KazitaNavTab.STOCK.name },
+                                onNavigatePreOrders = { currentTabName = KazitaNavTab.PRE_ORDERS.name },
+                                onNavigateSettings = {
+                                    showHelpScreen = false
+                                    showSettingsScreen = true
+                                }
+                            )
+                            KazitaNavTab.STOCK -> StockManagementScreen(viewModel = viewModel)
+                            KazitaNavTab.NEW_SALE -> NewSaleScreen(
+                                viewModel = viewModel,
+                                onSaleCompleted = { currentTabName = KazitaNavTab.DASHBOARD.name }
+                            )
+                            KazitaNavTab.CATALOG -> LiveCatalogScreen(
+                                viewModel = viewModel,
+                                onOpenSettings = { showSettingsScreen = true }
+                            )
+                            KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(viewModel = viewModel)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showOnboardingTour) {
+        OnboardingTourOverlay(
+            onCompleteOrSkip = { viewModel.completeOrSkipOnboardingTour() }
+        )
     }
 
     AnnouncementGateDialogOverlay(
@@ -606,3 +690,325 @@ fun KazitaAppRoot(
         onDismiss = { viewModel.dismissAnnouncement(it) }
     )
 }
+
+@Composable
+private fun OnboardingTourOverlay(
+    onCompleteOrSkip: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var stepIndex by rememberSaveable { mutableIntStateOf(0) }
+
+    BackHandler {
+        onCompleteOrSkip()
+    }
+
+    val slideIcon = when (stepIndex) {
+        0 -> Icons.Default.Storefront
+        1 -> Icons.Default.Inventory2
+        else -> Icons.Default.Share
+    }
+    val slideTitle = when (stepIndex) {
+        0 -> stringResource(R.string.onboarding_slide1_title)
+        1 -> stringResource(R.string.onboarding_slide2_title)
+        else -> stringResource(R.string.onboarding_slide3_title)
+    }
+    val slideBody = when (stepIndex) {
+        0 -> stringResource(R.string.onboarding_slide1_body)
+        1 -> stringResource(R.string.onboarding_slide2_body)
+        else -> stringResource(R.string.onboarding_slide3_body)
+    }
+
+    Surface(
+        color = brand.background,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("onboarding_tour_overlay")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.onboarding_step_indicator, stepIndex + 1),
+                    color = brand.textMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("onboarding_step_indicator")
+                )
+                TextButton(
+                    onClick = onCompleteOrSkip,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("onboarding_skip_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.onboarding_skip),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.2.dp, brand.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .background(brand.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = slideIcon,
+                            contentDescription = null,
+                            tint = brand.primaryContent,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                    Text(
+                        text = slideTitle,
+                        color = brand.textPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("onboarding_slide_title")
+                    )
+                    Text(
+                        text = slideBody,
+                        color = brand.textSecondary,
+                        fontSize = 14.5.sp,
+                        lineHeight = 21.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (idx in 0..2) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (idx == stepIndex) 10.dp else 8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (idx == stepIndex) brand.accent else brand.border)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (stepIndex > 0) {
+                    OutlinedButton(
+                        onClick = { stepIndex -= 1 },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .testTag("onboarding_prev_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.onboarding_prev),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (stepIndex < 2) {
+                            stepIndex += 1
+                        } else {
+                            onCompleteOrSkip()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 50.dp)
+                        .testTag(if (stepIndex < 2) "onboarding_next_button" else "onboarding_finish_button")
+                ) {
+                    Text(
+                        text = if (stepIndex < 2) {
+                            stringResource(R.string.onboarding_next)
+                        } else {
+                            stringResource(R.string.onboarding_finish)
+                        },
+                        color = brand.onAccent,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KazitaHelpScreen(
+    superuserWhatsapp: String,
+    storeName: String,
+    userEmail: String,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val faqs = listOf(
+        stringResource(R.string.help_faq_1_q) to stringResource(R.string.help_faq_1_a),
+        stringResource(R.string.help_faq_2_q) to stringResource(R.string.help_faq_2_a),
+        stringResource(R.string.help_faq_3_q) to stringResource(R.string.help_faq_3_a),
+        stringResource(R.string.help_faq_4_q) to stringResource(R.string.help_faq_4_a),
+        stringResource(R.string.help_faq_5_q) to stringResource(R.string.help_faq_5_a)
+    )
+    var expandedIndex by rememberSaveable { mutableIntStateOf(0) }
+
+    BackHandler(onBack = onBack)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brand.background)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("help_screen"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("help_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Volver",
+                    tint = brand.textPrimary
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.help_screen_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp
+                )
+                Text(
+                    text = stringResource(R.string.help_screen_subtitle),
+                    color = brand.textMuted,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+
+        faqs.forEachIndexed { idx, (question, answer) ->
+            val isExpanded = expandedIndex == idx
+            Card(
+                onClick = { expandedIndex = if (isExpanded) -1 else idx },
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, if (isExpanded) brand.primary else brand.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("help_faq_card_$idx")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = question,
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = brand.primaryContent
+                        )
+                    }
+                    if (isExpanded) {
+                        Text(
+                            text = answer,
+                            color = brand.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        val cleanDigits = sanitizeWhatsappNumber(superuserWhatsapp)
+        if (hasValidWhatsappNumber(cleanDigits)) {
+            Button(
+                onClick = {
+                    val msg = "¡Hola! 😊 Necesito ayuda con Kazita" +
+                        (if (storeName.isNotBlank()) " en *$storeName*" else "") +
+                        (if (userEmail.isNotBlank()) " ($userEmail)" else "") + "."
+                    val encoded = java.net.URLEncoder.encode(msg, "UTF-8").replace("+", "%20")
+                    openSafeExternalUrl(context, "https://wa.me/$cleanDigits?text=$encoded")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("help_talk_admin_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.help_talk_admin_button),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+

@@ -47,7 +47,8 @@ object KazitaNotificationHelper {
                 storeCode = store.effectiveStoreCode(),
                 expiresAtMs = store.expiresAtMs,
                 remainingDays = remaining,
-                milestoneDays = milestone
+                milestoneDays = milestone,
+                primaryOwnerEmail = store.ownerEmail
             )
         }.sortedBy { it.remainingDays }
     }
@@ -67,7 +68,8 @@ object KazitaNotificationHelper {
                     "Aviso de vencimiento (${warning.remainingDays}d): ${warning.storeName}"
                 }
                 val body = if (isSuperuser) {
-                    "La tienda ${warning.storeName} (${warning.storeCode}) vence el ${formatShortDate(warning.expiresAtMs)}."
+                    val primaryHint = warning.primaryOwnerEmail.takeIf { it.isNotBlank() }?.let { " • Principal: $it" }.orEmpty()
+                    "La tienda ${warning.storeName} (${warning.storeCode}) vence el ${formatShortDate(warning.expiresAtMs)}$primaryHint."
                 } else {
                     "El plan de ${warning.storeName} vence en ${warning.remainingDays} día(s) (${formatShortDate(warning.expiresAtMs)}). Contacta administración para renovar."
                 }

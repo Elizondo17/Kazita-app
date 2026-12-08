@@ -27,10 +27,7 @@ class KazitaExpiryCheckWorker(
         val firebaseUser = if (cloudRepo.isFirebaseAvailable()) cloudRepo.currentFirebaseUser() else null
         val isSuperuser = role == KazitaRole.SUPERUSER &&
             firebaseUser != null &&
-            (
-                firebaseUser.email?.trim()?.lowercase() == KazitaSampleData.SUPERUSER_EMAIL ||
-                    cloudRepo.hasSuperuserDocument(firebaseUser.uid)
-                )
+            cloudRepo.isCurrentUserAuthorizedSuperuser()
 
         // 1. Avisos de vencimiento (para dueños, admins y superusuario con sesión activa)
         val stores = if (localStore.isLastNotificationSessionCloud() && savedEmail.isNotBlank()) {

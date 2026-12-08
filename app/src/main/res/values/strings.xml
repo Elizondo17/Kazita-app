@@ -25,8 +25,9 @@
     <string name="battery_optimization_card_body">Como Kazita funciona sin servidor push, Android puede pausar las revisiones periódicas cada 15 minutos si la app tiene ahorro de batería. Para recibir avisos de nuevas solicitudes con la app cerrada, quita las restricciones de batería para Kazita.</string>
     <string name="battery_optimization_button">Abrir ajustes de batería</string>
 
-    <!-- Estado de tienda archivada / desactivada y mensajes de acceso -->
+    <!-- Estado de tienda archivada / desactivada / bloqueada por pago y mensajes de acceso -->
     <string name="store_deactivated_message">Esta tienda está desactivada. Hablá con el administrador.</string>
+    <string name="store_payment_blocked_message">Tu tienda está bloqueada por falta de pago. Comunicate con el administrador para regularizar.</string>
     <string name="store_expired_access_message">Esta tienda está vencida. Hablá con el administrador para renovar el plan.</string>
     <string name="store_inactive_access_message">Esta tienda está inactiva. Hablá con el administrador.</string>
     <string name="access_email_not_found_message">No encontramos el correo %1$s en ninguna tienda. Pedile al dueño o administrador que te agregue con ese correo exacto.</string>
@@ -34,4 +35,21 @@
     <string name="team_member_email_google_notice">Escribí el correo exacto de la cuenta de Google de la persona</string>
     <string name="invite_whatsapp_button">Invitar por WhatsApp</string>
     <string name="pending_auto_check_hint">Comprobando acceso automáticamente cada pocos segundos…</string>
+
+    <!-- Aprobación y rechazo de solicitudes en pasos independientes -->
+    <string name="solicitud_approved_notify_warning">Aprobada, pero no se pudo enviar el aviso</string>
+    <string name="solicitud_rejected_notify_warning">Rechazada, pero no se pudo enviar el aviso</string>
+    <string name="solicitud_retry_button">Reintentar</string>
+    <string name="solicitud_retry_dismiss_button">Cerrar</string>
+    <string name="solicitud_retry_banner_title">Acción incompleta en solicitud</string>
+
+    <!-- Gestión de múltiples dueños y dueño principal -->
+    <string name="team_add_owner_button">Agregar dueño (%1$d/%2$d)</string>
+    <string name="team_owners_quota_full_message">Cupo de dueños lleno (%1$d de %2$d). Contactá al Superusuario para ampliar el cupo.</string>
+    <string name="team_primary_owner_badge">Principal</string>
+    <string name="team_remove_member_confirm_with_email">¿Confirmás quitar a %1$s (%2$s, %3$s) de la tienda? Su cupo volverá a quedar disponible.</string>
+    <string name="superuser_owners_section_title">Dueños de la tienda (%1$d de %2$d)</string>
+    <string name="superuser_make_primary_button">Hacer principal</string>
+    <string name="superuser_remove_owner_button">Quitar dueño</string>
+    <string name="superuser_min_one_owner_hint">Debe quedar al menos 1 dueño en la tienda.</string>
 </resources>

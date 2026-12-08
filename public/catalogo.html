@@ -132,7 +132,8 @@
         missingStoreCode: "Ingresa un enlace con ?tienda=CODIGO para ver el catálogo público de la tienda.",
         notPublishedYet: "Catálogo todavía no publicado",
         storeInactive: "Catálogo no disponible",
-        storeExpired: "Catálogo no disponible: tienda vencida.",
+        storeBlockedPayment: "Catálogo no disponible por el momento",
+        storeExpired: "Catálogo no disponible por el momento",
         noVisibleProducts: "Sin productos visibles",
         noFilterMatches: "No hay productos que coincidan con tu búsqueda o categoría.",
         loadErrorPrefix: "No se pudo cargar"
@@ -608,7 +609,13 @@
           debugState.docExists = "Sí";
           debugState.itemsArrayPresent = Array.isArray(activeStore.items);
 
+          var blockedReason = String(activeStore.blockedReason || "").trim().toUpperCase();
           var isExpired = Number(activeStore.expiresAtMs || 0) > 0 && Date.now() > Number(activeStore.expiresAtMs);
+          if (activeStore.active === false && blockedReason === "PAYMENT") {
+            debugState.errorExacto = "Tienda bloqueada por falta de pago (blockedReason=PAYMENT)";
+            renderBlocked(CATALOG_MESSAGES.storeBlockedPayment);
+            return;
+          }
           if (activeStore.active === false) {
             debugState.errorExacto = "Tienda archivada o desactivada (active=false)";
             renderBlocked(CATALOG_MESSAGES.storeInactive);
