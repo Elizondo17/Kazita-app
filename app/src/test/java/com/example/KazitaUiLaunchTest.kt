@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -896,5 +897,137 @@ class KazitaUiLaunchTest {
         assertEquals(1, vm.stores.value.first { it.id == modaId }.currentOwnersCount)
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun workstreamsABCD_receiptsClosingReceivablesPartialCollectionsAndOfflineUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+
+        // 1) Workstream D: Offline status chip visible when offline
+        composeRule.runOnUiThread { vm.setOfflineForTesting(true) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("offline_status_chip").assertIsDisplayed()
+        composeRule.runOnUiThread { vm.setOfflineForTesting(false) }
+        composeRule.waitForIdle()
+
+        // 2) Workstreams C + A: NewSaleScreen partial sale + inline client creation + Share Receipt Dialog
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_new_sale").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val firstProduct = vm.activeStoreProducts.value.first { it.stock > 0 }
+        composeRule.onNodeWithTag("sale_products_lazy_column")
+            .performScrollToNode(hasTestTag("sale_product_card_${firstProduct.id}"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_plus_${firstProduct.id}").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sale_payment_status_parcial").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_partial_amount_input").performScrollTo().performTextReplacement("500")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sale_add_inline_client_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("client_name_input").performTextInput("Elena UI")
+        composeRule.onNodeWithTag("client_contact_input").performTextInput("+5491155550000")
+        composeRule.onNodeWithTag("save_client_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("confirm_sale_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // Last completed sale banner + ShareReceiptDialog with WhatsApp & PDF buttons
+        composeRule.onNodeWithTag("last_sale_receipt_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("share_last_sale_receipt_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("receipt_share_whatsapp_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("receipt_share_pdf_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
+
+        // 3) Workstream B: Daily Closing screen + period chips + hidden profit omits card cleanly without dots
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_daily_closing").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("daily_closing_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("closing_period_today").assertIsDisplayed()
+        composeRule.onNodeWithTag("closing_period_yesterday").assertIsDisplayed()
+        composeRule.onNodeWithTag("closing_period_week").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("daily_closing_screen")
+            .performScrollToNode(hasTestTag("closing_net_profit_card"))
+        composeRule.onNodeWithTag("closing_net_profit_card").assertIsDisplayed()
+
+        composeRule.runOnUiThread { vm.setSensitiveValuesHidden(true) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("closing_net_profit_card").assertDoesNotExist()
+        assertEquals(0, composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().size)
+        composeRule.runOnUiThread { vm.setSensitiveValuesHidden(false) }
+        composeRule.waitForIdle()
+
+        // 4) Workstream C: Accounts Receivable screen -> collect partial amount & void payment
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_accounts_receivable").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val elenaClient = vm.activeReceivableRows.value.first { it.client.name == "Elena UI" }.client
+        composeRule.onNodeWithTag("accounts_receivable_screen")
+            .performScrollToNode(hasTestTag("receivable_card_${elenaClient.id}"))
+        composeRule.onNodeWithTag("receivable_card_${elenaClient.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("receivable_collect_${elenaClient.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("collection_amount_input").performScrollTo().performTextReplacement("200")
+        composeRule.onNodeWithTag("confirm_collection_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("receivable_history_${elenaClient.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        val paymentId = vm.salePayments.value.first { !it.isVoidEntry }.id
+        composeRule.onNodeWithTag("void_payment_$paymentId").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
+
+        // 5) Workstream D: Failed offline batch card renders on NewSaleScreen
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_new_sale").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread {
+            vm.saleBatchCommitOverrideForTesting = { _, _ -> Result.failure(IllegalStateException("Fallo offline UI")) }
+        }
+        composeRule.onNodeWithTag("sale_products_lazy_column")
+            .performScrollToNode(hasTestTag("sale_product_card_${firstProduct.id}"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_plus_${firstProduct.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_sale_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val failedRec = vm.failedOfflineSales.value.first()
+        composeRule.onNodeWithTag("failed_sale_card_${failedRec.localId}").assertIsDisplayed()
+        composeRule.onNodeWithTag("failed_sale_dismiss_${failedRec.localId}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("failed_sale_card_${failedRec.localId}").fetchSemanticsNodes().size)
+
+        composeRule.runOnUiThread {
+            vm.saleBatchCommitOverrideForTesting = null
+            vm.resetPrototypeSampleData()
+        }
     }
 }

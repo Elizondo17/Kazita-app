@@ -154,10 +154,7 @@ service cloud.firestore {
       let n = items.size();
       return (n > 0 && items[0] is string && items[0].lower() == lowerEmail) ||
              (n > 1 && items[1] is string && items[1].lower() == lowerEmail) ||
-             (n > 2 && items[2] is string && items[2].lower() == lowerEmail) ||
-             (n > 3 && items[3] is string && items[3].lower() == lowerEmail) ||
-             (n > 4 && items[4] is string && items[4].lower() == lowerEmail) ||
-             (n > 5 && items[5] is string && items[5].lower() == lowerEmail);
+             (n > 2 && items[2] is string && items[2].lower() == lowerEmail);
     }
 
     function emailExactInList(s, listKey, lowerEmail, origEmail) {
@@ -166,7 +163,7 @@ service cloud.firestore {
     }
 
     function emailMatchInList(s, listKey, lowerEmail, origEmail) {
-      return (listKey in s) && (s[listKey] is list) &&
+      return (listKey in s) && (s[listKey] is list) && s[listKey].size() > 0 &&
              (lowerEmail in s[listKey] ||
               origEmail in s[listKey] ||
               listHasEmailIgnoreCase(s[listKey], lowerEmail));
@@ -263,6 +260,32 @@ service cloud.firestore {
       return isSignedIn() &&
              isActiveStore(storeId) &&
              emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email);
+    }
+
+    function isActiveStoreTeamMemberData(s) {
+      let email = authEmail();
+      return isStoreNotExpiredData(s) &&
+             (emailMatchInList(s, 'sellerEmails', email, request.auth.token.email) ||
+              isStoreManagerInData(s, email));
+    }
+
+    function isActiveStoreTeamMember(storeId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             isActiveStoreTeamMemberData(storeDoc(storeId));
+    }
+
+    function isActiveStoreManagerOrFlagData(s, flag) {
+      let email = authEmail();
+      return isStoreNotExpiredData(s) &&
+             ((flag && emailMatchInList(s, 'sellerEmails', email, request.auth.token.email)) ||
+              isStoreManagerInData(s, email));
+    }
+
+    function isActiveStoreManagerOrFlag(storeId, flag) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/stores/$(storeId)) &&
+             isActiveStoreManagerOrFlagData(storeDoc(storeId), flag);
     }
 
     function validStoreUpdateTimestamp() {
@@ -751,18 +774,89 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary',
-               'totalAmount', 'sellerProfitEarned', 'createdAtMs',
+               'lineItems', 'totalAmount',
+               'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending',
+               'clientId', 'clientName', 'clientPhone',
+               'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
+             !('unitCost' in data) &&
+             !('costo' in data) &&
              data.storeId is string && data.storeId == storeId &&
              data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 80 &&
              data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
              data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
              data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 240 &&
+             (!('lineItems' in data) ||
+              (data.lineItems is list && data.lineItems.size() <= 100 &&
+               (data.lineItems.size() == 0 ||
+                (data.lineItems[0] is map &&
+                 'productId' in data.lineItems[0] &&
+                 'productName' in data.lineItems[0] &&
+                 'quantity' in data.lineItems[0] &&
+                 'unitPrice' in data.lineItems[0] &&
+                 'subtotal' in data.lineItems[0] &&
+                 !('unitCost' in data.lineItems[0]) &&
+                 !('costo' in data.lineItems[0]))))) &&
              data.totalAmount is number && data.totalAmount >= 0 &&
+             (!('paymentMethodRaw' in data) || data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO']) &&
+             (!('paymentStatusRaw' in data) || data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
+             (!('amountPaid' in data) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= data.totalAmount + 0.01)) &&
+             (!('balancePending' in data) || (data.balancePending is number && data.balancePending >= 0 && data.balancePending <= data.totalAmount + 0.01)) &&
+             (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 120)) &&
+             (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 80)) &&
+             (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
              data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
+             (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSalePaymentDoc(data, storeId, saleId) {
+      return data.keys().hasAll([
+               'storeId', 'saleId', 'clientId', 'saleSellerEmail', 'entryType',
+               'amount', 'paymentMethodRaw', 'note', 'voidedPaymentId',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'saleId', 'clientId', 'saleSellerEmail', 'entryType',
+               'amount', 'paymentMethodRaw', 'note', 'voidedPaymentId',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             !('unitCost' in data) &&
+             !('costo' in data) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.saleId is string && data.saleId == saleId &&
+             data.clientId is string && data.clientId.size() <= 120 &&
+             data.saleSellerEmail is string && data.saleSellerEmail.size() >= 5 && data.saleSellerEmail.size() <= 120 &&
+             data.entryType in ['PAYMENT', 'VOID'] &&
+             data.amount is number && data.amount > 0 &&
+             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             data.note is string && data.note.size() <= 200 &&
+             data.voidedPaymentId is string && data.voidedPaymentId.size() <= 120 &&
+             data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
+             data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
+             data.recordedByName is string && data.recordedByName.size() <= 60 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidDailySummaryDoc(data, storeId, dayKey) {
+      return data.keys().hasAll(['storeId', 'dayKey', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'storeId', 'dayKey', 'salesCount', 'totalSold', 'totalCollected',
+               'totalCreditCreated', 'collectionsRecovered', 'updatedAtMs', 'updatedAt'
+             ]) &&
+             dayKey.matches('^[0-9]{8}$') &&
+             data.storeId is string && data.storeId == storeId &&
+             data.dayKey is string && data.dayKey == dayKey &&
+             (!('salesCount' in data) || (data.salesCount is int && data.salesCount >= 0)) &&
+             (!('totalSold' in data) || (data.totalSold is number && data.totalSold >= 0)) &&
+             (!('totalCollected' in data) || (data.totalCollected is number && data.totalCollected >= 0)) &&
+             (!('totalCreditCreated' in data) || (data.totalCreditCreated is number && data.totalCreditCreated >= 0)) &&
+             (!('collectionsRecovered' in data) || (data.collectionsRecovered is number)) &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -821,7 +915,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
-               'name', 'contact', 'notes', 'preOrderCount', 'lastOrderAtMs',
+               'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'lastOrderAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
@@ -835,6 +929,7 @@ service cloud.firestore {
              data.contact is string && data.contact.size() <= 40 &&
              data.notes is string && data.notes.size() <= 300 &&
              data.preOrderCount is int && data.preOrderCount >= 0 &&
+             (!('creditBalance' in data) || (data.creditBalance is number && data.creditBalance >= -0.01)) &&
              data.lastOrderAtMs is int && data.lastOrderAtMs >= 0 &&
              data.reassignedBy is string && data.reassignedBy.size() <= 120 &&
              data.reassignedAtMs is int && data.reassignedAtMs >= 0 &&
@@ -1148,6 +1243,9 @@ service cloud.firestore {
                            (isActiveStoreAdminOnly(storeId) && request.resource.data.allowPreOrderWithoutStock == false)
                          );
         allow update: if isValidId(productId) &&
+                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'stock', 'inStock', 'updatedAt', 'updatedAtMs'
+                         ]) &&
                          isValidProductDoc(request.resource.data, storeId) &&
                          request.resource.data.storeId == resource.data.storeId &&
                          request.resource.data.createdAt == resource.data.createdAt &&
@@ -1161,17 +1259,21 @@ service cloud.firestore {
                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                            'stock', 'inStock', 'updatedAt', 'updatedAtMs'
                          ]) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['stock', 'updatedAt']) &&
                          resource.data.active == true &&
-                         resource.data.visible == true &&
                          request.resource.data.stock is int &&
                          request.resource.data.stock < resource.data.stock &&
                          request.resource.data.stock >= 0 &&
-                         request.resource.data.inStock == (request.resource.data.stock > 0) &&
-                         request.resource.data.updatedAtMs is int &&
-                         request.resource.data.updatedAtMs >= 0 &&
+                         (!('inStock' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          request.resource.data.inStock == (request.resource.data.stock > 0)) &&
+                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
                          request.resource.data.updatedAt is timestamp &&
                          request.resource.data.updatedAt <= request.time &&
-                         isActiveStoreSellerOnly(storeId);
+                         (
+                           isSuper() ||
+                           isActiveStoreManagerOrFlag(storeId, resource.data.visible == true)
+                         );
         allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
 
         match /private/{docId} {
@@ -1195,9 +1297,49 @@ service cloud.firestore {
         allow create: if isValidId(saleId) &&
                          isValidSaleDoc(request.resource.data, storeId) &&
                          (isSuper() ||
-                          isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerList(storeId) && request.resource.data.sellerEmail == authEmail()));
-        allow update, delete: if false;
+                          isActiveStoreManagerOrFlag(storeId, request.resource.data.sellerEmail == authEmail()));
+        allow update: if isValidId(saleId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt'
+                         ]) &&
+                         request.resource.data.amountPaid is number &&
+                         request.resource.data.amountPaid >= 0 &&
+                         request.resource.data.amountPaid <= resource.data.totalAmount + 0.01 &&
+                         request.resource.data.balancePending is number &&
+                         request.resource.data.balancePending >= 0 &&
+                         request.resource.data.balancePending <= resource.data.totalAmount + 0.01 &&
+                         request.resource.data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE'] &&
+                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         (isSuper() ||
+                          isActiveStoreManagerOrFlag(storeId, resource.data.sellerEmail == authEmail()));
+        allow delete: if isSuper();
+
+        match /payments/{paymentId} {
+          allow get, list: if isSuper() ||
+                              isActiveStoreManagerOrFlag(storeId, resource.data.saleSellerEmail == authEmail());
+          allow create: if isValidId(paymentId) &&
+                           isValidSalePaymentDoc(request.resource.data, storeId, saleId) &&
+                           (
+                             (request.resource.data.entryType == 'PAYMENT' &&
+                              (isSuper() ||
+                               isActiveStoreManagerOrFlag(storeId, request.resource.data.saleSellerEmail == authEmail()))) ||
+                             (request.resource.data.entryType == 'VOID' &&
+                              request.resource.data.voidedPaymentId.size() >= 1 &&
+                              (isSuper() || isActiveStoreManager(storeId)))
+                           );
+          allow update: if false;
+          allow delete: if isSuper();
+        }
+      }
+
+      match /daily/{dayKey} {
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow create, update: if isValidDailySummaryDoc(request.resource.data, storeId, dayKey) &&
+                                 (isSuper() || isActiveStoreTeamMember(storeId));
+        allow delete: if isSuper();
       }
 
       match /pre_orders/{preOrderId} {
@@ -1238,17 +1380,40 @@ service cloud.firestore {
                            request.resource.data.createdBy == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(clientId) &&
-                         isValidClientDoc(request.resource.data, storeId) &&
-                         request.resource.data.storeId == resource.data.storeId &&
-                         request.resource.data.createdAt == resource.data.createdAt &&
-                         (isSuper() ||
-                          isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerList(storeId) &&
-                           isSellerOwnerOfClient(resource.data) &&
-                           request.resource.data.createdBy == resource.data.createdBy &&
-                           request.resource.data.vendedorId == resource.data.vendedorId &&
-                           request.resource.data.sellerEmail == resource.data.sellerEmail &&
-                           request.resource.data.sellerId == resource.data.sellerId));
+                         (
+                           (
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               'creditBalance', 'lastOrderAtMs', 'updatedAtMs', 'updatedAt'
+                             ]) &&
+                             'creditBalance' in request.resource.data.diff(resource.data).affectedKeys() &&
+                             request.resource.data.creditBalance is number &&
+                             request.resource.data.creditBalance >= -0.01 &&
+                             (!('lastOrderAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.lastOrderAtMs is int && request.resource.data.lastOrderAtMs >= 0)) &&
+                             (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
+                             request.resource.data.updatedAt is timestamp &&
+                             request.resource.data.updatedAt <= request.time &&
+                             (isSuper() ||
+                              isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(resource.data)))
+                           ) ||
+                           (
+                             !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               'creditBalance', 'lastOrderAtMs', 'updatedAtMs', 'updatedAt'
+                             ]) &&
+                             isValidClientDoc(request.resource.data, storeId) &&
+                             request.resource.data.storeId == resource.data.storeId &&
+                             request.resource.data.createdAt == resource.data.createdAt &&
+                             (isSuper() ||
+                              isActiveStoreManager(storeId) ||
+                              (isActiveStoreSellerList(storeId) &&
+                               isSellerOwnerOfClient(resource.data) &&
+                               request.resource.data.createdBy == resource.data.createdBy &&
+                               request.resource.data.vendedorId == resource.data.vendedorId &&
+                               request.resource.data.sellerEmail == resource.data.sellerEmail &&
+                               request.resource.data.sellerId == resource.data.sellerId))
+                           )
+                         );
         allow delete: if isValidId(clientId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||

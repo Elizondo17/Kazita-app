@@ -15,4 +15,7 @@
     <cache-path
         name="catalog_pdfs"
         path="catalog_pdfs/" />
+    <cache-path
+        name="receipt_pdfs"
+        path="receipt_pdfs/" />
 </paths>

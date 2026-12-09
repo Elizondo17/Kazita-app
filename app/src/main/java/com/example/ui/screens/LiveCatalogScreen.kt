@@ -326,6 +326,7 @@ fun LiveCatalogScreen(
                                     onClick = {
                                         val shareMsg = viewModel.buildCatalogShareText(currentStore, selectedSeller)
                                         sharePlainText(context, shareMsg, "Compartir enlace del catálogo")
+                                        viewModel.markCatalogSharedAction()
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.surface.copy(alpha = 0.22f)),
                                     shape = RoundedCornerShape(10.dp),
@@ -377,6 +378,7 @@ fun LiveCatalogScreen(
                                                 if (shareMsg.isNotBlank()) {
                                                     val waTarget = if (selectedSeller.showContactInCatalog) selectedSeller.whatsappPhone else ""
                                                     openWhatsAppChat(context, waTarget, shareMsg)
+                                                    viewModel.markCatalogSharedAction()
                                                 }
                                             },
                                             border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),

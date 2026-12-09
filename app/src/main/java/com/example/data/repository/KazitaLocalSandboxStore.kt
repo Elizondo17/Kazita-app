@@ -1,6 +1,12 @@
 package com.example.data.repository
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
@@ -8,15 +14,32 @@ import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.PendingOfflineSaleLine
+import com.example.data.model.PendingOfflineSaleRecord
+import com.example.data.model.RemoteVersionInfo
+import com.example.data.model.RemoteVersionParser
+import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
+import com.example.data.model.SalePaymentMethod
+import com.example.data.model.SalePaymentRecord
+import com.example.data.model.SalePaymentStatus
+import com.example.data.model.SaleReceiptLine
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.VERSION_CHECK_CACHE_TTL_MS
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+private val Context.kazitaUserPrefsDataStore by preferencesDataStore(name = "kazita_user_prefs_v1")
 
 data class SandboxSnapshot(
     val stores: List<StoreSummary>,
@@ -29,7 +52,9 @@ data class SandboxSnapshot(
     val solicitudes: List<AccessSolicitud> = emptyList(),
     val inboxNotices: List<SuperuserInboxNotice> = emptyList(),
     val announcements: List<AppAnnouncementConfig> = emptyList(),
-    val storePayments: List<StorePayment> = emptyList()
+    val storePayments: List<StorePayment> = emptyList(),
+    val salePayments: List<SalePaymentRecord> = emptyList(),
+    val pendingOfflineSales: List<PendingOfflineSaleRecord> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
@@ -220,7 +245,10 @@ class KazitaLocalSandboxStore(context: Context) {
         auditLogs = KazitaSampleData.initialAuditLogs(),
         solicitudes = emptyList(),
         inboxNotices = emptyList(),
-        announcements = emptyList()
+        announcements = emptyList(),
+        storePayments = emptyList(),
+        salePayments = emptyList(),
+        pendingOfflineSales = emptyList()
     )
 
     fun saveSnapshot(snapshot: SandboxSnapshot) {
@@ -230,11 +258,93 @@ class KazitaLocalSandboxStore(context: Context) {
         }
     }
 
+    fun savePendingOfflineSales(items: List<PendingOfflineSaleRecord>) {
+        runCatching {
+            val arr = JSONArray().apply {
+                items.forEach { rec ->
+                    put(encodePendingOfflineSale(rec))
+                }
+            }
+            prefs.edit().putString("pending_offline_sales_json", arr.toString()).apply()
+        }
+    }
+
+    fun loadPendingOfflineSales(): List<PendingOfflineSaleRecord> {
+        val raw = prefs.getString("pending_offline_sales_json", null) ?: return emptyList()
+        return runCatching { decodePendingOfflineSales(JSONArray(raw)) }.getOrElse { emptyList() }
+    }
+
     fun resetToSampleData(): SandboxSnapshot {
         val fresh = defaultSnapshot()
         prefs.edit().clear().commit()
         return fresh
     }
+
+    private fun encodePendingOfflineSale(rec: PendingOfflineSaleRecord): JSONObject =
+        JSONObject().apply {
+            put("localId", rec.localId)
+            put("storeId", rec.storeId)
+            put("clientId", rec.clientId)
+            put("clientName", rec.clientName)
+            put("clientPhone", rec.clientPhone)
+            put("paymentMethodRaw", rec.paymentMethodRaw)
+            put("paymentStatusRaw", rec.paymentStatusRaw)
+            put("amountPaid", rec.amountPaid)
+            put("sellerId", rec.sellerId)
+            put("sellerEmail", rec.sellerEmail)
+            put("sellerName", rec.sellerName)
+            put("totalAmount", rec.totalAmount)
+            put("sellerProfitEarned", rec.sellerProfitEarned)
+            put("createdAtMs", rec.createdAtMs)
+            put("errorMessage", rec.errorMessage)
+            put("retryCount", rec.retryCount)
+            put("lines", JSONArray().apply {
+                rec.lines.forEach { line ->
+                    put(JSONObject().apply {
+                        put("productId", line.productId)
+                        put("productName", line.productName)
+                        put("quantity", line.quantity)
+                        put("unitPrice", line.unitPrice)
+                        put("sellerProfitPerUnit", line.sellerProfitPerUnit)
+                    })
+                }
+            })
+        }
+
+    private fun decodePendingOfflineSales(arr: JSONArray): List<PendingOfflineSaleRecord> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val linesArr = o.optJSONArray("lines") ?: JSONArray()
+            val lines = (0 until linesArr.length()).mapNotNull { li ->
+                val lo = linesArr.optJSONObject(li) ?: return@mapNotNull null
+                PendingOfflineSaleLine(
+                    productId = lo.optString("productId", ""),
+                    productName = lo.optString("productName", ""),
+                    quantity = lo.optInt("quantity", 1),
+                    unitPrice = lo.optDouble("unitPrice", 0.0),
+                    sellerProfitPerUnit = lo.optDouble("sellerProfitPerUnit", 0.0)
+                )
+            }
+            PendingOfflineSaleRecord(
+                localId = o.optString("localId", ""),
+                storeId = o.optString("storeId", ""),
+                clientId = o.optString("clientId", ""),
+                clientName = o.optString("clientName", ""),
+                clientPhone = o.optString("clientPhone", ""),
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                paymentStatusRaw = o.optString("paymentStatusRaw", SalePaymentStatus.PAGADA.name),
+                amountPaid = o.optDouble("amountPaid", 0.0),
+                lines = lines,
+                sellerId = o.optString("sellerId", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
+                sellerName = o.optString("sellerName", ""),
+                totalAmount = o.optDouble("totalAmount", 0.0),
+                sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
+                createdAtMs = o.optLong("createdAtMs", 0L),
+                errorMessage = o.optString("errorMessage", ""),
+                retryCount = o.optInt("retryCount", 0)
+            )
+        }
 
     private fun encodeSnapshot(s: SandboxSnapshot): String {
         val root = JSONObject()
@@ -337,9 +447,28 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("sellerEmail", sa.sellerEmail)
                     put("sellerName", sa.sellerName)
                     put("itemsSummary", sa.itemsSummary)
+                    put("lineItems", JSONArray().apply {
+                        sa.lineItems.forEach { li ->
+                            put(JSONObject().apply {
+                                put("productId", li.productId)
+                                put("productName", li.productName)
+                                put("quantity", li.quantity)
+                                put("unitPrice", li.unitPrice)
+                                put("subtotal", li.subtotal)
+                            })
+                        }
+                    })
                     put("totalAmount", sa.totalAmount)
+                    put("paymentMethodRaw", sa.paymentMethodRaw)
+                    put("paymentStatusRaw", sa.paymentStatusRaw)
+                    put("amountPaid", sa.amountPaid)
+                    put("balancePending", sa.balancePending)
+                    put("clientId", sa.clientId)
+                    put("clientName", sa.clientName)
+                    put("clientPhone", sa.clientPhone)
                     put("sellerProfitEarned", sa.sellerProfitEarned)
                     put("createdAtMs", sa.createdAtMs)
+                    put("updatedAtMs", sa.updatedAtMs)
                 })
             }
         })
@@ -387,6 +516,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("contact", c.contact)
                     put("notes", c.notes)
                     put("preOrderCount", c.preOrderCount)
+                    put("creditBalance", c.creditBalance)
                     put("lastOrderAtMs", c.lastOrderAtMs)
                     put("reassignedBy", c.reassignedBy)
                     put("reassignedAtMs", c.reassignedAtMs)
@@ -474,6 +604,29 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("recordedByEmail", p.recordedByEmail)
                 })
             }
+        })
+        root.put("salePayments", JSONArray().apply {
+            s.salePayments.forEach { sp ->
+                put(JSONObject().apply {
+                    put("id", sp.id)
+                    put("storeId", sp.storeId)
+                    put("saleId", sp.saleId)
+                    put("clientId", sp.clientId)
+                    put("saleSellerEmail", sp.saleSellerEmail)
+                    put("entryType", sp.entryType)
+                    put("amount", sp.amount)
+                    put("paymentMethodRaw", sp.paymentMethodRaw)
+                    put("note", sp.note)
+                    put("voidedPaymentId", sp.voidedPaymentId)
+                    put("recordedByUid", sp.recordedByUid)
+                    put("recordedByEmail", sp.recordedByEmail)
+                    put("recordedByName", sp.recordedByName)
+                    put("createdAtMs", sp.createdAtMs)
+                })
+            }
+        })
+        root.put("pendingOfflineSales", JSONArray().apply {
+            s.pendingOfflineSales.forEach { po -> put(encodePendingOfflineSale(po)) }
         })
         return root.toString()
     }
@@ -591,6 +744,22 @@ class KazitaLocalSandboxStore(context: Context) {
         val salesArr = root.getJSONArray("sales")
         val sales = (0 until salesArr.length()).map { i ->
             val o = salesArr.getJSONObject(i)
+            val totalAmt = o.optDouble("totalAmount", 0.0)
+            val hasStatus = o.has("paymentStatusRaw")
+            val amountPaid = if (hasStatus) o.optDouble("amountPaid", totalAmt) else totalAmt
+            val balancePending = if (hasStatus) o.optDouble("balancePending", 0.0) else 0.0
+            val linesArr = o.optJSONArray("lineItems") ?: JSONArray()
+            val lines = (0 until linesArr.length()).mapNotNull { li ->
+                val lo = linesArr.optJSONObject(li) ?: return@mapNotNull null
+                SaleReceiptLine(
+                    productId = lo.optString("productId", ""),
+                    productName = lo.optString("productName", ""),
+                    quantity = lo.optInt("quantity", 1),
+                    unitPrice = lo.optDouble("unitPrice", 0.0),
+                    subtotal = lo.optDouble("subtotal", 0.0)
+                )
+            }
+            val createdMs = o.optLong("createdAtMs", 0L)
             KazitaSale(
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
@@ -598,9 +767,18 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerEmail = o.optString("sellerEmail", ""),
                 sellerName = o.optString("sellerName", ""),
                 itemsSummary = o.optString("itemsSummary", ""),
-                totalAmount = o.optDouble("totalAmount", 0.0),
+                lineItems = lines,
+                totalAmount = totalAmt,
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                paymentStatusRaw = o.optString("paymentStatusRaw", SalePaymentStatus.PAGADA.name),
+                amountPaid = amountPaid,
+                balancePending = balancePending,
+                clientId = o.optString("clientId", ""),
+                clientName = o.optString("clientName", ""),
+                clientPhone = o.optString("clientPhone", ""),
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
-                createdAtMs = o.optLong("createdAtMs", 0L)
+                createdAtMs = createdMs,
+                updatedAtMs = o.optLong("updatedAtMs", createdMs)
             )
         }
 
@@ -650,6 +828,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 contact = o.optString("contact", ""),
                 notes = o.optString("notes", ""),
                 preOrderCount = o.optInt("preOrderCount", 0),
+                creditBalance = o.optDouble("creditBalance", 0.0),
                 lastOrderAtMs = o.optLong("lastOrderAtMs", 0L),
                 reassignedBy = o.optString("reassignedBy", ""),
                 reassignedAtMs = o.optLong("reassignedAtMs", 0L),
@@ -743,6 +922,30 @@ class KazitaLocalSandboxStore(context: Context) {
             )
         }
 
+        val salePayArr = root.optJSONArray("salePayments") ?: JSONArray()
+        val salePayments = (0 until salePayArr.length()).map { i ->
+            val o = salePayArr.getJSONObject(i)
+            SalePaymentRecord(
+                id = o.getString("id"),
+                storeId = o.optString("storeId", ""),
+                saleId = o.optString("saleId", ""),
+                clientId = o.optString("clientId", ""),
+                saleSellerEmail = o.optString("saleSellerEmail", ""),
+                entryType = o.optString("entryType", SALE_PAYMENT_ENTRY_PAYMENT),
+                amount = o.optDouble("amount", 0.0),
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                note = o.optString("note", ""),
+                voidedPaymentId = o.optString("voidedPaymentId", ""),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                recordedByName = o.optString("recordedByName", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
+        val pendingOfflineArr = root.optJSONArray("pendingOfflineSales") ?: JSONArray()
+        val pendingOfflineSales = decodePendingOfflineSales(pendingOfflineArr)
+
         return SandboxSnapshot(
             stores = stores,
             members = members,
@@ -754,7 +957,127 @@ class KazitaLocalSandboxStore(context: Context) {
             solicitudes = solicitudes,
             inboxNotices = inbox,
             announcements = announcements,
-            storePayments = storePayments
+            storePayments = storePayments,
+            salePayments = salePayments,
+            pendingOfflineSales = pendingOfflineSales
         )
     }
+}
+
+class KazitaUserPreferencesDataStore(context: Context) {
+    private val appContext = context.applicationContext
+
+    private fun onboardingKey(uidOrEmail: String): Preferences.Key<Boolean> =
+        booleanPreferencesKey("onboarding_seen_${sanitizeKeyPart(uidOrEmail)}")
+
+    private fun checklistDismissedKey(uidOrEmail: String, storeId: String): Preferences.Key<Boolean> =
+        booleanPreferencesKey("checklist_dismissed_${sanitizeKeyPart(uidOrEmail)}_${sanitizeKeyPart(storeId)}")
+
+    private fun catalogPublishedKey(storeId: String): Preferences.Key<Boolean> =
+        booleanPreferencesKey("catalog_published_${sanitizeKeyPart(storeId)}")
+
+    private fun catalogSharedKey(uidOrEmail: String, storeId: String): Preferences.Key<Boolean> =
+        booleanPreferencesKey("catalog_shared_${sanitizeKeyPart(uidOrEmail)}_${sanitizeKeyPart(storeId)}")
+
+    private val versionJsonKey = stringPreferencesKey("remote_version_json")
+    private val versionCheckedAtKey = longPreferencesKey("remote_version_checked_at_ms")
+
+    private fun sanitizeKeyPart(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "anon" }
+
+    suspend fun hasSeenOnboarding(uidOrEmail: String): Boolean {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[onboardingKey(uidOrEmail)] == true
+    }
+
+    suspend fun markOnboardingSeen(uidOrEmail: String) {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[onboardingKey(uidOrEmail)] = true
+        }
+    }
+
+    suspend fun isChecklistDismissed(uidOrEmail: String, storeId: String): Boolean {
+        if (storeId.isBlank()) return false
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[checklistDismissedKey(uidOrEmail, storeId)] == true
+    }
+
+    suspend fun dismissChecklist(uidOrEmail: String, storeId: String) {
+        if (storeId.isBlank()) return
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[checklistDismissedKey(uidOrEmail, storeId)] = true
+        }
+    }
+
+    suspend fun hasPublishedCatalog(storeId: String): Boolean {
+        if (storeId.isBlank()) return false
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[catalogPublishedKey(storeId)] == true
+    }
+
+    suspend fun markCatalogPublished(storeId: String) {
+        if (storeId.isBlank()) return
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[catalogPublishedKey(storeId)] = true
+        }
+    }
+
+    suspend fun hasSharedCatalog(uidOrEmail: String, storeId: String): Boolean {
+        if (storeId.isBlank()) return false
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[catalogSharedKey(uidOrEmail, storeId)] == true
+    }
+
+    suspend fun markCatalogShared(uidOrEmail: String, storeId: String) {
+        if (storeId.isBlank()) return
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[catalogSharedKey(uidOrEmail, storeId)] = true
+        }
+    }
+
+    suspend fun loadCachedRemoteVersion(): Pair<RemoteVersionInfo?, Long> {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        val raw = prefs[versionJsonKey]
+        val ts = prefs[versionCheckedAtKey] ?: 0L
+        return RemoteVersionParser.parse(raw) to ts
+    }
+
+    suspend fun saveCachedRemoteVersion(rawJson: String, checkedAtMs: Long) {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[versionJsonKey] = rawJson
+            prefs[versionCheckedAtKey] = checkedAtMs
+        }
+    }
+
+    suspend fun clearAllForTesting() {
+        appContext.kazitaUserPrefsDataStore.edit { it.clear() }
+    }
+}
+
+object RemoteVersionHttpFetcher {
+    suspend fun fetch(
+        baseUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
+    ): Pair<String, RemoteVersionInfo>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = baseUrl.trim().ifBlank { KazitaSampleData.HOSTING_BASE_URL }.trimEnd('/')
+            val url = URL("$cleanBase/version.json")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@withContext null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val parsed = RemoteVersionParser.parse(body) ?: return@withContext null
+                body to parsed
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    fun isCacheValid(cachedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
+        cachedAtMs > 0L && (nowMs - cachedAtMs) in 0L until VERSION_CHECK_CACHE_TTL_MS
 }

@@ -29,6 +29,12 @@ import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSellerInfo
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
+import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
+import com.example.data.model.SALE_PAYMENT_ENTRY_VOID
+import com.example.data.model.SalePaymentMethod
+import com.example.data.model.SalePaymentRecord
+import com.example.data.model.SalePaymentStatus
+import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SellerCommission
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
@@ -47,6 +53,7 @@ import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.emailToClaimDocId
 import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
+import com.example.data.model.formatDayKey
 import com.example.data.model.generateRandomCode
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeGoogleEmail
@@ -67,6 +74,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Filter
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.WriteBatch
@@ -78,6 +88,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -85,7 +98,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,9 +135,25 @@ class KazitaFirestoreRepository(context: Context) {
 
     fun configuredDatabaseId(): String = appContext.getString(R.string.firestore_database_id)
 
+    private val _pendingSyncSaleIds = MutableStateFlow<Set<String>>(emptySet())
+    val pendingSyncSaleIds: StateFlow<Set<String>> = _pendingSyncSaleIds.asStateFlow()
+
+    private val _isFromCacheSnapshot = MutableStateFlow(false)
+    val isFromCacheSnapshot: StateFlow<Boolean> = _isFromCacheSnapshot.asStateFlow()
+
     private val db: FirebaseFirestore by lazy {
         val dbId = configuredDatabaseId()
-        FirebaseFirestore.getInstance(dbId)
+        val instance = FirebaseFirestore.getInstance(dbId)
+        runCatching {
+            val cacheSettings = PersistentCacheSettings.newBuilder()
+                .setSizeBytes(50L * 1024L * 1024L)
+                .build()
+            val settings = FirebaseFirestoreSettings.Builder()
+                .setLocalCacheSettings(cacheSettings)
+                .build()
+            instance.firestoreSettings = settings
+        }
+        instance
     }
 
     private val auth: FirebaseAuth by lazy { Firebase.auth }
@@ -490,11 +521,14 @@ class KazitaFirestoreRepository(context: Context) {
             trySend(merged)
         }
 
-        val mainReg = query.addSnapshotListener { snap, error ->
+        val mainReg = query.addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
             if (error != null) {
                 logFlowError(error, OperationType.LIST, path, uid)
                 close(error)
                 return@addSnapshotListener
+            }
+            if (snap != null) {
+                _isFromCacheSnapshot.value = snap.metadata.isFromCache
             }
             latestProductDocs = snap?.documents.orEmpty()
             if (!isSellerOnly) {
@@ -655,8 +689,15 @@ class KazitaFirestoreRepository(context: Context) {
         val query = if (isSellerOnly) col.whereEqualTo("sellerEmail", normalizedEmail) else col
         val path = "stores/$storeId/sales"
         emitAll(
-            query.snapshots()
-                .map { it.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    _isFromCacheSnapshot.value = snap.metadata.isFromCache
+                    _pendingSyncSaleIds.value = snap.documents
+                        .filter { it.metadata.hasPendingWrites() }
+                        .map { it.id }
+                        .toSet()
+                    snap.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
                 .catch { error ->
                     logFlowError(error, OperationType.LIST, path, uid)
                     throw error
@@ -686,10 +727,75 @@ class KazitaFirestoreRepository(context: Context) {
         val query = if (isSellerOnly) col.whereEqualTo("createdBy", uid) else col
         val path = "stores/$storeId/clients"
         emitAll(
-            query.snapshots()
+            query.snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
+                    _isFromCacheSnapshot.value = snap.metadata.isFromCache
                     snap.toObjects(StoreClient::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.lastOrderAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun fetchSalesInRange(
+        storeId: String,
+        startMs: Long,
+        isSellerOnly: Boolean,
+        userEmail: String,
+        limitCount: Long = 500L
+    ): Result<List<KazitaSale>> {
+        val path = "stores/$storeId/sales"
+        return try {
+            requireUserId()
+            val cleanEmail = normalizeGoogleEmail(userEmail)
+            val baseCol = db.collection("stores").document(storeId).collection("sales")
+            var query: Query = baseCol
+                .whereGreaterThanOrEqualTo("createdAtMs", startMs)
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(limitCount.coerceIn(1L, 500L))
+            if (isSellerOnly) {
+                query = baseCol
+                    .whereEqualTo("sellerEmail", cleanEmail)
+                    .whereGreaterThanOrEqualTo("createdAtMs", startMs)
+                    .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                    .limit(limitCount.coerceIn(1L, 500L))
+            }
+            val snap = query.get().await()
+            val items = snap.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSalePayments(
+        storeId: String,
+        saleId: String,
+        isSellerOnly: Boolean,
+        userEmail: String
+    ): Flow<List<SalePaymentRecord>> = flow {
+        val uid = requireUserId()
+        val cleanEmail = normalizeGoogleEmail(userEmail)
+        val col = db.collection("stores").document(storeId)
+            .collection("sales").document(saleId)
+            .collection("payments")
+        val query = if (isSellerOnly) {
+            col.whereEqualTo("saleSellerEmail", cleanEmail).limit(100)
+        } else {
+            col.orderBy("createdAtMs", Query.Direction.DESCENDING).limit(100)
+        }
+        val path = "stores/$storeId/sales/$saleId/payments"
+        emitAll(
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(SalePaymentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
                 }
                 .catch { error ->
                     logFlowError(error, OperationType.LIST, path, uid)
@@ -4392,139 +4498,332 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    /**
+     * Registra la venta mediante `WriteBatch` (sin `runTransaction`) usando
+     * `FieldValue.increment(...)` para que funcione offline en caché persistente y se
+     * sincronice automáticamente al volver la señal.
+     *
+     * Si el commit falla inmediatamente (ej. online con regla rechazada) o más tarde
+     * al reconectar, invoca `onDeferredCommitFailure` con el error exacto.
+     */
     suspend fun completeSaleTransaction(
         storeId: String,
         cartLines: List<CartLineItem>,
         sellerMember: StoreMember?,
         sale: KazitaSale,
-        isManager: Boolean = true
+        isManager: Boolean = true,
+        isOfflineHint: Boolean = false,
+        onDeferredCommitSuccess: () -> Unit = {},
+        onDeferredCommitFailure: (String) -> Unit = {}
     ): Result<Unit> {
         val storeRef = db.collection("stores").document(storeId)
         val saleRef = storeRef.collection("sales").document(sale.id)
         return try {
             requireUserId()
             val cleanSellerEmail = sale.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
-            db.runTransaction { tx ->
-                // Todas las lecturas primero (requisito de transacciones Firestore)
-                val productSnaps = cartLines.map { line ->
-                    val ref = storeRef.collection("products").document(line.product.id)
-                    val privRef = ref.collection("private").document("data")
-                    val prodSnap = tx.get(ref)
-                    val privSnap = if (isManager) tx.get(privRef) else null
-                    Triple(line, ref to privRef, prodSnap to privSnap)
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+
+            cartLines.forEach { line ->
+                if (line.quantity <= 0) {
+                    throw IllegalStateException("Cantidad inválida para ${line.product.name}.")
                 }
-                val sellerRef = sellerMember?.let { storeRef.collection("members").document(it.id) }
-                val sellerSnap = sellerRef?.let { tx.get(it) }
-
-                val nowMs = System.currentTimeMillis()
-                productSnaps.forEach { (line, refs, snaps) ->
-                    val (ref, privRef) = refs
-                    val (snap, privSnap) = snaps
-                    if (!snap.exists()) {
-                        throw IllegalStateException("Producto no encontrado: ${line.product.name}")
-                    }
-                    if (!isManager) {
-                        val hasStockField = snap.contains("stock")
-                        val sellerStock = (snap.getLong("stock") ?: 0L).toInt()
-                        val prodInStock = snap.getBoolean("inStock") ?: (sellerStock > 0)
-                        if (line.quantity <= 0) {
-                            throw IllegalStateException("Cantidad inválida para ${line.product.name}.")
-                        }
-                        if (hasStockField) {
-                            if (sellerStock < line.quantity) {
-                                throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: $sellerStock).")
-                            }
-                            val nextStock = (sellerStock - line.quantity).coerceAtLeast(0)
-                            val nextInStock = nextStock > 0
-                            tx.update(
-                                ref,
-                                mapOf(
-                                    "stock" to nextStock,
-                                    "inStock" to nextInStock,
-                                    "updatedAtMs" to nowMs,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        } else if (!prodInStock) {
-                            throw IllegalStateException("Producto sin stock disponible: ${line.product.name}.")
-                        }
-                    } else {
-                        val currentStock = when {
-                            snap.contains("stock") -> (snap.getLong("stock") ?: 0L).toInt()
-                            privSnap != null && privSnap.exists() -> (privSnap.getLong("stock") ?: 0L).toInt()
-                            else -> 0
-                        }
-                        val currentUnitCost = if (privSnap != null && privSnap.exists()) {
-                            privSnap.getDouble("unitCost") ?: 0.0
-                        } else {
-                            snap.getDouble("unitCost") ?: 0.0
-                        }
-                        if (currentStock < line.quantity) {
-                            throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: $currentStock).")
-                        }
-                        val minStock = (snap.getLong("minStock") ?: 0L).toInt()
-                        val nextStock = currentStock - line.quantity
-                        val nextLowSent = nextStock <= minStock
-                        val nextInStock = nextStock > 0
-
-                        tx.update(
-                            ref,
-                            mapOf(
-                                "stock" to nextStock,
-                                "inStock" to nextInStock,
-                                "lowStockAlertSent" to nextLowSent,
-                                "unitCost" to FieldValue.delete(),
-                                "updatedAtMs" to nowMs,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                        if (privSnap == null || !privSnap.exists() || privSnap.contains("stock") || privSnap.contains("minStock")) {
-                            tx.set(
-                                privRef,
-                                mapOf(
-                                    "unitCost" to currentUnitCost.coerceAtLeast(0.0),
-                                    "updatedAtMs" to nowMs,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        }
-                    }
+                if (line.product.stock < line.quantity) {
+                    throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: ${line.product.stock}).")
                 }
-
-                if (sellerRef != null && sellerSnap != null && sellerSnap.exists()) {
-                    val prevSales = sellerSnap.getDouble("todaySalesTotal") ?: 0.0
-                    val prevProfit = sellerSnap.getDouble("todayFixedProfitTotal") ?: 0.0
-                    tx.update(
-                        sellerRef,
-                        mapOf(
-                            "todaySalesTotal" to (prevSales + sale.totalAmount),
-                            "todayFixedProfitTotal" to (prevProfit + sale.sellerProfitEarned),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                tx.set(
-                    saleRef,
+                val prodRef = storeRef.collection("products").document(line.product.id)
+                batch.update(
+                    prodRef,
                     mapOf(
-                        "storeId" to storeId,
-                        "sellerId" to sale.sellerId,
-                        "sellerEmail" to cleanSellerEmail.take(120),
-                        "sellerName" to sale.sellerName.trim().take(60),
-                        "itemsSummary" to sale.itemsSummary.trim().take(240),
-                        "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
-                        "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
-                        "createdAtMs" to sale.createdAtMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "stock" to FieldValue.increment(-line.quantity.toLong()),
+                        "updatedAtMs" to nowMs,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
-            }.await()
+            }
+
+            if (sellerMember != null && sellerMember.id != GENERAL_POOL_SELLER_ID) {
+                val sellerRef = storeRef.collection("members").document(sellerMember.id)
+                batch.update(
+                    sellerRef,
+                    mapOf(
+                        "todaySalesTotal" to FieldValue.increment(sale.totalAmount.coerceAtLeast(0.0)),
+                        "todayFixedProfitTotal" to FieldValue.increment(sale.sellerProfitEarned.coerceAtLeast(0.0)),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val pendingBalance = sale.resolvedBalancePending()
+            if (sale.clientId.isNotBlank() && pendingBalance > 0.01) {
+                val clientRef = storeRef.collection("clients").document(sale.clientId)
+                batch.update(
+                    clientRef,
+                    mapOf(
+                        "creditBalance" to FieldValue.increment(pendingBalance),
+                        "lastOrderAtMs" to sale.createdAtMs,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val dayKey = formatDayKey(sale.createdAtMs)
+            val dailyRef = storeRef.collection("daily").document(dayKey)
+            batch.set(
+                dailyRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "dayKey" to dayKey,
+                    "salesCount" to FieldValue.increment(1L),
+                    "totalSold" to FieldValue.increment(sale.totalAmount.coerceAtLeast(0.0)),
+                    "totalCollected" to FieldValue.increment(sale.resolvedAmountPaid()),
+                    "totalCreditCreated" to FieldValue.increment(pendingBalance),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+
+            // IMPORTANTE: Nunca incluir unitCost ni costos en `sales` ni en `lineItems`.
+            val safeLineMaps = sale.resolvedLineItems().map { line ->
+                mapOf(
+                    "productId" to line.productId.take(120),
+                    "productName" to line.productName.trim().take(100),
+                    "quantity" to line.quantity.coerceAtLeast(1),
+                    "unitPrice" to line.unitPrice.coerceAtLeast(0.0),
+                    "subtotal" to line.subtotal.coerceAtLeast(0.0)
+                )
+            }
+
+            batch.set(
+                saleRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "sellerId" to sale.sellerId,
+                    "sellerEmail" to cleanSellerEmail.take(120),
+                    "sellerName" to sale.sellerName.trim().take(60),
+                    "itemsSummary" to sale.itemsSummary.trim().take(240),
+                    "lineItems" to safeLineMaps,
+                    "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+                    "paymentMethodRaw" to sale.resolvedPaymentMethod().name,
+                    "paymentStatusRaw" to sale.resolvedPaymentStatus().name,
+                    "amountPaid" to sale.resolvedAmountPaid(),
+                    "balancePending" to pendingBalance,
+                    "clientId" to sale.clientId.take(120),
+                    "clientName" to sale.clientName.trim().take(80),
+                    "clientPhone" to sale.clientPhone.trim().take(40),
+                    "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
+                    "createdAtMs" to sale.createdAtMs,
+                    "updatedAtMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val handled = AtomicBoolean(false)
+            val commitTask = batch.commit()
+            commitTask.addOnSuccessListener {
+                if (handled.compareAndSet(false, true)) {
+                    onDeferredCommitSuccess()
+                }
+            }
+            commitTask.addOnFailureListener { err ->
+                if (handled.compareAndSet(false, true)) {
+                    val msg = buildDetailedFirestoreDiagnostic(err, OperationType.WRITE, saleRef.path)
+                    onDeferredCommitFailure(msg)
+                }
+            }
+
+            if (!isOfflineHint) {
+                // Esperamos brevemente por si el servidor rechaza en el acto (ej. online con regla inválida);
+                // si excede la ventana o estamos sin señal, queda en cola offline con hasPendingWrites().
+                withTimeoutOrNull(2_000L) {
+                    commitTask.await()
+                }
+                if (commitTask.isComplete && !commitTask.isSuccessful) {
+                    val err = commitTask.exception ?: IllegalStateException("Error al guardar venta en Firestore.")
+                    handled.set(true)
+                    handleFirestoreError(err, OperationType.WRITE, saleRef.path)
+                    return Result.failure(err)
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, saleRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Registra un cobro parcial o total sobre una venta a cuenta en UN `WriteBatch`:
+     * 1) Crea el documento inmutable `stores/{storeId}/sales/{saleId}/payments/{paymentId}`
+     * 2) Actualiza parcialmente `sales/{saleId}` (`amountPaid`, `balancePending`, `paymentStatusRaw`)
+     * 3) Decrementa `creditBalance` del cliente asociado (si hay `clientId`)
+     * 4) Suma el recupero a `stores/{storeId}/daily/{dayKey}`
+     */
+    suspend fun recordSaleCollectionBatch(
+        storeId: String,
+        sale: KazitaSale,
+        payment: SalePaymentRecord,
+        newAmountPaid: Double,
+        newBalancePending: Double,
+        newStatus: SalePaymentStatus
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val saleRef = storeRef.collection("sales").document(sale.id)
+        val paymentRef = saleRef.collection("payments").document(payment.id)
+        return try {
+            val uid = requireUserId()
+            val cleanRecorderEmail = payment.recordedByEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+
+            batch.set(
+                paymentRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "saleId" to sale.id,
+                    "clientId" to sale.clientId.take(120),
+                    "saleSellerEmail" to sale.sellerEmail.trim().lowercase().take(120),
+                    "entryType" to SALE_PAYMENT_ENTRY_PAYMENT,
+                    "amount" to payment.amount.coerceAtLeast(0.01),
+                    "paymentMethodRaw" to payment.paymentMethod.name,
+                    "note" to payment.note.trim().take(200),
+                    "voidedPaymentId" to "",
+                    "recordedByUid" to uid,
+                    "recordedByEmail" to cleanRecorderEmail.take(120),
+                    "recordedByName" to payment.recordedByName.trim().take(60),
+                    "createdAtMs" to payment.createdAtMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                saleRef,
+                mapOf(
+                    "amountPaid" to newAmountPaid.coerceIn(0.0, sale.totalAmount),
+                    "balancePending" to newBalancePending.coerceIn(0.0, sale.totalAmount),
+                    "paymentStatusRaw" to newStatus.name,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (sale.clientId.isNotBlank()) {
+                val clientRef = storeRef.collection("clients").document(sale.clientId)
+                batch.update(
+                    clientRef,
+                    mapOf(
+                        "creditBalance" to FieldValue.increment(-payment.amount.coerceAtLeast(0.0)),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            val dayKey = formatDayKey(nowMs)
+            val dailyRef = storeRef.collection("daily").document(dayKey)
+            batch.set(
+                dailyRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "dayKey" to dayKey,
+                    "collectionsRecovered" to FieldValue.increment(payment.amount.coerceAtLeast(0.0)),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, paymentRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Anulación compensatoria (`OWNER` / `ADMIN` / `SUPERUSER`) manteniendo `payments` inmutable:
+     * agrega un registro `entryType = "VOID"` con `voidedPaymentId` y revierte saldo de venta y cliente.
+     */
+    suspend fun voidSaleCollectionBatch(
+        storeId: String,
+        sale: KazitaSale,
+        voidRecord: SalePaymentRecord,
+        revertedAmountPaid: Double,
+        revertedBalancePending: Double,
+        revertedStatus: SalePaymentStatus
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val saleRef = storeRef.collection("sales").document(sale.id)
+        val voidRef = saleRef.collection("payments").document(voidRecord.id)
+        return try {
+            val uid = requireUserId()
+            val cleanRecorderEmail = voidRecord.recordedByEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+
+            batch.set(
+                voidRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "saleId" to sale.id,
+                    "clientId" to sale.clientId.take(120),
+                    "saleSellerEmail" to sale.sellerEmail.trim().lowercase().take(120),
+                    "entryType" to SALE_PAYMENT_ENTRY_VOID,
+                    "amount" to voidRecord.amount.coerceAtLeast(0.01),
+                    "paymentMethodRaw" to voidRecord.paymentMethod.name,
+                    "note" to voidRecord.note.trim().take(200),
+                    "voidedPaymentId" to voidRecord.voidedPaymentId.take(120),
+                    "recordedByUid" to uid,
+                    "recordedByEmail" to cleanRecorderEmail.take(120),
+                    "recordedByName" to voidRecord.recordedByName.trim().take(60),
+                    "createdAtMs" to voidRecord.createdAtMs,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                saleRef,
+                mapOf(
+                    "amountPaid" to revertedAmountPaid.coerceIn(0.0, sale.totalAmount),
+                    "balancePending" to revertedBalancePending.coerceIn(0.0, sale.totalAmount),
+                    "paymentStatusRaw" to revertedStatus.name,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (sale.clientId.isNotBlank()) {
+                val clientRef = storeRef.collection("clients").document(sale.clientId)
+                batch.update(
+                    clientRef,
+                    mapOf(
+                        "creditBalance" to FieldValue.increment(voidRecord.amount.coerceAtLeast(0.0)),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            val dayKey = formatDayKey(nowMs)
+            val dailyRef = storeRef.collection("daily").document(dayKey)
+            batch.set(
+                dailyRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "dayKey" to dayKey,
+                    "collectionsRecovered" to FieldValue.increment(-voidRecord.amount.coerceAtLeast(0.0)),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, voidRef.path)
             Result.failure(e)
         }
     }
@@ -4645,6 +4944,15 @@ class KazitaFirestoreRepository(context: Context) {
                         )
                     )
                 }
+                val safePoLines = sale.resolvedLineItems().map { line ->
+                    mapOf(
+                        "productId" to line.productId.take(120),
+                        "productName" to line.productName.trim().take(100),
+                        "quantity" to line.quantity.coerceAtLeast(1),
+                        "unitPrice" to line.unitPrice.coerceAtLeast(0.0),
+                        "subtotal" to line.subtotal.coerceAtLeast(0.0)
+                    )
+                }
                 tx.set(
                     saleRef,
                     mapOf(
@@ -4653,9 +4961,18 @@ class KazitaFirestoreRepository(context: Context) {
                         "sellerEmail" to cleanSellerEmail.take(120),
                         "sellerName" to sale.sellerName.trim().take(60),
                         "itemsSummary" to sale.itemsSummary.trim().take(240),
+                        "lineItems" to safePoLines,
                         "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+                        "paymentMethodRaw" to sale.resolvedPaymentMethod().name,
+                        "paymentStatusRaw" to SalePaymentStatus.PAGADA.name,
+                        "amountPaid" to sale.totalAmount.coerceAtLeast(0.0),
+                        "balancePending" to 0.0,
+                        "clientId" to "",
+                        "clientName" to preOrder.customerName.trim().take(80),
+                        "clientPhone" to preOrder.customerPhone.trim().take(40),
                         "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
                         "createdAtMs" to sale.createdAtMs,
+                        "updatedAtMs" to nowMs,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -4753,6 +5070,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "contact" to client.contact.trim().take(40),
                         "notes" to client.notes.trim().take(300),
                         "preOrderCount" to client.preOrderCount.coerceAtLeast(0),
+                        "creditBalance" to client.creditBalance.coerceAtLeast(0.0),
                         "lastOrderAtMs" to client.lastOrderAtMs.coerceAtLeast(0L),
                         "reassignedBy" to client.reassignedBy.take(120),
                         "reassignedAtMs" to client.reassignedAtMs.coerceAtLeast(0L),

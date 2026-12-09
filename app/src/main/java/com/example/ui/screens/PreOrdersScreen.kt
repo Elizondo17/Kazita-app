@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.provider.ContactsContract
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -27,9 +24,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
@@ -59,17 +56,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaRole
+import com.example.data.model.KazitaSale
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
+import com.example.data.model.buildDebtReminderWhatsappUrl
+import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatShortDate
+import com.example.ui.components.ClientEditorDialog
+import com.example.ui.components.PartialPaymentAllocationBanner
+import com.example.ui.components.RecordSalePaymentDialog
+import com.example.ui.components.SalePaymentsHistoryDialog
+import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.openWhatsAppChat
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
@@ -92,6 +100,8 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
     val clients by viewModel.activeStoreClients.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val publicCatalogOrders by viewModel.activePublicCatalogOrders.collectAsState()
+    val receivableRows by viewModel.activeReceivableRows.collectAsState()
+    val salePayments by viewModel.salePayments.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
     val isSeller = session?.role == KazitaRole.SELLER
@@ -111,6 +121,8 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
     var editingClient by remember { mutableStateOf<StoreClient?>(null) }
     var reassignClientTarget by remember { mutableStateOf<StoreClient?>(null) }
     var clientPendingDelete by remember { mutableStateOf<StoreClient?>(null) }
+    var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
 
     val depositsHeld = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
@@ -619,10 +631,18 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                 }
             } else {
                 items(clients, key = { it.id }) { cli ->
+                    val receivableRow = receivableRows.firstOrNull { it.client.id == cli.id }
+                    val pendingBalance = receivableRow?.totalPendingBalance ?: cli.creditBalance.coerceAtLeast(0.0)
+                    val firstUnpaidSale = receivableRow?.unpaidSales?.firstOrNull()
+                    val latestClientSale = sales.firstOrNull { it.clientId == cli.id }
+
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = brand.surface),
-                        border = BorderStroke(1.dp, brand.border),
+                        border = BorderStroke(
+                            width = if (pendingBalance > 0.01) 1.3.dp else 1.dp,
+                            color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.7f) else brand.border
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("client_card_${cli.id}")
@@ -649,6 +669,22 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                         }
                                     }
                                 }
+                                Surface(
+                                    color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.16f) else brand.positiveGreen.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = if (pendingBalance > 0.01) {
+                                            stringResource(R.string.client_pending_balance_pill, formatCurrency(pendingBalance))
+                                        } else {
+                                            stringResource(R.string.client_paid_up_pill)
+                                        },
+                                        color = if (pendingBalance > 0.01) StockAmber else brand.positiveGreen,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         editingClient = cli
@@ -670,7 +706,8 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                 }
                             }
                             Text(
-                                text = "Vendedor: ${cli.sellerName} • ${cli.preOrderCount} encargo(s)",
+                                text = "Vendedor: ${cli.sellerName} • ${cli.preOrderCount} encargo(s)" +
+                                    if (receivableRow != null) " • ${receivableRow.unpaidSales.size} venta(s) con saldo (desde ${formatShortDate(receivableRow.oldestUnpaidAtMs)})" else "",
                                 color = brand.textMuted,
                                 fontSize = 11.5.sp
                             )
@@ -684,17 +721,81 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                     fontSize = 10.5.sp
                                 )
                             }
+                            if (pendingBalance > 0.01 && firstUnpaidSale != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { collectionTargetSale = firstUnpaidSale },
+                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("client_collect_${cli.id}")
+                                    ) {
+                                        Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(stringResource(R.string.sale_record_collection_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.loadPaymentsForSale(firstUnpaidSale.id)
+                                            paymentsHistorySale = firstUnpaidSale
+                                        },
+                                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("client_payments_history_${cli.id}")
+                                    ) {
+                                        Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            } else if (latestClientSale != null && (latestClientSale.resolvedBalancePending() > 0.01 || latestClientSale.resolvedAmountPaid() > 0.01)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.loadPaymentsForSale(latestClientSale.id)
+                                        paymentsHistorySale = latestClientSale
+                                    },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.4f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("client_payments_history_${cli.id}")
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.sale_payments_history_title), color = brand.primaryContent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        openWhatsAppChat(
-                                            context,
-                                            cli.contact,
-                                            "Hola ${cli.name}, te escribimos de ${store?.name ?: "Kazita"}!"
-                                        )
+                                        if (pendingBalance > 0.01 && receivableRow != null) {
+                                            val url = buildDebtReminderWhatsappUrl(
+                                                storeName = store?.name.orEmpty(),
+                                                clientName = cli.name,
+                                                rawPhone = cli.contact,
+                                                pendingBalance = pendingBalance
+                                            )
+                                            if (!url.isNullOrBlank()) {
+                                                openSafeExternalUrl(context, url)
+                                            }
+                                        } else {
+                                            openWhatsAppChat(
+                                                context,
+                                                cli.contact,
+                                                "Hola ${cli.name}, ¡te escribimos de ${store?.name ?: "Kazita"}!"
+                                            )
+                                        }
                                     },
                                     enabled = cli.contact.isNotBlank(),
                                     border = BorderStroke(
@@ -705,6 +806,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
+                                        .testTag("client_whatsapp_${cli.id}")
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Filled.Send,
@@ -714,7 +816,11 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (cli.contact.isNotBlank()) "WhatsApp" else "Sin teléfono",
+                                        text = when {
+                                            cli.contact.isBlank() -> "Sin teléfono"
+                                            pendingBalance > 0.01 -> "Recordar"
+                                            else -> "WhatsApp"
+                                        },
                                         color = if (cli.contact.isNotBlank()) WhatsAppGreen else brand.textMuted,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp
@@ -838,6 +944,35 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
             }
         )
     }
+    val targetForCollection = collectionTargetSale
+    if (targetForCollection != null) {
+        RecordSalePaymentDialog(
+            sale = targetForCollection,
+            onDismiss = { collectionTargetSale = null },
+            onConfirm = { amount, method, note ->
+                if (viewModel.recordSaleCollection(targetForCollection.id, amount, method, note)) {
+                    collectionTargetSale = null
+                }
+            }
+        )
+    }
+
+    val historySale = paymentsHistorySale
+    if (historySale != null) {
+        val latestSale = sales.firstOrNull { it.id == historySale.id } ?: historySale
+        val filteredPayments = salePayments.filter { it.saleId == latestSale.id }
+        SalePaymentsHistoryDialog(
+            sale = latestSale,
+            payments = filteredPayments,
+            canVoid = isManager,
+            onDismiss = { paymentsHistorySale = null },
+            onVoidPayment = { payment -> viewModel.voidSaleCollection(payment.id) },
+            onRecordNewPayment = {
+                paymentsHistorySale = null
+                collectionTargetSale = latestSale
+            }
+        )
+    }
 }
 
 @Composable
@@ -854,6 +989,10 @@ private fun DepositUpdateDialog(
             else preOrder.status
         )
     }
+    val allocation = computePartialPaymentAllocation(
+        totalAmount = preOrder.totalOrderAmount,
+        paidAmount = amountText.toDoubleOrNull() ?: 0.0
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -873,6 +1012,11 @@ private fun DepositUpdateDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                PartialPaymentAllocationBanner(
+                    allocation = allocation,
+                    paidLabel = "Seña registrada",
+                    remainingLabel = "Saldo pendiente"
                 )
                 Text("Estado del encargo:", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -976,140 +1120,3 @@ private fun ReassignSellerDialog(
     )
 }
 
-@Composable
-private fun ClientEditorDialog(
-    initial: StoreClient?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit
-) {
-    val context = LocalContext.current
-    val brand = LocalKazitaBrand.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var contact by remember { mutableStateOf(initial?.contact ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-
-    val contactPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickContact()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                var pickedContactId: String? = null
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(
-                        ContactsContract.Contacts._ID,
-                        ContactsContract.Contacts.DISPLAY_NAME
-                    ),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
-                        val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-                        if (idIdx >= 0) pickedContactId = cursor.getString(idIdx)
-                        if (nameIdx >= 0) {
-                            val pickedName = cursor.getString(nameIdx)?.trim().orEmpty()
-                            if (pickedName.isNotBlank()) {
-                                name = pickedName
-                            }
-                        }
-                    }
-                }
-                if (!pickedContactId.isNullOrBlank()) {
-                    runCatching {
-                        context.contentResolver.query(
-                            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-                            "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                            arrayOf(pickedContactId),
-                            null
-                        )?.use { phoneCursor ->
-                            if (phoneCursor.moveToFirst()) {
-                                val numIdx = phoneCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                                if (numIdx >= 0) {
-                                    val pickedPhone = phoneCursor.getString(numIdx)?.trim().orEmpty()
-                                    if (pickedPhone.isNotBlank()) {
-                                        contact = pickedPhone
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = brand.surface,
-        title = {
-            Text(
-                text = if (initial == null) "Nuevo Cliente" else "Editar Cliente",
-                fontWeight = FontWeight.Bold,
-                color = brand.textPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { contactPickerLauncher.launch(null) },
-                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("pick_contact_button")
-                ) {
-                    Icon(Icons.Default.Contacts, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Elegir contacto del teléfono", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre del cliente *") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("client_name_input")
-                )
-                OutlinedTextField(
-                    value = contact,
-                    onValueChange = { contact = it },
-                    label = { Text("Teléfono / WhatsApp (opcional)") },
-                    placeholder = { Text("+5491155551234") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("client_contact_input")
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notas / historial (opcional)") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(name, contact, notes) },
-                enabled = name.trim().length >= 2,
-                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("save_client_button")
-            ) {
-                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
-            }
-        }
-    )
-}

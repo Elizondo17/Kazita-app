@@ -492,6 +492,39 @@ data class KazitaProduct(
     }
 }
 
+enum class SalePaymentMethod(val label: String) {
+    EFECTIVO("Efectivo"),
+    TRANSFERENCIA("Transferencia"),
+    TARJETA("Tarjeta"),
+    OTRO("Otro");
+
+    companion object {
+        fun fromRaw(raw: String?): SalePaymentMethod =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: EFECTIVO
+    }
+}
+
+enum class SalePaymentStatus(val label: String) {
+    PAGADA("Pagada"),
+    PARCIAL("Pago parcial"),
+    PENDIENTE("A cuenta");
+
+    companion object {
+        fun fromRaw(raw: String?): SalePaymentStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PAGADA
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SaleReceiptLine(
+    val productId: String = "",
+    val productName: String = "",
+    val quantity: Int = 1,
+    val unitPrice: Double = 0.0,
+    val subtotal: Double = unitPrice * quantity
+)
+
 @Keep
 @IgnoreExtraProperties
 data class KazitaSale(
@@ -501,12 +534,75 @@ data class KazitaSale(
     val sellerEmail: String = "",
     val sellerName: String = "",
     val itemsSummary: String = "",
+    val lineItems: List<SaleReceiptLine> = emptyList(),
     val totalAmount: Double = 0.0,
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val paymentStatusRaw: String = SalePaymentStatus.PAGADA.name,
+    val amountPaid: Double = totalAmount,
+    val balancePending: Double = 0.0,
+    val clientId: String = "",
+    val clientName: String = "",
+    val clientPhone: String = "",
     val sellerProfitEarned: Double = 0.0,
     val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromRaw(paymentMethodRaw)
+
+    fun resolvedAmountPaid(): Double {
+        if (paymentStatusRaw.isBlank() && balancePending <= 0.0 && amountPaid <= 0.0) {
+            return totalAmount.coerceAtLeast(0.0)
+        }
+        return amountPaid.coerceIn(0.0, totalAmount.coerceAtLeast(0.0))
+    }
+
+    fun resolvedBalancePending(): Double {
+        if (paymentStatusRaw.isBlank() && balancePending <= 0.0 && amountPaid <= 0.0) {
+            return 0.0
+        }
+        val computed = (totalAmount.coerceAtLeast(0.0) - resolvedAmountPaid()).coerceAtLeast(0.0)
+        return if (balancePending > 0.0) minOf(balancePending, totalAmount.coerceAtLeast(0.0)) else computed
+    }
+
+    fun resolvedPaymentStatus(): SalePaymentStatus {
+        val pending = resolvedBalancePending()
+        val paid = resolvedAmountPaid()
+        return when {
+            pending <= 0.01 -> SalePaymentStatus.PAGADA
+            paid > 0.01 -> SalePaymentStatus.PARCIAL
+            else -> SalePaymentStatus.PENDIENTE
+        }
+    }
+
+    fun shortReceiptCode(): String {
+        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(createdAtMs.coerceAtLeast(1L)))
+        val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
+        return "V-$dateStamp-$suffix"
+    }
+
+    fun resolvedLineItems(): List<SaleReceiptLine> {
+        if (lineItems.isNotEmpty()) return lineItems
+        if (itemsSummary.isBlank()) return emptyList()
+        val parts = itemsSummary.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.isEmpty()) return emptyList()
+        return parts.mapIndexed { idx, part ->
+            val match = Regex("^(\\d+)\\s*[xX]\\s*(.+)$").find(part)
+            val qty = match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val name = match?.groupValues?.getOrNull(2)?.trim()?.ifBlank { part } ?: part
+            val estSubtotal = if (parts.size == 1) totalAmount.coerceAtLeast(0.0) else 0.0
+            val estUnit = if (parts.size == 1 && qty > 0) estSubtotal / qty else 0.0
+            SaleReceiptLine(
+                productId = "",
+                productName = name,
+                quantity = qty,
+                unitPrice = estUnit,
+                subtotal = estSubtotal
+            )
+        }
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -557,6 +653,7 @@ data class StoreClient(
     val contact: String = "",
     val notes: String = "",
     val preOrderCount: Int = 0,
+    val creditBalance: Double = 0.0,
     val lastOrderAtMs: Long = System.currentTimeMillis(),
     val reassignedBy: String = "",
     val reassignedAtMs: Long = 0L,
@@ -815,6 +912,24 @@ object AppVersionUtils {
         }
 
         return AppUpdateGateState.None
+    }
+
+    fun evaluateRemoteVersionUpdate(
+        remote: RemoteVersionInfo?,
+        installedVersionCode: Int,
+        installedVersionName: String
+    ): VersionCheckStatus {
+        if (remote == null) return VersionCheckStatus.UP_TO_DATE
+        if (remote.minVersionCode > 0 && installedVersionCode < remote.minVersionCode) {
+            return VersionCheckStatus.MANDATORY_UPDATE
+        }
+        val hasNewer = isInstalledOlderThan(
+            installedCode = installedVersionCode,
+            installedName = installedVersionName,
+            targetCode = remote.versionCode,
+            targetName = remote.versionName
+        )
+        return if (hasNewer) VersionCheckStatus.RECOMMENDED_UPDATE else VersionCheckStatus.UP_TO_DATE
     }
 }
 
@@ -1209,5 +1324,550 @@ sealed class SolicitudActionRetryState {
         val exactError: String
     ) : SolicitudActionRetryState()
 }
+
+enum class GettingStartedStepId {
+    SAVE_PHONE,
+    ADD_PRODUCT,
+    PUBLISH_CATALOG,
+    SHARE_CATALOG,
+    ADD_SELLER
+}
+
+data class GettingStartedStep(
+    val id: GettingStartedStepId,
+    val completed: Boolean
+)
+
+data class GettingStartedChecklistState(
+    val steps: List<GettingStartedStep>,
+    val isDismissed: Boolean = false
+) {
+    val totalCount: Int get() = steps.size
+    val completedCount: Int get() = steps.count { it.completed }
+    val isAllCompleted: Boolean get() = totalCount > 0 && completedCount == totalCount
+    val shouldShowCard: Boolean get() = steps.isNotEmpty() && !isDismissed && !isAllCompleted
+}
+
+fun computeGettingStartedChecklist(
+    role: KazitaRole,
+    member: StoreMember?,
+    products: List<KazitaProduct>,
+    members: List<StoreMember>,
+    hasPublishedCatalog: Boolean,
+    hasSharedCatalog: Boolean,
+    isDismissed: Boolean
+): GettingStartedChecklistState? {
+    val hasPhone = hasValidWhatsappNumber(member?.whatsappPhone.orEmpty())
+    val steps = when (role) {
+        KazitaRole.OWNER, KazitaRole.ADMIN -> listOf(
+            GettingStartedStep(GettingStartedStepId.SAVE_PHONE, hasPhone),
+            GettingStartedStep(GettingStartedStepId.ADD_PRODUCT, products.any { it.active }),
+            GettingStartedStep(GettingStartedStepId.PUBLISH_CATALOG, hasPublishedCatalog),
+            GettingStartedStep(GettingStartedStepId.SHARE_CATALOG, hasSharedCatalog),
+            GettingStartedStep(
+                GettingStartedStepId.ADD_SELLER,
+                members.any { it.role == StoreMemberRole.SELLER && it.active }
+            )
+        )
+        KazitaRole.SELLER -> listOf(
+            GettingStartedStep(GettingStartedStepId.SAVE_PHONE, hasPhone),
+            GettingStartedStep(GettingStartedStepId.SHARE_CATALOG, hasSharedCatalog)
+        )
+        KazitaRole.SUPERUSER -> return null
+    }
+    return GettingStartedChecklistState(steps = steps, isDismissed = isDismissed)
+}
+
+const val VERSION_CHECK_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+
+enum class VersionCheckStatus {
+    UP_TO_DATE,
+    RECOMMENDED_UPDATE,
+    MANDATORY_UPDATE
+}
+
+data class RemoteVersionInfo(
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val date: String = "",
+    val notes: String = "",
+    val minVersionCode: Int = 0,
+    val downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
+)
+
+object RemoteVersionParser {
+    fun parse(rawJson: String?): RemoteVersionInfo? {
+        val clean = rawJson?.trim().orEmpty()
+        if (clean.isBlank()) return null
+        return runCatching {
+            val obj = org.json.JSONObject(clean)
+            val versionCode = obj.optInt("versionCode", 0)
+            val versionName = obj.optString("versionName", "").trim()
+            if (versionCode <= 0 && versionName.isBlank()) return@runCatching null
+            val date = obj.optString("date", "").ifBlank { obj.optString("fecha", "") }.trim()
+            val notes = obj.optString("notes", "").ifBlank { obj.optString("notas", "") }.trim()
+            val minVersionCode = obj.optInt("minVersionCode", 0).coerceAtLeast(0)
+            val downloadUrl = obj.optString("downloadUrl", "")
+                .ifBlank { obj.optString("url", "") }
+                .trim()
+                .ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+            RemoteVersionInfo(
+                versionCode = versionCode,
+                versionName = versionName,
+                date = date,
+                notes = notes,
+                minVersionCode = minVersionCode,
+                downloadUrl = downloadUrl
+            )
+        }.getOrNull()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workstreams A, B, C, D: Comprobantes, Cierre, Cuentas por cobrar y Offline
+// ---------------------------------------------------------------------------
+
+data class PartialPaymentAllocation(
+    val totalAmount: Double,
+    val paidAmount: Double,
+    val remainingBalance: Double,
+    val isFullyPaid: Boolean,
+    val isValidPartial: Boolean
+)
+
+/**
+ * Cálculo compartido entre "Registrar Seña" (encargos) y "Pago parcial / A cuenta" (ventas).
+ */
+fun computePartialPaymentAllocation(
+    totalAmount: Double,
+    paidAmount: Double
+): PartialPaymentAllocation {
+    val safeTotal = totalAmount.coerceAtLeast(0.0)
+    val safePaid = paidAmount.coerceIn(0.0, safeTotal)
+    val remaining = (safeTotal - safePaid).coerceAtLeast(0.0)
+    return PartialPaymentAllocation(
+        totalAmount = safeTotal,
+        paidAmount = safePaid,
+        remainingBalance = remaining,
+        isFullyPaid = remaining <= 0.01,
+        isValidPartial = paidAmount >= -0.01 && paidAmount <= safeTotal + 0.01
+    )
+}
+
+const val SALE_PAYMENT_ENTRY_PAYMENT = "PAYMENT"
+const val SALE_PAYMENT_ENTRY_VOID = "VOID"
+
+@Keep
+@IgnoreExtraProperties
+data class SalePaymentRecord(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val saleId: String = "",
+    val clientId: String = "",
+    val saleSellerEmail: String = "",
+    val entryType: String = SALE_PAYMENT_ENTRY_PAYMENT,
+    val amount: Double = 0.0,
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val note: String = "",
+    val voidedPaymentId: String = "",
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
+    val isVoidEntry: Boolean get() = entryType.equals(SALE_PAYMENT_ENTRY_VOID, ignoreCase = true)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreDailySummary(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val dayKey: String = "",
+    val salesCount: Long = 0L,
+    val totalSold: Double = 0.0,
+    val totalCollected: Double = 0.0,
+    val totalCreditCreated: Double = 0.0,
+    val collectionsRecovered: Double = 0.0,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun formatDayKey(epochMs: Long = System.currentTimeMillis()): String =
+    SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(epochMs.coerceAtLeast(1L)))
+
+data class PendingOfflineSaleLine(
+    val productId: String,
+    val productName: String,
+    val quantity: Int,
+    val unitPrice: Double,
+    val sellerProfitPerUnit: Double
+) {
+    val subtotal: Double get() = unitPrice * quantity
+}
+
+data class PendingOfflineSaleRecord(
+    val localId: String,
+    val storeId: String,
+    val clientId: String = "",
+    val clientName: String = "",
+    val clientPhone: String = "",
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val paymentStatusRaw: String = SalePaymentStatus.PAGADA.name,
+    val amountPaid: Double = 0.0,
+    val lines: List<PendingOfflineSaleLine> = emptyList(),
+    val sellerId: String = "",
+    val sellerEmail: String = "",
+    val sellerName: String = "",
+    val totalAmount: Double = 0.0,
+    val sellerProfitEarned: Double = 0.0,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val errorMessage: String = "",
+    val retryCount: Int = 0
+)
+
+/**
+ * Construye el texto de comprobante para WhatsApp en tono rioplatense cercano.
+ * NUNCA incluye roles (Dueño/Admin/Vendedor), costos, ganancia ni comisión.
+ */
+fun buildSaleReceiptWhatsappText(
+    sale: KazitaSale,
+    storeName: String,
+    fallbackAttendant: String = "equipo"
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val firstName = extractAttendantFirstName(sale.sellerName, fallback = fallbackAttendant)
+    val lines = sale.resolvedLineItems()
+    val pending = sale.resolvedBalancePending()
+    val paid = sale.resolvedAmountPaid()
+    val sb = StringBuilder()
+    sb.append("¡Gracias por tu compra en *").append(cleanStore).append("*! 😊 Te dejo el detalle:\n")
+    sb.append("Comprobante: ").append(sale.shortReceiptCode()).append("\n")
+    sb.append("Fecha: ").append(formatDateTimeShort(sale.createdAtMs)).append("\n")
+    if (sale.clientName.isNotBlank()) {
+        sb.append("Cliente: ").append(sale.clientName.trim()).append("\n")
+    }
+    if (lines.isNotEmpty()) {
+        lines.forEach { line ->
+            val pricePart = if (line.subtotal > 0.0) " – ${formatCurrency(line.subtotal)}" else ""
+            sb.append("• ").append(line.quantity).append(" x ").append(line.productName).append(pricePart).append("\n")
+        }
+    } else if (sale.itemsSummary.isNotBlank()) {
+        sb.append("• ").append(sale.itemsSummary.trim()).append("\n")
+    }
+    sb.append("Total: *").append(formatCurrency(sale.totalAmount)).append("*\n")
+    sb.append("Forma de pago: ").append(sale.resolvedPaymentMethod().label).append("\n")
+    if (pending > 0.01) {
+        sb.append("Pagado: ").append(formatCurrency(paid))
+            .append(" • Saldo pendiente: *").append(formatCurrency(pending)).append("*\n")
+    }
+    sb.append("Te atendió: ").append(firstName)
+    return sb.toString().trim()
+}
+
+fun buildDebtReminderWhatsappText(
+    clientName: String,
+    pendingBalance: Double,
+    storeName: String
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val firstName = extractAttendantFirstName(clientName, fallback = "ahí")
+    return "¡Hola $firstName! 😊 Te recuerdo que tenés un saldo de ${formatCurrency(pendingBalance)} en *$cleanStore*. ¿Cuándo coordinamos?"
+}
+
+fun buildDebtReminderWhatsappUrl(
+    rawPhone: String,
+    clientName: String,
+    pendingBalance: Double,
+    storeName: String
+): String {
+    val text = buildDebtReminderWhatsappText(clientName, pendingBalance, storeName)
+    val encoded = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    return if (hasValidWhatsappNumber(digits)) {
+        "https://wa.me/$digits?text=$encoded"
+    } else {
+        "https://wa.me/?text=$encoded"
+    }
+}
+
+enum class ClosingPeriod(val label: String, val isLargeRange: Boolean = false) {
+    TODAY("Hoy", false),
+    YESTERDAY("Ayer", false),
+    WEEK("Esta semana", true),
+    MONTH("Este mes", true)
+}
+
+fun closingPeriodRangeMs(
+    period: ClosingPeriod,
+    nowMs: Long = System.currentTimeMillis()
+): Pair<Long, Long> {
+    val cal = java.util.Calendar.getInstance(Locale.forLanguageTag("es-AR")).apply {
+        firstDayOfWeek = java.util.Calendar.MONDAY
+        timeInMillis = nowMs
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val endOfToday = java.util.Calendar.getInstance(Locale.forLanguageTag("es-AR")).apply {
+        timeInMillis = nowMs
+        set(java.util.Calendar.HOUR_OF_DAY, 23)
+        set(java.util.Calendar.MINUTE, 59)
+        set(java.util.Calendar.SECOND, 59)
+        set(java.util.Calendar.MILLISECOND, 999)
+    }.timeInMillis
+
+    return when (period) {
+        ClosingPeriod.TODAY -> cal.timeInMillis to endOfToday
+        ClosingPeriod.YESTERDAY -> {
+            val endYesterday = cal.timeInMillis - 1L
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            cal.timeInMillis to endYesterday
+        }
+        ClosingPeriod.WEEK -> {
+            val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            val diffToMonday = if (dow == java.util.Calendar.SUNDAY) 6 else (dow - java.util.Calendar.MONDAY)
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -diffToMonday)
+            cal.timeInMillis to endOfToday
+        }
+        ClosingPeriod.MONTH -> {
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            cal.timeInMillis to endOfToday
+        }
+    }
+}
+
+data class TopSoldProductStat(
+    val productId: String,
+    val productName: String,
+    val unitsSold: Int,
+    val revenue: Double
+)
+
+data class SellerClosingStats(
+    val sellerKey: String,
+    val sellerName: String,
+    val salesCount: Int,
+    val totalSold: Double,
+    val collected: Double,
+    val onCredit: Double,
+    val commissionEarned: Double,
+    val netProfitContribution: Double
+)
+
+data class DailyClosingSummary(
+    val period: ClosingPeriod,
+    val startMs: Long,
+    val endMs: Long,
+    val salesCount: Int,
+    val totalSold: Double,
+    val totalCollected: Double,
+    val totalOnCredit: Double,
+    val estimatedCostTotal: Double,
+    val totalSellerCommissions: Double,
+    val netProfit: Double,
+    val paymentMethodBreakdown: Map<SalePaymentMethod, Double>,
+    val topProducts: List<TopSoldProductStat>,
+    val sellerStats: List<SellerClosingStats>,
+    val noRotationProducts: List<KazitaProduct>
+)
+
+fun computeDailyClosingSummary(
+    period: ClosingPeriod,
+    allStoreSales: List<KazitaSale>,
+    allStoreProducts: List<KazitaProduct>,
+    isSellerOnly: Boolean,
+    currentUserEmail: String,
+    nowMs: Long = System.currentTimeMillis()
+): DailyClosingSummary {
+    val (startMs, endMs) = closingPeriodRangeMs(period, nowMs)
+    val cleanUserEmail = normalizeGoogleEmail(currentUserEmail)
+    val scopedAllSales = if (isSellerOnly) {
+        allStoreSales.filter { normalizeGoogleEmail(it.sellerEmail) == cleanUserEmail }
+    } else {
+        allStoreSales
+    }
+    val periodSales = scopedAllSales.filter { it.createdAtMs in startMs..endMs }
+    val productsById = allStoreProducts.associateBy { it.id }
+
+    var totalSold = 0.0
+    var totalCollected = 0.0
+    var totalOnCredit = 0.0
+    var estimatedCostTotal = 0.0
+    var totalSellerCommissions = 0.0
+    val methodTotals = SalePaymentMethod.entries.associateWith { 0.0 }.toMutableMap()
+
+    data class ProdAccum(val id: String, val name: String, var qty: Int = 0, var rev: Double = 0.0)
+    val productMap = linkedMapOf<String, ProdAccum>()
+
+    data class SellerAccum(
+        val key: String,
+        val name: String,
+        var count: Int = 0,
+        var sold: Double = 0.0,
+        var collected: Double = 0.0,
+        var credit: Double = 0.0,
+        var comm: Double = 0.0,
+        var net: Double = 0.0
+    )
+    val sellerMap = linkedMapOf<String, SellerAccum>()
+
+    periodSales.forEach { sale ->
+        val soldAmt = sale.totalAmount.coerceAtLeast(0.0)
+        val paidAmt = sale.resolvedAmountPaid()
+        val pendingAmt = sale.resolvedBalancePending()
+        val method = sale.resolvedPaymentMethod()
+        totalSold += soldAmt
+        totalCollected += paidAmt
+        totalOnCredit += pendingAmt
+        totalSellerCommissions += sale.sellerProfitEarned.coerceAtLeast(0.0)
+        if (paidAmt > 0.0) {
+            methodTotals[method] = (methodTotals[method] ?: 0.0) + paidAmt
+        }
+
+        val lines = sale.resolvedLineItems()
+        var saleCost = 0.0
+        lines.forEach { line ->
+            val pKey = line.productId.ifBlank { line.productName.trim().lowercase() }
+            if (pKey.isNotBlank()) {
+                val acc = productMap.getOrPut(pKey) {
+                    ProdAccum(id = line.productId, name = line.productName.ifBlank { "Producto" })
+                }
+                acc.qty += line.quantity.coerceAtLeast(1)
+                acc.rev += line.subtotal.coerceAtLeast(0.0)
+            }
+            if (!isSellerOnly) {
+                val matchedProd = if (line.productId.isNotBlank()) productsById[line.productId]
+                else allStoreProducts.firstOrNull { it.name.equals(line.productName, ignoreCase = true) }
+                if (matchedProd != null && matchedProd.unitCost > 0.0) {
+                    saleCost += matchedProd.unitCost * line.quantity.coerceAtLeast(1)
+                }
+            }
+        }
+        estimatedCostTotal += saleCost
+
+        val sKey = normalizeGoogleEmail(sale.sellerEmail).ifBlank { sale.sellerId.ifBlank { sale.sellerName } }
+        val sAcc = sellerMap.getOrPut(sKey) {
+            SellerAccum(
+                key = sKey,
+                name = extractAttendantFirstName(sale.sellerName.ifBlank { sale.sellerEmail.substringBefore("@") }, "Equipo")
+            )
+        }
+        sAcc.count += 1
+        sAcc.sold += soldAmt
+        sAcc.collected += paidAmt
+        sAcc.credit += pendingAmt
+        sAcc.comm += sale.sellerProfitEarned.coerceAtLeast(0.0)
+        sAcc.net += (soldAmt - saleCost - sale.sellerProfitEarned.coerceAtLeast(0.0))
+    }
+
+    val netProfit = if (isSellerOnly) 0.0 else (totalSold - estimatedCostTotal - totalSellerCommissions)
+
+    val noRotation = if (isSellerOnly) {
+        emptyList()
+    } else {
+        val cutoff30d = nowMs - 30L * MILLIS_PER_DAY
+        val recentSales = allStoreSales.filter { it.createdAtMs >= cutoff30d }
+        val soldProductIds = hashSetOf<String>()
+        val soldProductNames = hashSetOf<String>()
+        recentSales.forEach { s ->
+            s.resolvedLineItems().forEach { line ->
+                if (line.productId.isNotBlank()) soldProductIds.add(line.productId)
+                if (line.productName.isNotBlank()) soldProductNames.add(line.productName.trim().lowercase())
+            }
+        }
+        allStoreProducts.filter { prod ->
+            prod.active &&
+                prod.id !in soldProductIds &&
+                prod.name.trim().lowercase() !in soldProductNames
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    return DailyClosingSummary(
+        period = period,
+        startMs = startMs,
+        endMs = endMs,
+        salesCount = periodSales.size,
+        totalSold = totalSold,
+        totalCollected = totalCollected,
+        totalOnCredit = totalOnCredit,
+        estimatedCostTotal = estimatedCostTotal,
+        totalSellerCommissions = totalSellerCommissions,
+        netProfit = netProfit,
+        paymentMethodBreakdown = methodTotals,
+        topProducts = productMap.values
+            .sortedWith(compareByDescending<ProdAccum> { it.qty }.thenByDescending { it.rev })
+            .take(5)
+            .map { TopSoldProductStat(it.id, it.name, it.qty, it.rev) },
+        sellerStats = sellerMap.values
+            .sortedByDescending { it.sold }
+            .map {
+                SellerClosingStats(
+                    sellerKey = it.key,
+                    sellerName = it.name,
+                    salesCount = it.count,
+                    totalSold = it.sold,
+                    collected = it.collected,
+                    onCredit = it.credit,
+                    commissionEarned = it.comm,
+                    netProfitContribution = it.net
+                )
+            },
+        noRotationProducts = noRotation
+    )
+}
+
+/**
+ * Texto resumen de Cierre del día para WhatsApp.
+ * Nunca incluye costos/ganancia si es vendedor o si la visibilidad de valores está oculta.
+ */
+fun buildDailyClosingWhatsappText(
+    summary: DailyClosingSummary,
+    storeName: String,
+    isSellerOnly: Boolean,
+    hideSensitiveValues: Boolean
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val sb = StringBuilder()
+    sb.append("📊 *Cierre de ${summary.period.label} - $cleanStore*\n")
+    sb.append("Ventas: ${summary.salesCount}\n")
+    sb.append("Total vendido: *${formatCurrency(summary.totalSold)}*\n")
+    sb.append("Cobrado: ${formatCurrency(summary.totalCollected)} • A cuenta: ${formatCurrency(summary.totalOnCredit)}\n")
+    val nonZeroMethods = summary.paymentMethodBreakdown.filter { it.value > 0.01 }
+    if (nonZeroMethods.isNotEmpty()) {
+        sb.append("Formas de pago:\n")
+        nonZeroMethods.forEach { (method, amt) ->
+            sb.append("• ${method.label}: ${formatCurrency(amt)}\n")
+        }
+    }
+    if (!isSellerOnly && !hideSensitiveValues) {
+        sb.append("Ganancia neta: *${formatCurrency(summary.netProfit)}*\n")
+    } else if (isSellerOnly && !hideSensitiveValues && summary.totalSellerCommissions > 0.0) {
+        sb.append("Tu comisión estimada: *${formatCurrency(summary.totalSellerCommissions)}*\n")
+    }
+    if (summary.topProducts.isNotEmpty()) {
+        sb.append("Más vendidos:\n")
+        summary.topProducts.take(3).forEach { p ->
+            sb.append("• ${p.unitsSold} x ${p.productName}\n")
+        }
+    }
+    return sb.toString().trim()
+}
+
+enum class ReceivableSortOrder(val label: String) {
+    HIGHEST_BALANCE("Mayor saldo"),
+    OLDEST_DEBT("Más antiguo")
+}
+
+data class ReceivableClientRow(
+    val client: StoreClient,
+    val totalPendingBalance: Double,
+    val unpaidSales: List<KazitaSale>,
+    val oldestUnpaidAtMs: Long
+)
+
 
 

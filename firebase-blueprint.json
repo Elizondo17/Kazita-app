@@ -309,7 +309,7 @@
     },
     "KazitaSale": {
       "title": "KazitaSale",
-      "description": "Completed sale record attributed to a store seller (visible only to store managers and the owning seller).",
+      "description": "Completed or partial/credit sale record (without unitCost), isolated to store managers and owning seller.",
       "type": "object",
       "properties": {
         "storeId": { "type": "string" },
@@ -317,9 +317,18 @@
         "sellerEmail": { "type": "string" },
         "sellerName": { "type": "string" },
         "itemsSummary": { "type": "string" },
+        "lineItems": { "type": "array" },
         "totalAmount": { "type": "number" },
+        "paymentMethodRaw": { "type": "string", "enum": ["EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO"] },
+        "paymentStatusRaw": { "type": "string", "enum": ["PAGADA", "PARCIAL", "PENDIENTE"] },
+        "amountPaid": { "type": "number" },
+        "balancePending": { "type": "number" },
+        "clientId": { "type": "string" },
+        "clientName": { "type": "string" },
+        "clientPhone": { "type": "string" },
         "sellerProfitEarned": { "type": "number" },
         "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -335,6 +344,49 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SalePayment": {
+      "title": "SalePayment",
+      "description": "Append-only sale collection (PAYMENT) or manager-only compensating void (VOID).",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "saleId": { "type": "string" },
+        "clientId": { "type": "string" },
+        "saleSellerEmail": { "type": "string" },
+        "entryType": { "type": "string", "enum": ["PAYMENT", "VOID"] },
+        "amount": { "type": "number" },
+        "paymentMethodRaw": { "type": "string", "enum": ["EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO"] },
+        "note": { "type": "string" },
+        "voidedPaymentId": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "recordedByEmail": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId", "saleId", "clientId", "saleSellerEmail", "entryType",
+        "amount", "paymentMethodRaw", "note", "voidedPaymentId",
+        "recordedByUid", "recordedByEmail", "recordedByName", "createdAtMs", "createdAt"
+      ]
+    },
+    "StoreDailySummary": {
+      "title": "StoreDailySummary",
+      "description": "Per-day aggregate counters updated atomically in sale/collection batches without Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "dayKey": { "type": "string" },
+        "salesCount": { "type": "integer" },
+        "totalSold": { "type": "number" },
+        "totalCollected": { "type": "number" },
+        "totalCreditCreated": { "type": "number" },
+        "collectionsRecovered": { "type": "number" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "dayKey", "updatedAtMs", "updatedAt"]
     },
     "KazitaPreOrder": {
       "title": "KazitaPreOrder",
@@ -413,6 +465,7 @@
         "contact": { "type": "string" },
         "notes": { "type": "string" },
         "preOrderCount": { "type": "integer" },
+        "creditBalance": { "type": "number" },
         "lastOrderAtMs": { "type": "integer" },
         "reassignedBy": { "type": "string" },
         "reassignedAtMs": { "type": "integer" },
@@ -756,7 +809,15 @@
     },
     "/stores/{storeId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/KazitaSale" },
-      "description": "Store completed sales isolated to store managers and the owning seller"
+      "description": "Store completed/partial/credit sales isolated to store managers and the owning seller"
+    },
+    "/stores/{storeId}/sales/{saleId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SalePayment" },
+      "description": "Append-only sale collection payments and manager-only compensating VOID records"
+    },
+    "/stores/{storeId}/daily/{dayKey}": {
+      "schema": { "$ref": "#/entities/StoreDailySummary" },
+      "description": "Atomic daily aggregate totals keyed by yyyyMMdd; readable by store managers and updated in sale/collection batches"
     },
     "/stores/{storeId}/pre_orders/{preOrderId}": {
       "schema": { "$ref": "#/entities/KazitaPreOrder" },

@@ -40,9 +40,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -109,7 +112,9 @@ import com.example.ui.components.MandatoryUpdateBlockingScreen
 import com.example.ui.components.RemoteUpdateBannerCard
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.openSafeExternalUrl
+import com.example.ui.screens.AccountsReceivableScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DailyClosingScreen
 import com.example.ui.screens.LiveCatalogScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.PendingReviewScreen
@@ -124,6 +129,7 @@ import com.example.service.KazitaNotificationHelper
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.viewmodel.KazitaViewModel
@@ -218,6 +224,9 @@ fun KazitaAppRoot(
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingSolicitudesCount by viewModel.pendingSolicitudesCount.collectAsState()
     val feedback by viewModel.actionFeedback.collectAsState()
+    val isOffline by viewModel.isOffline.collectAsState()
+    val isShowingCachedData by viewModel.isShowingCachedData.collectAsState()
+    val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val brand = LocalKazitaBrand.current
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -228,6 +237,8 @@ fun KazitaAppRoot(
     val currentTab = runCatching { KazitaNavTab.valueOf(currentTabName) }.getOrDefault(KazitaNavTab.DASHBOARD)
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showHelpScreen by rememberSaveable { mutableStateOf(false) }
+    var showDailyClosingScreen by rememberSaveable { mutableStateOf(false) }
+    var showAccountsReceivableScreen by rememberSaveable { mutableStateOf(false) }
 
     val sessionRouteKey = "${session?.uid.orEmpty()}|${session?.role?.name.orEmpty()}|${session?.activeStoreId.orEmpty()}|$showMasterPanel"
     var lastSessionRouteKey by rememberSaveable { mutableStateOf(sessionRouteKey) }
@@ -289,6 +300,8 @@ fun KazitaAppRoot(
             lastSessionRouteKey = sessionRouteKey
             showSettingsScreen = false
             showHelpScreen = false
+            showDailyClosingScreen = false
+            showAccountsReceivableScreen = false
             currentTabName = KazitaNavTab.DASHBOARD.name
             if (drawerState.isOpen) {
                 drawerState.close()
@@ -371,17 +384,27 @@ fun KazitaAppRoot(
         coroutineScope.launch { drawerState.close() }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && (showHelpScreen || showSettingsScreen || currentTab != KazitaNavTab.DASHBOARD)) {
-        if (showHelpScreen) {
-            showHelpScreen = false
-        } else if (showSettingsScreen) {
-            showSettingsScreen = false
-        } else {
-            currentTabName = KazitaNavTab.DASHBOARD.name
+    BackHandler(
+        enabled = !drawerState.isOpen && (
+            showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
+                showAccountsReceivableScreen || currentTab != KazitaNavTab.DASHBOARD
+            )
+    ) {
+        when {
+            showHelpScreen -> showHelpScreen = false
+            showSettingsScreen -> showSettingsScreen = false
+            showDailyClosingScreen -> showDailyClosingScreen = false
+            showAccountsReceivableScreen -> showAccountsReceivableScreen = false
+            else -> currentTabName = KazitaNavTab.DASHBOARD.name
         }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER && !showMasterPanel && !showSettingsScreen && !showHelpScreen && currentTab == KazitaNavTab.DASHBOARD) {
+    BackHandler(
+        enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER &&
+            !showMasterPanel && !showSettingsScreen && !showHelpScreen &&
+            !showDailyClosingScreen && !showAccountsReceivableScreen &&
+            currentTab == KazitaNavTab.DASHBOARD
+    ) {
         viewModel.backToSuperuserMasterPanel()
     }
 
@@ -475,12 +498,16 @@ fun KazitaAppRoot(
                     )
 
                     KazitaNavTab.entries.forEach { tab ->
-                        val selected = !showSettingsScreen && !showHelpScreen && currentTab == tab
+                        val selected = !showSettingsScreen && !showHelpScreen &&
+                            !showDailyClosingScreen && !showAccountsReceivableScreen &&
+                            currentTab == tab
                         NavigationDrawerItem(
                             selected = selected,
                             onClick = {
                                 showSettingsScreen = false
                                 showHelpScreen = false
+                                showDailyClosingScreen = false
+                                showAccountsReceivableScreen = false
                                 currentTabName = tab.name
                                 coroutineScope.launch { drawerState.close() }
                             },
@@ -498,6 +525,65 @@ fun KazitaAppRoot(
                         )
                     }
 
+                    NavigationDrawerItem(
+                        selected = showDailyClosingScreen,
+                        onClick = {
+                            showSettingsScreen = false
+                            showHelpScreen = false
+                            showAccountsReceivableScreen = false
+                            showDailyClosingScreen = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.Assessment, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_daily_closing),
+                                fontWeight = if (showDailyClosingScreen) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_daily_closing")
+                    )
+
+                    NavigationDrawerItem(
+                        selected = showAccountsReceivableScreen,
+                        onClick = {
+                            showSettingsScreen = false
+                            showHelpScreen = false
+                            showDailyClosingScreen = false
+                            showAccountsReceivableScreen = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_accounts_receivable),
+                                fontWeight = if (showAccountsReceivableScreen) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        badge = if (receivableRows.isNotEmpty()) {
+                            {
+                                Badge(
+                                    containerColor = StockAmber,
+                                    contentColor = Color.White,
+                                    modifier = Modifier.testTag("drawer_receivables_badge")
+                                ) {
+                                    Text(
+                                        text = receivableRows.size.toString(),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        } else null,
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_accounts_receivable")
+                    )
+
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         color = brand.border
@@ -506,9 +592,11 @@ fun KazitaAppRoot(
                     val settingsLabel = if (isManager) "Ajustes de Tienda" else "Mi Perfil y Preferencias"
                     val settingsIcon = if (isManager) Icons.Default.Settings else Icons.Default.Person
                     NavigationDrawerItem(
-                        selected = showSettingsScreen && !showHelpScreen,
+                        selected = showSettingsScreen && !showHelpScreen && !showDailyClosingScreen && !showAccountsReceivableScreen,
                         onClick = {
                             showHelpScreen = false
+                            showDailyClosingScreen = false
+                            showAccountsReceivableScreen = false
                             showSettingsScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -529,6 +617,8 @@ fun KazitaAppRoot(
                         selected = showHelpScreen,
                         onClick = {
                             showSettingsScreen = false
+                            showDailyClosingScreen = false
+                            showAccountsReceivableScreen = false
                             showHelpScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -632,6 +722,56 @@ fun KazitaAppRoot(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                if (isOffline || isShowingCachedData) {
+                    Surface(
+                        color = StockAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_banner_container")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isOffline) {
+                                Surface(
+                                    color = StockAmber,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("offline_status_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = stringResource(R.string.offline_status_chip),
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (isShowingCachedData) {
+                                Text(
+                                    text = stringResource(R.string.offline_cached_data_banner),
+                                    color = brand.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("offline_cached_data_banner")
+                                )
+                            }
+                        }
+                    }
+                }
+
                 remoteRecommendedBanner?.let { banner ->
                     RemoteUpdateBannerCard(
                         remoteVersion = banner,
@@ -647,6 +787,16 @@ fun KazitaAppRoot(
                             userEmail = currentUser.email,
                             onBack = { showHelpScreen = false }
                         )
+                    } else if (showDailyClosingScreen) {
+                        DailyClosingScreen(
+                            viewModel = viewModel,
+                            onBack = { showDailyClosingScreen = false }
+                        )
+                    } else if (showAccountsReceivableScreen) {
+                        AccountsReceivableScreen(
+                            viewModel = viewModel,
+                            onBack = { showAccountsReceivableScreen = false }
+                        )
                     } else if (showSettingsScreen) {
                         StoreSettingsScreen(viewModel = viewModel)
                     } else {
@@ -659,7 +809,15 @@ fun KazitaAppRoot(
                                 onNavigatePreOrders = { currentTabName = KazitaNavTab.PRE_ORDERS.name },
                                 onNavigateSettings = {
                                     showHelpScreen = false
+                                    showDailyClosingScreen = false
+                                    showAccountsReceivableScreen = false
                                     showSettingsScreen = true
+                                },
+                                onNavigateAccountsReceivable = {
+                                    showHelpScreen = false
+                                    showSettingsScreen = false
+                                    showDailyClosingScreen = false
+                                    showAccountsReceivableScreen = true
                                 }
                             )
                             KazitaNavTab.STOCK -> StockManagementScreen(viewModel = viewModel)

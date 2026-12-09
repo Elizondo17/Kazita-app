@@ -3560,3 +3560,236 @@ test("Workstream B: Multi-owner add within maxOwners, primary-only removal, Supe
   );
 });
 
+test("Workstreams A/B/C/D: extended sales without costs, partial stock decrements, collections, manager-only voids, creditBalance & daily summaries", async () => {
+  const storeId = "store_credit_closing";
+  const ownerDb = testEnv
+    .authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true })
+    .firestore();
+  const sellerDb = testEnv
+    .authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true })
+    .firestore();
+  const seller2Db = testEnv
+    .authenticatedContext("uid-s2", { email: SELLER_MODA_2_EMAIL, email_verified: true })
+    .firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        sellerEmails: [SELLER_MODA_EMAIL, SELLER_MODA_2_EMAIL],
+        memberEmails: [OWNER_MODA_EMAIL, ADMIN_MODA_EMAIL, SELLER_MODA_EMAIL, SELLER_MODA_2_EMAIL],
+        currentSellersCount: 2,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_1").set(
+      buildProductDoc(storeId, { stock: 2, inStock: true })
+    );
+    await db.collection("stores").doc(storeId).collection("clients").doc("cli_s1").set(
+      buildClientDoc(storeId, {
+        createdBy: "uid-s1",
+        vendedorId: "uid-s1",
+        sellerId: "mem_s1",
+        sellerEmail: SELLER_MODA_EMAIL,
+        creditBalance: 0,
+      })
+    );
+  });
+
+  const now = pastDate(500);
+  const nowMs = Date.now() - 500;
+  const dayKey = "20261209";
+
+  // 1) Sale containing unitCost or costo inside doc or lineItems MUST FAIL
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_leak_cost").set({
+      storeId,
+      sellerId: "mem_s1",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "1x Campera",
+      lineItems: [{ productId: "prod_1", productName: "Campera", quantity: 1, unitPrice: 45000, subtotal: 45000, unitCost: 20000 }],
+      totalAmount: 45000,
+      paymentMethodRaw: "EFECTIVO",
+      paymentStatusRaw: "PAGADA",
+      amountPaid: 45000,
+      balancePending: 0,
+      clientId: "",
+      clientName: "",
+      clientPhone: "",
+      sellerProfitEarned: 4500,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2) Seller completes partial/credit sale batch atomically:
+  //    decrement stock (2 -> 0 without inStock), create sale, increment client.creditBalance (+30000), upsert daily/{dayKey}
+  const saleBatch = sellerDb.batch();
+  const prodRef = sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_1");
+  const saleRef = sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1");
+  const clientRef = sellerDb.collection("stores").doc(storeId).collection("clients").doc("cli_s1");
+  const dailyRef = sellerDb.collection("stores").doc(storeId).collection("daily").doc(dayKey);
+
+  saleBatch.update(prodRef, { stock: 0, updatedAtMs: nowMs, updatedAt: now });
+  saleBatch.update(clientRef, { creditBalance: 30000, lastOrderAtMs: nowMs, updatedAtMs: nowMs, updatedAt: now });
+  saleBatch.set(dailyRef, {
+    storeId,
+    dayKey,
+    salesCount: 1,
+    totalSold: 45000,
+    totalCollected: 15000,
+    totalCreditCreated: 30000,
+    updatedAtMs: nowMs,
+    updatedAt: now,
+  }, { merge: true });
+  saleBatch.set(saleRef, {
+    storeId,
+    sellerId: "mem_s1",
+    sellerEmail: SELLER_MODA_EMAIL,
+    sellerName: "Camila",
+    itemsSummary: "1x Campera",
+    lineItems: [{ productId: "prod_1", productName: "Campera", quantity: 1, unitPrice: 45000, subtotal: 45000 }],
+    totalAmount: 45000,
+    paymentMethodRaw: "TRANSFERENCIA",
+    paymentStatusRaw: "PARCIAL",
+    amountPaid: 15000,
+    balancePending: 30000,
+    clientId: "cli_s1",
+    clientName: "Lucía Fernández",
+    clientPhone: "+5491133334444",
+    sellerProfitEarned: 4500,
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(saleBatch.commit());
+
+  // Negative stock increment MUST FAIL
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_1").update({
+      stock: -1,
+      updatedAtMs: nowMs,
+      updatedAt: now,
+    })
+  );
+
+  // 3) Seller CANNOT read stores/{storeId}/daily; Owner CAN read daily
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("daily").doc(dayKey).get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("daily").get());
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("daily").doc(dayKey).get());
+
+  // 4) Seller records collection PAYMENT in sales/sale_parcial_1/payments and updates sale & client
+  const collectNow = pastDate(250);
+  const collectNowMs = Date.now() - 250;
+  const payRef = saleRef.collection("payments").doc("pay_01");
+  const collectBatch = sellerDb.batch();
+  collectBatch.set(payRef, {
+    storeId,
+    saleId: "sale_parcial_1",
+    clientId: "cli_s1",
+    saleSellerEmail: SELLER_MODA_EMAIL,
+    entryType: "PAYMENT",
+    amount: 10000,
+    paymentMethodRaw: "EFECTIVO",
+    note: "Segundo abono",
+    voidedPaymentId: "",
+    recordedByUid: "uid-s1",
+    recordedByEmail: SELLER_MODA_EMAIL,
+    recordedByName: "Camila",
+    createdAtMs: collectNowMs,
+    createdAt: collectNow,
+  });
+  collectBatch.update(saleRef, {
+    amountPaid: 25000,
+    balancePending: 20000,
+    paymentStatusRaw: "PARCIAL",
+    updatedAtMs: collectNowMs,
+    updatedAt: collectNow,
+  });
+  collectBatch.update(clientRef, {
+    creditBalance: 20000,
+    updatedAtMs: collectNowMs,
+    updatedAt: collectNow,
+  });
+  await assertSucceeds(collectBatch.commit());
+
+  // Seller 1 CAN list own payments (scoped by saleSellerEmail == authEmail()); Seller 2 CANNOT
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").collection("payments")
+      .where("saleSellerEmail", "==", SELLER_MODA_EMAIL)
+      .get()
+  );
+  await assertFails(
+    seller2Db.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").collection("payments")
+      .where("saleSellerEmail", "==", SELLER_MODA_EMAIL)
+      .get()
+  );
+
+  // 5) Seller CANNOT create VOID entry on payments (strictly OWNER/ADMIN/SUPERUSER only)
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").collection("payments").doc("void_attempt").set({
+      storeId,
+      saleId: "sale_parcial_1",
+      clientId: "cli_s1",
+      saleSellerEmail: SELLER_MODA_EMAIL,
+      entryType: "VOID",
+      amount: 10000,
+      paymentMethodRaw: "EFECTIVO",
+      note: "Intento de vendedor",
+      voidedPaymentId: "pay_01",
+      recordedByUid: "uid-s1",
+      recordedByEmail: SELLER_MODA_EMAIL,
+      recordedByName: "Camila",
+      createdAtMs: collectNowMs,
+      createdAt: collectNow,
+    })
+  );
+
+  // 6) Payments are append-only: neither Seller nor Owner can update or delete an existing payment directly
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").collection("payments").doc("pay_01").update({
+      amount: 5000,
+    })
+  );
+
+  // 7) Owner CAN create compensating VOID record and restore sale & client balance
+  const voidNow = pastDate(100);
+  const voidNowMs = Date.now() - 100;
+  const voidBatch = ownerDb.batch();
+  const ownerSaleRef = ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1");
+  const ownerClientRef = ownerDb.collection("stores").doc(storeId).collection("clients").doc("cli_s1");
+  voidBatch.set(ownerSaleRef.collection("payments").doc("void_01"), {
+    storeId,
+    saleId: "sale_parcial_1",
+    clientId: "cli_s1",
+    saleSellerEmail: SELLER_MODA_EMAIL,
+    entryType: "VOID",
+    amount: 10000,
+    paymentMethodRaw: "EFECTIVO",
+    note: "Error de carga",
+    voidedPaymentId: "pay_01",
+    recordedByUid: "uid-owner",
+    recordedByEmail: OWNER_MODA_EMAIL,
+    recordedByName: "Carla Dueña",
+    createdAtMs: voidNowMs,
+    createdAt: voidNow,
+  });
+  voidBatch.update(ownerSaleRef, {
+    amountPaid: 15000,
+    balancePending: 30000,
+    paymentStatusRaw: "PARCIAL",
+    updatedAtMs: voidNowMs,
+    updatedAt: voidNow,
+  });
+  voidBatch.update(ownerClientRef, {
+    creditBalance: 30000,
+    updatedAtMs: voidNowMs,
+    updatedAt: voidNow,
+  });
+  await assertSucceeds(voidBatch.commit());
+});
+
+

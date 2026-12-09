@@ -52,4 +52,131 @@
     <string name="superuser_make_primary_button">Hacer principal</string>
     <string name="superuser_remove_owner_button">Quitar dueño</string>
     <string name="superuser_min_one_owner_hint">Debe quedar al menos 1 dueño en la tienda.</string>
+
+    <!-- Menú Ayuda y recorrido inicial (Onboarding) -->
+    <string name="nav_help">Ayuda</string>
+    <string name="onboarding_step_indicator">Paso %1$d de 3</string>
+    <string name="onboarding_skip">Saltar</string>
+    <string name="onboarding_prev">Anterior</string>
+    <string name="onboarding_next">Siguiente</string>
+    <string name="onboarding_finish">Empezar</string>
+    <string name="onboarding_slide1_title">¡Bienvenido a Kazita!</string>
+    <string name="onboarding_slide1_body">Llevá el control de tu tienda desde el celu: stock en tiempo real, ventas, encargos y tu equipo conectado.</string>
+    <string name="onboarding_slide2_title">Organizá tu tienda y equipo</string>
+    <string name="onboarding_slide2_body">Cargá tus productos con precio y stock mínimo, y sumá vendedores o administradores desde Ajustes según tu cupo.</string>
+    <string name="onboarding_slide3_title">Compartí tu catálogo por WhatsApp</string>
+    <string name="onboarding_slide3_body">Actualizá el catálogo público con un toque y mandale a tus clientes el enlace o el PDF con tu WhatsApp listo para recibir pedidos.</string>
+
+    <!-- Tarjeta Primeros pasos -->
+    <string name="checklist_title">Primeros pasos</string>
+    <string name="checklist_progress_label">%1$d de %2$d completados</string>
+    <string name="checklist_dismiss">Ocultar</string>
+    <string name="checklist_step_phone">Guardá tu número de WhatsApp</string>
+    <string name="checklist_step_product">Cargá tu primer producto</string>
+    <string name="checklist_step_catalog_publish">Actualizá tu catálogo público</string>
+    <string name="checklist_step_catalog_share">Compartí el catálogo por enlace o PDF</string>
+    <string name="checklist_step_seller">Agregá a un vendedor a tu tienda</string>
+
+    <!-- Estados vacíos -->
+    <string name="empty_products_title">Todavía no tenés productos cargados</string>
+    <string name="empty_products_body">Cargá tu primer producto para controlar el stock y mostrarlo en tu catálogo.</string>
+    <string name="empty_products_filter_body">No encontramos productos que coincidan con esa búsqueda o filtro.</string>
+    <string name="empty_products_cta">Agregar mi primer producto</string>
+    <string name="empty_sales_title">Todavía no registraste ventas</string>
+    <string name="empty_sales_body">Cuando cargues tu primera venta, vas a ver el resumen del día y las ganancias acá.</string>
+    <string name="empty_sales_cta">Registrar primera venta</string>
+
+    <!-- Pantalla de Ayuda y Preguntas Frecuentes -->
+    <string name="help_screen_title">Ayuda y preguntas frecuentes</string>
+    <string name="help_screen_subtitle">Respuestas rápidas para aprovechar Kazita todos los días.</string>
+    <string name="help_faq_1_q">¿Cómo agrego un vendedor?</string>
+    <string name="help_faq_1_a">Entrá al menú lateral &gt; Ajustes de Tienda, bajá hasta Equipo y tocá Agregar vendedor. Escribí su nombre y el correo exacto de su cuenta de Google.</string>
+    <string name="help_faq_2_q">¿Cómo comparto el catálogo?</string>
+    <string name="help_faq_2_a">Andá a la pestaña Catálogo. Primero tocá Actualizar catálogo para publicar tus cambios y después usá Compartir enlace, PDF o WhatsApp.</string>
+    <string name="help_faq_3_q">¿Qué es el cupo de la tienda?</string>
+    <string name="help_faq_3_a">Es la cantidad máxima de dueños, administradores y vendedores habilitados en tu tienda. Podés ver cuántos usaste en Ajustes de Tienda.</string>
+    <string name="help_faq_4_q">¿Qué pasa si mi tienda vence?</string>
+    <string name="help_faq_4_a">Cuando vence el plan, el acceso y el catálogo se pausan temporalmente sin perder tus datos. Hablá con el administrador para renovar y reactivarla al instante.</string>
+    <string name="help_faq_5_q">¿Cómo cambio mi teléfono?</string>
+    <string name="help_faq_5_a">Abrí Ajustes de Tienda (o Mi Perfil y Preferencias si sos vendedor), editá tu número de WhatsApp con código de país y tocá Guardar.</string>
+    <string name="help_talk_admin_button">Hablar con el administrador</string>
+
+    <!-- Aviso de actualización remota (version.json) -->
+    <string name="update_banner_title">Nueva versión disponible: v%1$s</string>
+    <string name="update_banner_body_default">Actualizá Kazita para tener las últimas mejoras y correcciones.</string>
+    <string name="update_action_now">Actualizar ahora</string>
+    <string name="update_action_later">Más tarde</string>
+
+    <!-- A. Comprobante de venta (WhatsApp y PDF, sin roles ni costos) -->
+    <string name="receipt_share_button">Compartir comprobante</string>
+    <string name="receipt_share_short_button">Comprobante</string>
+    <string name="receipt_share_whatsapp_option">Texto para WhatsApp</string>
+    <string name="receipt_share_pdf_option">Comprobante en PDF</string>
+    <string name="receipt_share_dialog_title">Comprobante de venta %1$s</string>
+    <string name="receipt_share_dialog_subtitle">Elegí cómo compartir el detalle de la compra con tu cliente.</string>
+    <string name="receipt_pdf_share_subject">Comprobante %1$s - %2$s</string>
+    <string name="receipt_pdf_share_chooser">Compartir comprobante en PDF</string>
+    <string name="receipt_whatsapp_chooser">Enviar comprobante por WhatsApp</string>
+    <string name="receipt_last_sale_banner_title">¡Venta registrada! %1$s</string>
+
+    <!-- B. Cierre del día -->
+    <string name="nav_daily_closing">Cierre del día</string>
+    <string name="closing_screen_title">Cierre del día</string>
+    <string name="closing_screen_subtitle">Resumen de ventas, cobros y rendimiento de tu tienda.</string>
+    <string name="closing_period_today">Hoy</string>
+    <string name="closing_period_yesterday">Ayer</string>
+    <string name="closing_period_week">Esta semana</string>
+    <string name="closing_period_month">Este mes</string>
+    <string name="closing_large_range_notice">Consulta acotada (hasta %1$d ventas recientes). Para períodos largos podés combinar con los resúmenes diarios.</string>
+    <string name="closing_kpi_sales_count">Ventas</string>
+    <string name="closing_kpi_total_sold">Total vendido</string>
+    <string name="closing_kpi_collected">Cobrado</string>
+    <string name="closing_kpi_on_credit">A cuenta</string>
+    <string name="closing_kpi_net_profit">Ganancia neta</string>
+    <string name="closing_kpi_seller_commission">Tu comisión estimada</string>
+    <string name="closing_payment_breakdown_title">Desglose por forma de pago</string>
+    <string name="closing_top_products_title">Productos más vendidos</string>
+    <string name="closing_sellers_title">Detalle por vendedor</string>
+    <string name="closing_no_rotation_title">Sin rotación en los últimos 30 días (%1$d)</string>
+    <string name="closing_no_rotation_empty">¡Excelente! Todos tus productos activos tuvieron movimiento en los últimos 30 días.</string>
+    <string name="closing_share_whatsapp_button">Compartir cierre</string>
+    <string name="closing_empty_period">No hay ventas registradas en este período.</string>
+
+    <!-- C. Ventas a cuenta, cobros parciales y Cuentas por cobrar -->
+    <string name="nav_accounts_receivable">Cuentas por cobrar</string>
+    <string name="sale_payment_method_label">Forma de pago</string>
+    <string name="sale_payment_status_label">Estado del cobro</string>
+    <string name="sale_partial_amount_label">Monto cobrado ahora</string>
+    <string name="sale_client_label">Cliente</string>
+    <string name="sale_client_optional_hint">Opcional si paga el total</string>
+    <string name="sale_client_required_hint">Obligatorio para pago parcial o a cuenta</string>
+    <string name="sale_client_required_error">Elegí o creá un cliente para registrar una venta a cuenta o con pago parcial.</string>
+    <string name="sale_add_inline_client_button">+ Nuevo cliente</string>
+    <string name="sale_record_collection_button">Registrar cobro</string>
+    <string name="sale_void_collection_button">Anular cobro</string>
+    <string name="sale_payments_history_title">Historial de cobros</string>
+    <string name="collection_dialog_title">Registrar cobro</string>
+    <string name="collection_amount_label">Monto a cobrar</string>
+    <string name="collection_note_label">Nota (opcional)</string>
+    <string name="collection_confirm_button">Confirmar cobro</string>
+    <string name="receivables_screen_title">Cuentas por cobrar</string>
+    <string name="receivables_screen_subtitle">Seguimiento de saldos pendientes y recordatorios por WhatsApp.</string>
+    <string name="receivables_total_kpi">Total por cobrar</string>
+    <string name="receivables_debtors_kpi">Clientes con saldo</string>
+    <string name="receivables_sort_highest">Mayor saldo</string>
+    <string name="receivables_sort_oldest">Más antiguo</string>
+    <string name="receivables_remind_whatsapp_button">Recordar por WhatsApp</string>
+    <string name="receivables_empty_title">¡Todo al día!</string>
+    <string name="receivables_empty_body">No tenés clientes con saldos pendientes para cobrar.</string>
+    <string name="client_pending_balance_pill">Debe %1$s</string>
+    <string name="client_paid_up_pill">Al día</string>
+
+    <!-- D. Modo sin conexión y cola de sincronización -->
+    <string name="offline_status_chip">Sin conexión</string>
+    <string name="offline_cached_data_banner">Mostrando datos guardados. Se actualizará al reconectar.</string>
+    <string name="sale_pending_sync_chip">Pendiente de sincronizar</string>
+    <string name="offline_failed_sync_title">Esta venta no se pudo sincronizar</string>
+    <string name="offline_failed_retry_button">Reintentar</string>
+    <string name="offline_failed_edit_button">Editar</string>
+    <string name="offline_failed_dismiss_button">Descartar</string>
 </resources>

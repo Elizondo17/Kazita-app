@@ -19,12 +19,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -36,9 +40,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,11 +65,16 @@ import com.example.R
 import com.example.data.model.GettingStartedChecklistState
 import com.example.data.model.GettingStartedStepId
 import com.example.data.model.KazitaRole
+import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.ui.components.CollapsibleLowStockAlertRow
+import com.example.ui.components.RecordSalePaymentDialog
+import com.example.ui.components.SalePaymentStatusPill
+import com.example.ui.components.SalePaymentsHistoryDialog
+import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
@@ -77,7 +90,8 @@ fun StoreDashboardScreen(
     onNavigateLiveCatalog: () -> Unit,
     onNavigateStock: () -> Unit,
     onNavigatePreOrders: () -> Unit,
-    onNavigateSettings: () -> Unit = {}
+    onNavigateSettings: () -> Unit = {},
+    onNavigateAccountsReceivable: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -93,6 +107,14 @@ fun StoreDashboardScreen(
     val teamNotifications by viewModel.teamNotifications.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
     val checklist by viewModel.gettingStartedChecklist.collectAsState()
+    val pendingSyncSaleIds by viewModel.pendingSyncSaleIds.collectAsState()
+    val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
+    val receivableRows by viewModel.activeReceivableRows.collectAsState()
+    val salePayments by viewModel.salePayments.collectAsState()
+
+    var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
@@ -123,6 +145,67 @@ fun StoreDashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (failedOfflineSales.isNotEmpty()) {
+            items(failedOfflineSales, key = { "dash_failed_${it.localId}" }) { failed ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.errorRed.copy(alpha = 0.09f)),
+                    border = BorderStroke(1.3.dp, brand.errorRed),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_failed_sale_card_${failed.localId}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.offline_failed_sync_title)} • ${formatCurrency(failed.totalAmount)}",
+                            color = brand.errorRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp
+                        )
+                        Text(
+                            text = failed.errorMessage,
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { viewModel.retryFailedOfflineSale(failed.localId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text(stringResource(R.string.offline_failed_retry_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.prepareEditFailedOfflineSale(failed.localId)
+                                    onNavigateNewSale()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(stringResource(R.string.offline_failed_edit_button), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { viewModel.dismissFailedOfflineSale(failed.localId) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(stringResource(R.string.offline_failed_dismiss_button), color = brand.errorRed, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (!restockBanner.isNullOrBlank()) {
             item {
                 Surface(
@@ -213,24 +296,6 @@ fun StoreDashboardScreen(
                         }
                     }
                 }
-            }
-        }
-
-        if (checklist?.shouldShowCard == true) {
-            item {
-                GettingStartedChecklistCard(
-                    state = checklist!!,
-                    onStepClick = { stepId ->
-                        when (stepId) {
-                            GettingStartedStepId.SAVE_PHONE,
-                            GettingStartedStepId.ADD_SELLER -> onNavigateSettings()
-                            GettingStartedStepId.ADD_PRODUCT -> onNavigateStock()
-                            GettingStartedStepId.PUBLISH_CATALOG,
-                            GettingStartedStepId.SHARE_CATALOG -> onNavigateLiveCatalog()
-                        }
-                    },
-                    onDismiss = { viewModel.dismissGettingStartedChecklist() }
-                )
             }
         }
 
@@ -523,6 +588,24 @@ fun StoreDashboardScreen(
             }
         }
 
+        if (checklist?.shouldShowCard == true) {
+            item {
+                GettingStartedChecklistCard(
+                    state = checklist!!,
+                    onStepClick = { stepId ->
+                        when (stepId) {
+                            GettingStartedStepId.SAVE_PHONE,
+                            GettingStartedStepId.ADD_SELLER -> onNavigateSettings()
+                            GettingStartedStepId.ADD_PRODUCT -> onNavigateStock()
+                            GettingStartedStepId.PUBLISH_CATALOG,
+                            GettingStartedStepId.SHARE_CATALOG -> onNavigateLiveCatalog()
+                        }
+                    },
+                    onDismiss = { viewModel.dismissGettingStartedChecklist() }
+                )
+            }
+        }
+
         // Pre-orders ready to notify customer via WhatsApp
         if (readyToNotifyPreOrders.isNotEmpty()) {
             item {
@@ -565,6 +648,52 @@ fun StoreDashboardScreen(
                         ) {
                             Text("Ir a Encargos y Avisar por WhatsApp", color = brand.onAccent, fontWeight = FontWeight.Bold)
                         }
+                    }
+                }
+            }
+        }
+
+        if (receivableRows.isNotEmpty()) {
+            val totalReceivables = receivableRows.sumOf { it.totalPendingBalance }
+            item {
+                Card(
+                    onClick = onNavigateAccountsReceivable,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.2.dp, StockAmber.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_receivables_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = StockAmber)
+                            Column {
+                                Text(
+                                    text = "${stringResource(R.string.nav_accounts_receivable)} (${receivableRows.size})",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = "Por cobrar: ${formatCurrency(totalReceivables)}",
+                                    color = StockAmber,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.textMuted)
                     }
                 }
             }
@@ -643,56 +772,187 @@ fun StoreDashboardScreen(
                 }
             }
         } else {
-            items(sales.take(5), key = { it.id }) { sale ->
+            items(sales.take(10), key = { it.id }) { sale ->
                 val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sale.createdAtMs))
+                val isPendingSync = sale.id in pendingSyncSaleIds
+                val balancePending = sale.resolvedBalancePending()
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(1.dp, brand.border),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sale_history_card_${sale.id}")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = sale.itemsSummary,
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Vendedor: ${sale.sellerName} • $timeStr hs",
-                                color = brand.textMuted,
-                                fontSize = 11.5.sp
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = formatCurrency(sale.totalAmount),
-                                color = brand.accent,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.5.sp
-                            )
-                            if (showSellerProfit) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = sale.shortReceiptCode(),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                    SalePaymentStatusPill(
+                                        status = sale.resolvedPaymentStatus(),
+                                        balancePending = balancePending
+                                    )
+                                    if (isPendingSync) {
+                                        Surface(
+                                            color = StockAmber.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("sale_pending_sync_${sale.id}")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.sale_pending_sync_chip),
+                                                color = StockAmber,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
-                                    color = brand.positiveGreen,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = sale.itemsSummary,
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = buildString {
+                                        append(sale.resolvedPaymentMethod().label)
+                                        if (sale.clientName.isNotBlank()) append(" • ${sale.clientName}")
+                                        append(" • ${sale.sellerName} • $timeStr hs")
+                                    },
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = formatCurrency(sale.totalAmount),
+                                    color = brand.accent,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.5.sp
+                                )
+                                if (showSellerProfit) {
+                                    Text(
+                                        text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
+                                        color = brand.positiveGreen,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { receiptDialogSale = sale },
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("share_receipt_btn_${sale.id}")
+                            ) {
+                                Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.receipt_share_short_button), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            if (balancePending > 0.01) {
+                                Button(
+                                    onClick = { collectionTargetSale = sale },
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("record_collection_btn_${sale.id}")
+                                ) {
+                                    Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Cobrar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                            if (balancePending > 0.01 || sale.resolvedAmountPaid() > 0.01) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.loadPaymentsForSale(sale.id)
+                                        paymentsHistorySale = sale
+                                    },
+                                    border = BorderStroke(1.dp, brand.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("sale_payments_btn_${sale.id}")
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = "Historial de cobros", tint = brand.textSecondary, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    val targetReceipt = receiptDialogSale
+    if (targetReceipt != null) {
+        ShareReceiptDialog(
+            sale = targetReceipt,
+            storeName = store?.name.orEmpty(),
+            onDismiss = { receiptDialogSale = null }
+        )
+    }
+
+    val targetCollection = collectionTargetSale
+    if (targetCollection != null) {
+        RecordSalePaymentDialog(
+            sale = targetCollection,
+            onDismiss = { collectionTargetSale = null },
+            onConfirm = { amount, method, note ->
+                if (viewModel.recordSaleCollection(targetCollection.id, amount, method, note)) {
+                    collectionTargetSale = null
+                }
+            }
+        )
+    }
+
+    val historySale = paymentsHistorySale
+    if (historySale != null) {
+        val latestSale = sales.firstOrNull { it.id == historySale.id } ?: historySale
+        val filteredPayments = salePayments.filter { it.saleId == latestSale.id }
+        SalePaymentsHistoryDialog(
+            sale = latestSale,
+            payments = filteredPayments,
+            canVoid = isAdminView,
+            onDismiss = { paymentsHistorySale = null },
+            onVoidPayment = { payment -> viewModel.voidSaleCollection(payment.id) },
+            onRecordNewPayment = {
+                paymentsHistorySale = null
+                collectionTargetSale = latestSale
+            }
+        )
     }
 }
 
@@ -749,6 +1009,125 @@ private fun MetricTileCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun GettingStartedChecklistCard(
+    state: GettingStartedChecklistState,
+    onStepClick: (GettingStartedStepId) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = brand.surface),
+        border = BorderStroke(1.2.dp, brand.accent.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("getting_started_checklist_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.checklist_title),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.checklist_progress_label,
+                            state.completedCount,
+                            state.totalCount
+                        ),
+                        color = brand.accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("getting_started_dismiss_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.checklist_dismiss),
+                        color = brand.textMuted,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+
+            state.steps.forEach { step ->
+                val labelRes = when (step.id) {
+                    GettingStartedStepId.SAVE_PHONE -> R.string.checklist_step_phone
+                    GettingStartedStepId.ADD_PRODUCT -> R.string.checklist_step_product
+                    GettingStartedStepId.PUBLISH_CATALOG -> R.string.checklist_step_catalog_publish
+                    GettingStartedStepId.SHARE_CATALOG -> R.string.checklist_step_catalog_share
+                    GettingStartedStepId.ADD_SELLER -> R.string.checklist_step_seller
+                }
+                Surface(
+                    color = if (step.completed) {
+                        brand.positiveGreen.copy(alpha = 0.08f)
+                    } else {
+                        brand.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (step.completed) brand.positiveGreen.copy(alpha = 0.35f) else brand.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onStepClick(step.id) }
+                        .testTag("getting_started_step_${step.id.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (step.completed) {
+                                Icons.Default.CheckCircle
+                            } else {
+                                Icons.Default.RadioButtonUnchecked
+                            },
+                            contentDescription = null,
+                            tint = if (step.completed) brand.positiveGreen else brand.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = stringResource(labelRes),
+                            color = if (step.completed) brand.textMuted else brand.textPrimary,
+                            fontWeight = if (step.completed) FontWeight.Medium else FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = brand.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

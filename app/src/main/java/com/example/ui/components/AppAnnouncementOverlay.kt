@@ -46,10 +46,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.RemoteVersionInfo
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.LocalKazitaBrand
@@ -284,5 +287,112 @@ fun openDownloadUrl(context: Context, rawUrl: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
     }.onFailure {
         Toast.makeText(context, "No se pudo abrir el enlace de descarga.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun RemoteUpdateBannerCard(
+    remoteVersion: RemoteVersionInfo,
+    onLater: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val versionLabel = remoteVersion.versionName.ifBlank { remoteVersion.versionCode.toString() }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = brand.surface),
+        border = BorderStroke(1.2.dp, CoralVibrant.copy(alpha = 0.7f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("remote_update_banner_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(CoralVibrant.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = CoralVibrant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.update_banner_title, versionLabel),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp
+                    )
+                    Text(
+                        text = remoteVersion.notes.ifBlank {
+                            stringResource(R.string.update_banner_body_default)
+                        },
+                        color = brand.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onLater,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("remote_update_later_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.update_action_later),
+                        color = brand.textMuted,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    )
+                }
+                Button(
+                    onClick = {
+                        openDownloadUrl(
+                            context = context,
+                            rawUrl = remoteVersion.downloadUrl.ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("remote_update_now_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.update_action_now),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+        }
     }
 }

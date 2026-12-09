@@ -48,12 +48,25 @@ import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.ClosingPeriod
+import com.example.data.model.KazitaSale
+import com.example.data.model.PendingOfflineSaleLine
+import com.example.data.model.PendingOfflineSaleRecord
+import com.example.data.model.SalePaymentMethod
+import com.example.data.model.SalePaymentStatus
+import com.example.data.model.SaleReceiptLine
+import com.example.data.model.buildDailyClosingWhatsappText
+import com.example.data.model.buildDebtReminderWhatsappUrl
+import com.example.data.model.buildSaleReceiptWhatsappText
+import com.example.data.model.computeDailyClosingSummary
+import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.SandboxSnapshot
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 import com.example.util.ProductColorDetector
+import com.example.util.SaleReceiptGenerator
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1798,5 +1811,222 @@ class KazitaAppTest {
 
         // Cannot remove last remaining owner (never 0 owners)
         assertFalse(viewModel.removeOwnerWithQuota(modaId, carlaMember.id, carlaMember.email, replacementPrimaryEmail = "x@y.com"))
+    }
+
+    @Test
+    fun workstreamA_salesReceiptsWhatsappAndPdfNeverLeakRolesOrCosts() {
+        val sale = KazitaSale(
+            id = "sale_abcd1234",
+            storeId = KazitaSampleData.MODA_SUR_STORE_ID,
+            sellerId = "mem_1",
+            sellerEmail = "camila@gmail.com",
+            sellerName = "Camila Rodríguez",
+            itemsSummary = "2x Campera Urbana",
+            lineItems = listOf(
+                SaleReceiptLine("p1", "Campera Urbana", 2, 18000.0, 36000.0)
+            ),
+            totalAmount = 36000.0,
+            paymentMethodRaw = SalePaymentMethod.TRANSFERENCIA.name,
+            paymentStatusRaw = SalePaymentStatus.PARCIAL.name,
+            amountPaid = 10000.0,
+            balancePending = 26000.0,
+            clientId = "cli_1",
+            clientName = "Lucía Gómez",
+            sellerProfitEarned = 3600.0,
+            createdAtMs = 1_765_000_000_000L
+        )
+
+        assertEquals("Camila", extractAttendantFirstName("Camila Rodríguez"))
+        assertTrue(sale.shortReceiptCode().startsWith("V-"))
+        assertTrue(sale.shortReceiptCode().endsWith("1234"))
+
+        val whatsappText = buildSaleReceiptWhatsappText(sale, "Moda Sur")
+        assertTrue(whatsappText.contains("Moda Sur"))
+        assertTrue(whatsappText.contains("Lucía Gómez"))
+        assertTrue(whatsappText.contains("Campera Urbana"))
+        assertTrue(whatsappText.contains("Transferencia"))
+        assertTrue(whatsappText.contains("Te atendió: Camila"))
+        assertFalse(whatsappText.contains("Rodríguez"))
+        assertFalse(whatsappText.contains("Vendedor"))
+        assertFalse(whatsappText.contains("Dueño"))
+        assertFalse(whatsappText.contains("Administrador"))
+        assertFalse(whatsappText.contains("costo", ignoreCase = true))
+        assertFalse(whatsappText.contains("ganancia", ignoreCase = true))
+        assertFalse(whatsappText.contains("comisión", ignoreCase = true))
+
+        val pdfFile = SaleReceiptGenerator.generateReceiptPdf(app, sale, "Moda Sur")
+        assertTrue(pdfFile.exists())
+        assertTrue(pdfFile.length() > 200L)
+    }
+
+    @Test
+    fun workstreamB_dailyClosingPeriodsBreakdownsAndHiddenValuesHaveNoDots() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        val nowMs = System.currentTimeMillis()
+        val prod1 = KazitaProduct(
+            id = "p_rot",
+            storeId = modaId,
+            name = "Jean Clásico",
+            stock = 5,
+            unitCost = 10000.0,
+            salePrice = 20000.0,
+            fixedSellerProfit = 2000.0,
+            active = true
+        )
+        val prodNoRot = KazitaProduct(
+            id = "p_norot",
+            storeId = modaId,
+            name = "Bufanda Invierno",
+            stock = 4,
+            unitCost = 4000.0,
+            salePrice = 9000.0,
+            fixedSellerProfit = 900.0,
+            active = true
+        )
+        val todaySale = KazitaSale(
+            id = "sale_today_1",
+            storeId = modaId,
+            sellerId = "mem_s1",
+            sellerEmail = "s1@gmail.com",
+            sellerName = "Camila",
+            itemsSummary = "2x Jean Clásico",
+            lineItems = listOf(SaleReceiptLine("p_rot", "Jean Clásico", 2, 20000.0, 40000.0)),
+            totalAmount = 40000.0,
+            paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+            paymentStatusRaw = SalePaymentStatus.PARCIAL.name,
+            amountPaid = 25000.0,
+            balancePending = 15000.0,
+            sellerProfitEarned = 4000.0,
+            createdAtMs = nowMs - 10_000L
+        )
+        val oldSale = todaySale.copy(
+            id = "sale_old_1",
+            createdAtMs = nowMs - 3L * MILLIS_PER_DAY
+        )
+
+        val todaySummary = computeDailyClosingSummary(
+            period = ClosingPeriod.TODAY,
+            allStoreSales = listOf(todaySale, oldSale),
+            allStoreProducts = listOf(prod1, prodNoRot),
+            isSellerOnly = false,
+            currentUserEmail = "",
+            nowMs = nowMs
+        )
+        assertEquals(1, todaySummary.salesCount)
+        assertEquals(40000.0, todaySummary.totalSold, 0.01)
+        assertEquals(25000.0, todaySummary.totalCollected, 0.01)
+        assertEquals(15000.0, todaySummary.totalOnCredit, 0.01)
+        assertEquals(16000.0, todaySummary.netProfit, 0.01) // 40k - 20k cost - 4k comm
+        assertEquals(1, todaySummary.noRotationProducts.size)
+        assertEquals("Bufanda Invierno", todaySummary.noRotationProducts.first().name)
+
+        // When hidden, omit profit completely — NEVER emit dot placeholders
+        val hiddenManagerMsg = buildDailyClosingWhatsappText(todaySummary, "Moda Sur", isSellerOnly = false, hideSensitiveValues = true)
+        assertFalse(hiddenManagerMsg.contains("••••"))
+        assertFalse(hiddenManagerMsg.contains("Ganancia neta"))
+
+        // Seller summary NEVER includes store net profit
+        val sellerMsg = buildDailyClosingWhatsappText(todaySummary, "Moda Sur", isSellerOnly = true, hideSensitiveValues = false)
+        assertFalse(sellerMsg.contains("Ganancia neta"))
+        assertTrue(sellerMsg.contains("Tu comisión estimada"))
+    }
+
+    @Test
+    fun workstreamCD_creditSalesPartialCollectionsVoidsAndOfflineRecovery() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+
+        val product = viewModel.activeStoreProducts.value.first { it.stock >= 3 }
+        val initialStock = product.stock
+
+        // 1) Shared partial allocation matches PreOrders & sales
+        val alloc = computePartialPaymentAllocation(10000.0, 3500.0)
+        assertEquals(3500.0, alloc.paidAmount, 0.01)
+        assertEquals(6500.0, alloc.remainingBalance, 0.01)
+        assertFalse(alloc.isFullyPaid)
+
+        // 2) Partial / credit sale without client MUST FAIL
+        assertFalse(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(product, 1)),
+                sellerId = viewModel.activeSellerMember.value?.id.orEmpty(),
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                paymentStatus = SalePaymentStatus.PARCIAL,
+                amountPaidInput = 1000.0,
+                clientId = null
+            )
+        )
+
+        // Create inline client & complete partial sale
+        val clientId = viewModel.saveClientAndReturnId(null, "Martín Pérez", "+5491166667777", "")
+        assertNotNull(clientId)
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(product, 1)),
+                sellerId = viewModel.activeSellerMember.value?.id.orEmpty(),
+                paymentMethod = SalePaymentMethod.TRANSFERENCIA,
+                paymentStatus = SalePaymentStatus.PARCIAL,
+                amountPaidInput = 1000.0,
+                clientId = clientId
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        val createdSale = viewModel.lastCompletedSale.value!!
+        val expectedPending = createdSale.totalAmount - 1000.0
+        assertEquals(expectedPending, createdSale.resolvedBalancePending(), 0.01)
+        assertEquals(expectedPending, viewModel.activeStoreClients.value.first { it.id == clientId }.creditBalance, 0.01)
+        assertNotNull(buildDebtReminderWhatsappUrl("+5491166667777", "Martín Pérez", expectedPending, "Moda Sur"))
+
+        // 3) Overpayment MUST fail; valid collection succeeds & updates client balance
+        assertFalse(viewModel.recordSaleCollection(createdSale.id, expectedPending + 500.0, SalePaymentMethod.EFECTIVO))
+        assertTrue(viewModel.recordSaleCollection(createdSale.id, 500.0, SalePaymentMethod.EFECTIVO, "Abono 2"))
+        ShadowLooper.idleMainLooper()
+        val afterCollect = viewModel.activeStoreSales.value.first { it.id == createdSale.id }
+        assertEquals(expectedPending - 500.0, afterCollect.resolvedBalancePending(), 0.01)
+
+        val paymentId = viewModel.salePayments.value.first { it.saleId == createdSale.id && !it.isVoidEntry }.id
+
+        // Seller CANNOT void collection; Owner CAN void once, double-void blocked
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.voidSaleCollection(paymentId))
+
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.voidSaleCollection(paymentId, "Error de monto"))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.voidSaleCollection(paymentId)) // double-void blocked
+        assertEquals(expectedPending, viewModel.activeStoreSales.value.first { it.id == createdSale.id }.resolvedBalancePending(), 0.01)
+
+        // 4) Workstream D: Offline failure recovery reverts optimistic sale/stock & supports Retry/Edit/Dismiss
+        val stockBeforeOffline = viewModel.activeStoreProducts.value.first { it.id == product.id }.stock
+        assertEquals(initialStock - 1, stockBeforeOffline)
+        viewModel.setOfflineForTesting(true)
+        var failNext = true
+        viewModel.saleBatchCommitOverrideForTesting = { _, _ ->
+            if (failNext) Result.failure(IllegalStateException("Error simulado de lote")) else Result.success(Unit)
+        }
+        viewModel.completeSale(
+            cartLines = listOf(CartLineItem(product, 1)),
+            sellerId = viewModel.activeSellerMember.value?.id.orEmpty()
+        )
+        ShadowLooper.idleMainLooper()
+
+        // Optimistic deduction reverted and added to failedOfflineSales
+        assertEquals(stockBeforeOffline, viewModel.activeStoreProducts.value.first { it.id == product.id }.stock)
+        assertEquals(1, viewModel.failedOfflineSales.value.size)
+        val failedId = viewModel.failedOfflineSales.value.first().localId
+
+        // Retry with succeeding batch clears failure & deducts stock
+        failNext = false
+        assertTrue(viewModel.retryFailedOfflineSale(failedId))
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, viewModel.failedOfflineSales.value.size)
+        assertEquals(stockBeforeOffline - 1, viewModel.activeStoreProducts.value.first { it.id == product.id }.stock)
+
+        viewModel.saleBatchCommitOverrideForTesting = null
+        viewModel.setOfflineForTesting(false)
     }
 }

@@ -453,6 +453,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
             }
         }
     }
+    }
 
     if (showProductDialog) {
         ProductEditorDialog(
