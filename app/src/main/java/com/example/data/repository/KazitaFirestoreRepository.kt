@@ -15,6 +15,9 @@ import com.example.data.model.AuditLogEntry
 import com.example.data.model.BLOCKED_REASON_PAYMENT
 import com.example.data.model.CartLineItem
 import com.example.data.model.CatalogPublishResult
+import com.example.data.model.DiscountCode
+import com.example.data.model.DiscountCodeType
+import com.example.data.model.DiscountScopeType
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaHierarchyRequest
 import com.example.data.model.KazitaPreOrder
@@ -24,6 +27,8 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.ProductOffer
+import com.example.data.model.ProductOfferType
 import com.example.data.model.ProductPrivateData
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSellerInfo
@@ -55,7 +60,9 @@ import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatDayKey
 import com.example.data.model.generateRandomCode
+import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.isValidGoogleEmail
+import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.sanitizeWhatsappNumber
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -626,6 +633,19 @@ class KazitaFirestoreRepository(context: Context) {
         @Suppress("UNCHECKED_CAST")
         val colors = (doc.get("detectedColors") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
 
+        val rawOffer = doc.get("offer") as? Map<*, *>
+        val offer = if (rawOffer != null) {
+            val offerVal = (rawOffer["value"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0
+            if (offerVal > 0.0) {
+                ProductOffer(
+                    type = ProductOfferType.fromRaw(rawOffer["type"]?.toString()).name,
+                    value = offerVal,
+                    endsAtMs = (rawOffer["endsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                    label = rawOffer["label"]?.toString()?.trim()?.take(24).orEmpty()
+                )
+            } else null
+        } else null
+
         return KazitaProduct(
             id = doc.id,
             storeId = doc.getString("storeId") ?: storeId,
@@ -645,7 +665,8 @@ class KazitaFirestoreRepository(context: Context) {
             active = doc.getBoolean("active") ?: true,
             updatedAtMs = doc.getLong("updatedAtMs") ?: 0L,
             inStock = inStock,
-            commission = commission
+            commission = commission,
+            offer = offer
         )
     }
 
@@ -2861,17 +2882,25 @@ class KazitaFirestoreRepository(context: Context) {
         else -> value.toString().toByteArray(Charsets.UTF_8).size + 16
     }
 
-    private fun buildSingleDocItemMap(item: PublicCatalogSnapshotItem): Map<String, Any> = mapOf(
-        "id" to item.id,
-        "name" to item.name,
-        "category" to item.category,
-        "photoUrl" to item.photoUrl,
-        "salePrice" to item.salePrice,
-        "stock" to item.stock,
-        "availabilityStatus" to item.availabilityStatus,
-        "visible" to item.visible,
-        "allowPreOrderWithoutStock" to item.allowPreOrderWithoutStock
-    )
+    private fun buildSingleDocItemMap(item: PublicCatalogSnapshotItem): Map<String, Any> {
+        val m = linkedMapOf<String, Any>(
+            "id" to item.id,
+            "name" to item.name,
+            "category" to item.category,
+            "photoUrl" to item.photoUrl,
+            "salePrice" to item.salePrice,
+            "stock" to item.stock,
+            "availabilityStatus" to item.availabilityStatus,
+            "visible" to item.visible,
+            "allowPreOrderWithoutStock" to item.allowPreOrderWithoutStock
+        )
+        if (item.originalPrice > item.salePrice + 0.005 && item.salePrice > 0.0) {
+            m["originalPrice"] = item.originalPrice
+            m["offerLabel"] = item.offerLabel.trim().take(24)
+            m["offerEndsAtMs"] = item.offerEndsAtMs.coerceAtLeast(0L)
+        }
+        return m
+    }
 
     private fun buildSingleDocPublicCatalog(
         store: StoreSummary,
@@ -2899,16 +2928,20 @@ class KazitaFirestoreRepository(context: Context) {
             .map { product ->
                 val cleanStock = product.stock.coerceIn(0, 1_000_000)
                 val normalizedProd = product.copy(stock = cleanStock, inStock = cleanStock > 0)
+                val resolvedPrice = normalizedProd.resolveEffectivePrice(nowMs)
                 PublicCatalogSnapshotItem(
                     id = product.id,
                     name = product.name.trim().ifBlank { "Producto" }.take(80),
                     category = product.category.trim().take(40),
                     photoUrl = product.photoUrl.trim().take(600),
-                    salePrice = product.salePrice.coerceAtLeast(0.0),
+                    salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
                     stock = cleanStock,
                     availabilityStatus = normalizedProd.publicAvailabilityStatusCode(),
                     visible = true,
-                    allowPreOrderWithoutStock = product.allowPreOrderWithoutStock
+                    allowPreOrderWithoutStock = product.allowPreOrderWithoutStock,
+                    originalPrice = if (resolvedPrice.hasActiveOffer) resolvedPrice.basePrice else 0.0,
+                    offerLabel = if (resolvedPrice.hasActiveOffer) resolvedPrice.activeLabel else "",
+                    offerEndsAtMs = if (resolvedPrice.hasActiveOffer) resolvedPrice.endsAtMs else 0L
                 )
             }
 
@@ -3066,7 +3099,10 @@ class KazitaFirestoreRepository(context: Context) {
                             ?.ifBlank { if (stockVal > 0) "DISPONIBLE" else "AGOTADO" }
                             ?: if (stockVal > 0) "DISPONIBLE" else "AGOTADO",
                         visible = visibleVal,
-                        allowPreOrderWithoutStock = allowPreOrderVal
+                        allowPreOrderWithoutStock = allowPreOrderVal,
+                        originalPrice = (m["originalPrice"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
+                        offerLabel = m["offerLabel"]?.toString().orEmpty(),
+                        offerEndsAtMs = (m["offerEndsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
                     )
                 }
             } else {
@@ -4138,6 +4174,16 @@ class KazitaFirestoreRepository(context: Context) {
         ).effectiveSellerProfitPerUnit()
         val nowMs = System.currentTimeMillis()
 
+        val cleanOffer = product.offer?.takeIf { it.value > 0.0 }
+        val offerMap = cleanOffer?.let {
+            mapOf(
+                "type" to it.offerType().name,
+                "value" to it.value,
+                "endsAtMs" to it.endsAtMs.coerceAtLeast(0L),
+                "label" to it.label.trim().take(24)
+            )
+        }
+
         return try {
             requireUserId()
             val batch = db.batch()
@@ -4147,7 +4193,7 @@ class KazitaFirestoreRepository(context: Context) {
                 "enabled" to resolvedCommission.enabled
             )
             if (isNew) {
-                val payload = mapOf(
+                val payload = linkedMapOf<String, Any>(
                     "storeId" to storeId,
                     "name" to product.name.trim().take(80),
                     "category" to product.category.trim().take(40),
@@ -4168,6 +4214,9 @@ class KazitaFirestoreRepository(context: Context) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (offerMap != null) {
+                    payload["offer"] = offerMap
+                }
                 batch.set(docRef, payload)
             } else {
                 // Elimina unitCost del documento público/vendedor; mantiene stock en products/{id}.
@@ -4189,6 +4238,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
                         "lowStockAlertSent" to cleanLowStockSent,
                         "active" to product.active,
+                        "offer" to (offerMap ?: FieldValue.delete()),
                         "unitCost" to FieldValue.delete(),
                         "updatedAtMs" to nowMs,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -4209,6 +4259,39 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProductOfferPartial(
+        storeId: String,
+        productId: String,
+        offer: ProductOffer?
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("products").document(productId)
+        val nowMs = System.currentTimeMillis()
+        val offerValue: Any = offer?.takeIf { it.value > 0.0 }?.let {
+            mapOf(
+                "type" to it.offerType().name,
+                "value" to it.value,
+                "endsAtMs" to it.endsAtMs.coerceAtLeast(0L),
+                "label" to it.label.trim().take(24)
+            )
+        } ?: FieldValue.delete()
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "offer" to offerValue,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
@@ -4596,6 +4679,20 @@ class KazitaFirestoreRepository(context: Context) {
                 )
             }
 
+            val normalizedCode = normalizeDiscountCode(sale.discountCode)
+            val safeDiscountAmt = if (normalizedCode.isNotBlank()) sale.discountAmount.coerceAtLeast(0.0) else 0.0
+            if (normalizedCode.isNotBlank() && safeDiscountAmt > 0.0) {
+                val codeRef = storeRef.collection("discount_codes").document(normalizedCode)
+                batch.update(
+                    codeRef,
+                    mapOf(
+                        "usedCount" to FieldValue.increment(1L),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
             batch.set(
                 saleRef,
                 mapOf(
@@ -4614,6 +4711,8 @@ class KazitaFirestoreRepository(context: Context) {
                     "clientName" to sale.clientName.trim().take(80),
                     "clientPhone" to sale.clientPhone.trim().take(40),
                     "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
+                    "discountCode" to normalizedCode,
+                    "discountAmount" to safeDiscountAmt,
                     "createdAtMs" to sale.createdAtMs,
                     "updatedAtMs" to nowMs,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -5338,6 +5437,152 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== WORKSTREAM C: DISCOUNT CODES ====================
+
+    fun observeDiscountCodes(storeId: String): Flow<List<DiscountCode>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/discount_codes"
+        val col = db.collection("stores").document(storeId).collection("discount_codes")
+        emitAll(
+            col.snapshots()
+                .map { snap ->
+                    snap.documents.map { doc ->
+                        @Suppress("UNCHECKED_CAST")
+                        val prodIds = (doc.get("productIds") as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim()?.takeIf { id -> id.isNotBlank() } }
+                            .orEmpty()
+                        DiscountCode(
+                            code = normalizeDiscountCode(doc.id),
+                            storeId = doc.getString("storeId") ?: storeId,
+                            typeRaw = DiscountCodeType.fromRaw(doc.getString("typeRaw")).name,
+                            value = (doc.getDouble("value") ?: 0.0).coerceAtLeast(0.0),
+                            active = doc.getBoolean("active") ?: true,
+                            startsAtMs = (doc.getLong("startsAtMs") ?: 0L).coerceAtLeast(0L),
+                            endsAtMs = (doc.getLong("endsAtMs") ?: 0L).coerceAtLeast(0L),
+                            maxUses = (doc.getLong("maxUses") ?: 0L).toInt().coerceAtLeast(0),
+                            usedCount = (doc.getLong("usedCount") ?: 0L).toInt().coerceAtLeast(0),
+                            minPurchase = (doc.getDouble("minPurchase") ?: 0.0).coerceAtLeast(0.0),
+                            scopeRaw = DiscountScopeType.fromRaw(doc.getString("scopeRaw")).name,
+                            productIds = prodIds,
+                            allowStacking = doc.getBoolean("allowStacking") ?: false,
+                            createdAtMs = doc.getLong("createdAtMs") ?: 0L,
+                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                        )
+                    }.sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveDiscountCode(
+        storeId: String,
+        discountCode: DiscountCode,
+        isNew: Boolean
+    ): Result<Unit> {
+        val cleanCode = normalizeDiscountCode(discountCode.code)
+        if (!isValidDiscountCodeFormat(cleanCode)) {
+            return Result.failure(IllegalArgumentException("El código debe tener entre 4 y 12 letras/números."))
+        }
+        val docRef = db.collection("stores").document(storeId).collection("discount_codes").document(cleanCode)
+        val nowMs = System.currentTimeMillis()
+        val cleanProductIds = if (discountCode.scope == DiscountScopeType.SELECTED_PRODUCTS) {
+            discountCode.productIds.map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(100)
+        } else emptyList()
+        return try {
+            requireUserId()
+            if (isNew) {
+                val payload = mapOf(
+                    "storeId" to storeId,
+                    "typeRaw" to discountCode.type.name,
+                    "value" to discountCode.value.coerceAtLeast(0.0),
+                    "active" to discountCode.active,
+                    "startsAtMs" to discountCode.startsAtMs.coerceAtLeast(0L),
+                    "endsAtMs" to discountCode.endsAtMs.coerceAtLeast(0L),
+                    "maxUses" to discountCode.maxUses.coerceAtLeast(0),
+                    "usedCount" to discountCode.usedCount.coerceAtLeast(0),
+                    "minPurchase" to discountCode.minPurchase.coerceAtLeast(0.0),
+                    "scopeRaw" to discountCode.scope.name,
+                    "productIds" to cleanProductIds,
+                    "allowStacking" to discountCode.allowStacking,
+                    "createdAtMs" to (discountCode.createdAtMs.takeIf { it > 0L } ?: nowMs),
+                    "updatedAtMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "typeRaw" to discountCode.type.name,
+                        "value" to discountCode.value.coerceAtLeast(0.0),
+                        "active" to discountCode.active,
+                        "startsAtMs" to discountCode.startsAtMs.coerceAtLeast(0L),
+                        "endsAtMs" to discountCode.endsAtMs.coerceAtLeast(0L),
+                        "maxUses" to discountCode.maxUses.coerceAtLeast(0),
+                        "minPurchase" to discountCode.minPurchase.coerceAtLeast(0.0),
+                        "scopeRaw" to discountCode.scope.name,
+                        "productIds" to cleanProductIds,
+                        "allowStacking" to discountCode.allowStacking,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleDiscountCodeActive(
+        storeId: String,
+        code: String,
+        active: Boolean
+    ): Result<Unit> {
+        val cleanCode = normalizeDiscountCode(code)
+        val docRef = db.collection("stores").document(storeId).collection("discount_codes").document(cleanCode)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDiscountCode(
+        storeId: String,
+        code: String
+    ): Result<Unit> {
+        val cleanCode = normalizeDiscountCode(code)
+        val docRef = db.collection("stores").document(storeId).collection("discount_codes").document(cleanCode)
+        return try {
+            requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }

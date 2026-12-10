@@ -380,6 +380,72 @@ data class PublicCatalogSellerInfo(
     val waDigits: String = ""
 )
 
+enum class ProductOfferType(val label: String) {
+    PERCENT("Porcentaje (%)"),
+    FIXED_AMOUNT("Descuento fijo ($)"),
+    PROMO_PRICE("Precio promocional");
+
+    companion object {
+        fun fromRaw(raw: String?): ProductOfferType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PERCENT
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ProductOffer(
+    val type: String = ProductOfferType.PERCENT.name,
+    val value: Double = 0.0,
+    val endsAtMs: Long = 0L,
+    val label: String = ""
+) {
+    fun offerType(): ProductOfferType = ProductOfferType.fromRaw(type)
+    fun resolvedLabel(): String = label.trim().ifBlank { "OFERTA" }
+}
+
+data class ProductEffectivePrice(
+    val basePrice: Double,
+    val effectivePrice: Double,
+    val hasActiveOffer: Boolean,
+    val discountPercent: Int,
+    val activeLabel: String,
+    val endsAtMs: Long
+)
+
+fun resolveEffectivePriceForOffer(
+    basePrice: Double,
+    offer: ProductOffer?,
+    nowMs: Long = System.currentTimeMillis()
+): ProductEffectivePrice {
+    val safeBase = basePrice.coerceAtLeast(0.0)
+    if (offer == null || safeBase <= 0.0 || offer.value <= 0.0) {
+        return ProductEffectivePrice(safeBase, safeBase, false, 0, "", 0L)
+    }
+    if (offer.endsAtMs > 0L && nowMs > offer.endsAtMs) {
+        return ProductEffectivePrice(safeBase, safeBase, false, 0, "", 0L)
+    }
+    val rawCandidate = when (offer.offerType()) {
+        ProductOfferType.PERCENT -> {
+            if (offer.value >= 100.0) 0.0 else safeBase * (1.0 - offer.value / 100.0)
+        }
+        ProductOfferType.FIXED_AMOUNT -> safeBase - offer.value
+        ProductOfferType.PROMO_PRICE -> offer.value
+    }
+    val rounded = kotlin.math.round(rawCandidate * 100.0) / 100.0
+    if (rounded <= 0.0 || rounded >= safeBase - 0.005) {
+        return ProductEffectivePrice(safeBase, safeBase, false, 0, "", 0L)
+    }
+    val pct = kotlin.math.round(((safeBase - rounded) / safeBase) * 100.0).toInt().coerceIn(1, 99)
+    return ProductEffectivePrice(
+        basePrice = safeBase,
+        effectivePrice = rounded,
+        hasActiveOffer = true,
+        discountPercent = pct,
+        activeLabel = offer.resolvedLabel(),
+        endsAtMs = offer.endsAtMs
+    )
+}
+
 data class PublicCatalogSnapshotItem(
     val id: String = "",
     val name: String = "",
@@ -389,7 +455,10 @@ data class PublicCatalogSnapshotItem(
     val stock: Int = 0,
     val availabilityStatus: String = "DISPONIBLE",
     val visible: Boolean = true,
-    val allowPreOrderWithoutStock: Boolean = false
+    val allowPreOrderWithoutStock: Boolean = false,
+    val originalPrice: Double = 0.0,
+    val offerLabel: String = "",
+    val offerEndsAtMs: Long = 0L
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = availabilityStatus == "POCO_STOCK"
@@ -399,6 +468,25 @@ data class PublicCatalogSnapshotItem(
         "AGOTADO" -> "Agotado"
         "POCO_STOCK" -> "Poco stock"
         else -> if (stock > 0) "Disponible" else "Agotado"
+    }
+
+    fun resolveCatalogEffectivePrice(nowMs: Long = System.currentTimeMillis()): ProductEffectivePrice {
+        val hasOfferBase = originalPrice > salePrice + 0.005 && salePrice > 0.0
+        if (!hasOfferBase) {
+            return ProductEffectivePrice(salePrice, salePrice, false, 0, "", 0L)
+        }
+        if (offerEndsAtMs > 0L && nowMs > offerEndsAtMs) {
+            return ProductEffectivePrice(originalPrice, originalPrice, false, 0, "", 0L)
+        }
+        val pct = kotlin.math.round(((originalPrice - salePrice) / originalPrice) * 100.0).toInt().coerceIn(1, 99)
+        return ProductEffectivePrice(
+            basePrice = originalPrice,
+            effectivePrice = salePrice,
+            hasActiveOffer = true,
+            discountPercent = pct,
+            activeLabel = offerLabel.trim().ifBlank { "OFERTA" },
+            endsAtMs = offerEndsAtMs
+        )
     }
 }
 
@@ -451,10 +539,22 @@ data class KazitaProduct(
         SellerCommission(type = CommissionType.FIXED.name, value = fixedSellerProfit, enabled = true)
     } else {
         SellerCommission()
-    }
+    },
+    val offer: ProductOffer? = null
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
+
+    fun resolveEffectivePrice(nowMs: Long = System.currentTimeMillis()): ProductEffectivePrice =
+        resolveEffectivePriceForOffer(salePrice, offer, nowMs)
+
+    fun effectiveSalePrice(nowMs: Long = System.currentTimeMillis()): Double =
+        resolveEffectivePrice(nowMs).effectivePrice
+
+    fun resolveEffectivePriceWithOverride(
+        overrideOffer: ProductOffer?,
+        nowMs: Long = System.currentTimeMillis()
+    ): ProductEffectivePrice = resolveEffectivePriceForOffer(salePrice, overrideOffer ?: offer, nowMs)
 
     /**
      * Ganancia unitaria del vendedor:
@@ -544,6 +644,8 @@ data class KazitaSale(
     val clientName: String = "",
     val clientPhone: String = "",
     val sellerProfitEarned: Double = 0.0,
+    val discountCode: String = "",
+    val discountAmount: Double = 0.0,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -817,7 +919,10 @@ data class CartLineItem(
     val product: KazitaProduct,
     val quantity: Int
 ) {
-    val subtotal: Double get() = product.salePrice * quantity
+    fun effectiveUnitPrice(nowMs: Long = System.currentTimeMillis()): Double =
+        product.effectiveSalePrice(nowMs)
+
+    val subtotal: Double get() = effectiveUnitPrice() * quantity
     val sellerProfitSubtotal: Double get() = product.effectiveSellerProfitPerUnit() * quantity
 }
 
@@ -1523,6 +1628,8 @@ data class PendingOfflineSaleRecord(
     val sellerName: String = "",
     val totalAmount: Double = 0.0,
     val sellerProfitEarned: Double = 0.0,
+    val discountCode: String = "",
+    val discountAmount: Double = 0.0,
     val createdAtMs: Long = System.currentTimeMillis(),
     val errorMessage: String = "",
     val retryCount: Int = 0
@@ -1556,6 +1663,10 @@ fun buildSaleReceiptWhatsappText(
         }
     } else if (sale.itemsSummary.isNotBlank()) {
         sb.append("• ").append(sale.itemsSummary.trim()).append("\n")
+    }
+    if (sale.discountAmount > 0.01) {
+        val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
+        sb.append("Descuento (").append(codeLabel).append("): -").append(formatCurrency(sale.discountAmount)).append("\n")
     }
     sb.append("Total: *").append(formatCurrency(sale.totalAmount)).append("*\n")
     sb.append("Forma de pago: ").append(sale.resolvedPaymentMethod().label).append("\n")
@@ -1868,6 +1979,297 @@ data class ReceivableClientRow(
     val unpaidSales: List<KazitaSale>,
     val oldestUnpaidAtMs: Long
 )
+
+// ---------------------------------------------------------------------------
+// Workstream C: Códigos de descuento
+// ---------------------------------------------------------------------------
+
+enum class DiscountCodeType(val label: String) {
+    PERCENT("Porcentaje (%)"),
+    FIXED("Monto fijo ($)");
+
+    companion object {
+        fun fromRaw(raw: String?): DiscountCodeType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PERCENT
+    }
+}
+
+enum class DiscountScopeType(val label: String) {
+    ALL("Toda la tienda"),
+    SELECTED_PRODUCTS("Productos elegidos");
+
+    companion object {
+        fun fromRaw(raw: String?): DiscountScopeType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DiscountCode(
+    @DocumentId val code: String = "",
+    val storeId: String = "",
+    val typeRaw: String = DiscountCodeType.PERCENT.name,
+    val value: Double = 0.0,
+    val active: Boolean = true,
+    val startsAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val maxUses: Int = 0,
+    val usedCount: Int = 0,
+    val minPurchase: Double = 0.0,
+    val scopeRaw: String = DiscountScopeType.ALL.name,
+    val productIds: List<String> = emptyList(),
+    val allowStacking: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val type: DiscountCodeType get() = DiscountCodeType.fromRaw(typeRaw)
+    val scope: DiscountScopeType get() = DiscountScopeType.fromRaw(scopeRaw)
+
+    fun valueSummary(): String = when (type) {
+        DiscountCodeType.PERCENT -> "${value.toInt()}% OFF"
+        DiscountCodeType.FIXED -> "${formatCurrency(value)} OFF"
+    }
+}
+
+fun normalizeDiscountCode(raw: String): String =
+    raw.trim().uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(12)
+
+fun isValidDiscountCodeFormat(raw: String): Boolean =
+    raw.length in 4..12 && raw.all { it in 'A'..'Z' || it in '0'..'9' }
+
+fun suggestDiscountCodeFromStoreName(storeName: String, suffix: String = "10"): String {
+    val letters = java.text.Normalizer.normalize(storeName, java.text.Normalizer.Form.NFD)
+        .replace(Regex("[^\\p{ASCII}]"), "")
+        .uppercase()
+        .filter { it in 'A'..'Z' }
+        .take(5)
+        .ifBlank { "KAZ" }
+    val digits = suffix.filter { it.isDigit() }.ifBlank { "10" }
+    val combined = (letters + digits).take(12)
+    return if (combined.length >= 4) combined else combined.padEnd(4, '0')
+}
+
+sealed class DiscountEvaluationResult {
+    data class Applied(
+        val discountCode: DiscountCode,
+        val discountAmount: Double,
+        val finalTotal: Double,
+        val eligibleSubtotal: Double
+    ) : DiscountEvaluationResult()
+
+    data class Invalid(val reason: String) : DiscountEvaluationResult()
+}
+
+fun evaluateDiscountCodeForCart(
+    rawInput: String,
+    codes: List<DiscountCode>,
+    cartLines: List<CartLineItem>,
+    nowMs: Long = System.currentTimeMillis()
+): DiscountEvaluationResult {
+    val normalized = normalizeDiscountCode(rawInput)
+    if (normalized.isBlank()) {
+        return DiscountEvaluationResult.Invalid("Ingresá un código de descuento.")
+    }
+    if (cartLines.isEmpty()) {
+        return DiscountEvaluationResult.Invalid("Agregá productos antes de aplicar un código.")
+    }
+    val matched = codes.firstOrNull { normalizeDiscountCode(it.code) == normalized }
+        ?: return DiscountEvaluationResult.Invalid("No encontramos el código $normalized en esta tienda.")
+    if (!matched.active) {
+        return DiscountEvaluationResult.Invalid("El código $normalized está desactivado.")
+    }
+    if (matched.startsAtMs > 0L && nowMs < matched.startsAtMs) {
+        return DiscountEvaluationResult.Invalid("El código $normalized recién entra en vigencia el ${formatShortDate(matched.startsAtMs)}.")
+    }
+    if (matched.endsAtMs > 0L && nowMs > matched.endsAtMs) {
+        return DiscountEvaluationResult.Invalid("El código $normalized venció el ${formatShortDate(matched.endsAtMs)}.")
+    }
+    if (matched.maxUses > 0 && matched.usedCount >= matched.maxUses) {
+        return DiscountEvaluationResult.Invalid("El código $normalized ya alcanzó su límite de usos (${matched.maxUses}).")
+    }
+
+    val cartSubtotal = cartLines.sumOf { line -> line.effectiveUnitPrice(nowMs) * line.quantity }.coerceAtLeast(0.0)
+    if (matched.minPurchase > 0.0 && cartSubtotal + 0.005 < matched.minPurchase) {
+        return DiscountEvaluationResult.Invalid("Requiere compra mínima de ${formatCurrency(matched.minPurchase)}.")
+    }
+
+    val scopedLines = if (matched.scope == DiscountScopeType.SELECTED_PRODUCTS && matched.productIds.isNotEmpty()) {
+        cartLines.filter { it.product.id in matched.productIds }
+    } else {
+        cartLines
+    }
+    if (scopedLines.isEmpty()) {
+        return DiscountEvaluationResult.Invalid("El código $normalized no aplica a los productos elegidos.")
+    }
+
+    val eligibleLines = if (matched.allowStacking) {
+        scopedLines
+    } else {
+        scopedLines.filterNot { it.product.resolveEffectivePrice(nowMs).hasActiveOffer }
+    }
+    if (eligibleLines.isEmpty()) {
+        return DiscountEvaluationResult.Invalid("El código $normalized no se combina con productos que ya tienen oferta.")
+    }
+
+    val eligibleSubtotal = eligibleLines.sumOf { line -> line.effectiveUnitPrice(nowMs) * line.quantity }.coerceAtLeast(0.0)
+    if (eligibleSubtotal <= 0.0) {
+        return DiscountEvaluationResult.Invalid("El subtotal elegible es $0.")
+    }
+
+    val rawDiscount = when (matched.type) {
+        DiscountCodeType.PERCENT -> eligibleSubtotal * (matched.value.coerceIn(0.0, 100.0) / 100.0)
+        DiscountCodeType.FIXED -> minOf(matched.value.coerceAtLeast(0.0), eligibleSubtotal)
+    }
+    val roundedDiscount = (kotlin.math.round(rawDiscount * 100.0) / 100.0).coerceIn(0.0, cartSubtotal)
+    if (roundedDiscount <= 0.0) {
+        return DiscountEvaluationResult.Invalid("El código no genera descuento sobre esta compra.")
+    }
+    val finalTotal = (kotlin.math.round((cartSubtotal - roundedDiscount) * 100.0) / 100.0).coerceAtLeast(0.0)
+    return DiscountEvaluationResult.Applied(
+        discountCode = matched,
+        discountAmount = roundedDiscount,
+        finalTotal = finalTotal,
+        eligibleSubtotal = eligibleSubtotal
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Workstream A: Publicaciones para estados y redes
+// ---------------------------------------------------------------------------
+
+enum class SocialPostFormat(val label: String, val widthPx: Int, val heightPx: Int) {
+    STORY_9_16("Estado 9:16", 1080, 1920),
+    SQUARE_1_1("Cuadrado 1:1", 1080, 1080),
+    PORTRAIT_4_5("Vertical 4:5", 1080, 1350);
+
+    companion object {
+        fun fromRaw(raw: String?): SocialPostFormat =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STORY_9_16
+    }
+}
+
+enum class SocialPostTemplate(val label: String) {
+    CLASICA("Clásica"),
+    MODERNA("Moderna"),
+    OSCURA("Oscura"),
+    VIBRANTE("Vibrante");
+
+    companion object {
+        fun fromRaw(raw: String?): SocialPostTemplate =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CLASICA
+    }
+}
+
+enum class SocialStockDisplay(val label: String) {
+    NONE("Ninguno"),
+    AVAILABLE("Disponible"),
+    LAST_UNITS("Últimas unidades");
+
+    companion object {
+        fun fromRaw(raw: String?): SocialStockDisplay =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LAST_UNITS
+    }
+}
+
+data class SocialPostPreferences(
+    val formatName: String = SocialPostFormat.STORY_9_16.name,
+    val templateName: String = SocialPostTemplate.CLASICA.name,
+    val headline: String = "Disponibles ahora",
+    val showPrices: Boolean = true,
+    val stockDisplayName: String = SocialStockDisplay.LAST_UNITS.name,
+    val ctaText: String = "Consultá por WhatsApp 📲",
+    val includePhone: Boolean = true,
+    val includeQr: Boolean = false,
+    val includeLink: Boolean = true,
+    val promoValidity: String = "",
+    val promoCodeNote: String = ""
+) {
+    fun format(): SocialPostFormat = SocialPostFormat.fromRaw(formatName)
+    fun template(): SocialPostTemplate = SocialPostTemplate.fromRaw(templateName)
+    fun stockDisplay(): SocialStockDisplay = SocialStockDisplay.fromRaw(stockDisplayName)
+}
+
+data class SocialPostGridSpec(val columns: Int, val rows: Int)
+
+fun computeSocialPostGridSpec(itemCount: Int): SocialPostGridSpec = when (itemCount.coerceIn(1, 9)) {
+    1 -> SocialPostGridSpec(columns = 1, rows = 1)
+    2 -> SocialPostGridSpec(columns = 1, rows = 2)
+    3 -> SocialPostGridSpec(columns = 1, rows = 3)
+    4 -> SocialPostGridSpec(columns = 2, rows = 2)
+    5, 6 -> SocialPostGridSpec(columns = 2, rows = 3)
+    else -> SocialPostGridSpec(columns = 3, rows = 3)
+}
+
+fun chunkSocialPostPages(
+    products: List<KazitaProduct>,
+    maxTotal: Int = 12,
+    maxPerPage: Int = 9
+): List<List<KazitaProduct>> {
+    val capped = products.take(maxTotal.coerceAtLeast(1))
+    if (capped.isEmpty()) return emptyList()
+    if (capped.size <= maxPerPage) return listOf(capped)
+    val pageCount = (capped.size + maxPerPage - 1) / maxPerPage
+    val perPage = (capped.size + pageCount - 1) / pageCount
+    return capped.chunked(perPage)
+}
+
+/**
+ * Nunca expone la cantidad numérica exacta de stock por defecto.
+ */
+fun resolveSocialStockBadgeText(product: KazitaProduct, display: SocialStockDisplay): String? =
+    when (display) {
+        SocialStockDisplay.NONE -> null
+        SocialStockDisplay.AVAILABLE -> if (product.stock > 0) "Disponible" else if (product.allowPreOrderWithoutStock) "Por encargo" else null
+        SocialStockDisplay.LAST_UNITS -> when {
+            product.stock <= 0 -> if (product.allowPreOrderWithoutStock) "Por encargo" else null
+            product.stock <= product.minStock -> "Últimas unidades"
+            else -> "Disponible"
+        }
+    }
+
+/**
+ * Construye el texto de acompañamiento para WhatsApp / redes.
+ * Nunca expone costos, ganancias, comisiones ni roles.
+ */
+fun buildSocialPostWhatsappText(
+    storeName: String,
+    products: List<KazitaProduct>,
+    catalogUrl: String,
+    showPrices: Boolean = true,
+    promoCodeNote: String = "",
+    offerOverrides: Map<String, ProductOffer> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis()
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val cleanUrl = catalogUrl.trim()
+    val sb = StringBuilder()
+    sb.append("¡Hola! 😊 Mirá lo que tenemos en *").append(cleanStore).append("*:\n")
+    products.take(12).forEach { prod ->
+        val eff = prod.resolveEffectivePriceWithOverride(offerOverrides[prod.id], nowMs)
+        sb.append("• ").append(prod.name.trim())
+        if (showPrices && eff.effectivePrice > 0.0) {
+            if (eff.hasActiveOffer) {
+                sb.append(" – Antes ").append(formatCurrency(eff.basePrice))
+                    .append(", ahora *").append(formatCurrency(eff.effectivePrice)).append("* (-").append(eff.discountPercent).append("%)")
+            } else {
+                sb.append(" – *").append(formatCurrency(eff.effectivePrice)).append("*")
+            }
+        }
+        sb.append("\n")
+    }
+    if (promoCodeNote.isNotBlank()) {
+        sb.append(promoCodeNote.trim()).append("\n")
+    }
+    sb.append("Consultame y te cuento.")
+    if (cleanUrl.isNotBlank()) {
+        sb.append(" ").append(cleanUrl)
+    }
+    return sb.toString().trim()
+}
+
 
 
 

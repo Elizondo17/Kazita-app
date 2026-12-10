@@ -192,6 +192,15 @@
         "visible": { "type": "boolean" },
         "allowPreOrderWithoutStock": { "type": "boolean" },
         "preOrderDepositAmount": { "type": "number" },
+        "offer": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "enum": ["PERCENT", "FIXED_AMOUNT", "PROMO_PRICE"] },
+            "value": { "type": "number" },
+            "endsAtMs": { "type": "integer" },
+            "label": { "type": "string" }
+          }
+        },
         "lowStockAlertSent": { "type": "boolean" },
         "active": { "type": "boolean" },
         "updatedAtMs": { "type": "integer" },
@@ -246,7 +255,7 @@
         "ownerWhatsapp": { "type": "string" },
         "items": {
           "type": "array",
-          "description": "Max 500 sanitized public items {id, name, category, photoUrl, salePrice, stock, availabilityStatus}"
+          "description": "Max 500 sanitized public items {id, name, category, photoUrl, salePrice, originalPrice, offerLabel, offerEndsAtMs, stock, availabilityStatus}"
         },
         "updatedAtMs": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -326,6 +335,8 @@
         "clientId": { "type": "string" },
         "clientName": { "type": "string" },
         "clientPhone": { "type": "string" },
+        "discountCode": { "type": "string" },
+        "discountAmount": { "type": "number" },
         "sellerProfitEarned": { "type": "number" },
         "createdAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
@@ -760,6 +771,34 @@
         "recordedByEmail",
         "createdAt"
       ]
+    },
+    "DiscountCode": {
+      "title": "DiscountCode",
+      "description": "Store discount code managed by Owner/Admin and atomically incremented on sale completion without Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "typeRaw": { "type": "string", "enum": ["PERCENT", "FIXED"] },
+        "value": { "type": "number" },
+        "active": { "type": "boolean" },
+        "startsAtMs": { "type": "integer" },
+        "endsAtMs": { "type": "integer" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "minPurchase": { "type": "number" },
+        "scopeRaw": { "type": "string", "enum": ["ALL", "SELECTED_PRODUCTS"] },
+        "productIds": { "type": "array" },
+        "allowStacking": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeId", "typeRaw", "value", "active", "startsAtMs", "endsAtMs",
+        "maxUses", "usedCount", "minPurchase", "scopeRaw", "productIds",
+        "allowStacking", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -830,6 +869,10 @@
     "/stores/{storeId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Immutable store audit trail readable ONLY by Superuser"
+    },
+    "/stores/{storeId}/discount_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/DiscountCode" },
+      "description": "Store promotional discount codes (4-12 uppercase alphanumeric chars), managed by Owners/Admins and incremented on sales"
     },
     "/stores/{storeId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/StorePayment" },

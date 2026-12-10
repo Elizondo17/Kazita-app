@@ -686,6 +686,19 @@ service cloud.firestore {
              c.enabled is bool;
     }
 
+    function isValidProductOfferMap(offer, salePrice) {
+      return offer is map &&
+             offer.keys().hasAll(['type', 'value', 'endsAtMs', 'label']) &&
+             offer.keys().hasOnly(['type', 'value', 'endsAtMs', 'label']) &&
+             offer.type in ['PERCENT', 'FIXED_AMOUNT', 'PROMO_PRICE'] &&
+             offer.value is number && offer.value > 0 &&
+             (offer.type != 'PERCENT' || offer.value < 100) &&
+             (offer.type != 'FIXED_AMOUNT' || offer.value < salePrice) &&
+             (offer.type != 'PROMO_PRICE' || offer.value < salePrice) &&
+             offer.endsAtMs is int && offer.endsAtMs >= 0 &&
+             offer.label is string && offer.label.size() <= 24;
+    }
+
     function isValidProductDoc(data, storeId) {
       return data.keys().hasAll([
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
@@ -697,7 +710,7 @@ service cloud.firestore {
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
                'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
-               'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'offer', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -711,6 +724,7 @@ service cloud.firestore {
              isValidCommissionMap(data.commission) &&
              data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
              (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
+             (!('offer' in data) || isValidProductOfferMap(data.offer, data.salePrice)) &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
              data.lowStockAlertSent is bool &&
@@ -758,6 +772,9 @@ service cloud.firestore {
                'availabilityStatus' in data.items[0] &&
                data.items[0].stock is int && data.items[0].stock >= 0 &&
                data.items[0].salePrice is number && data.items[0].salePrice >= 0 &&
+               (!('originalPrice' in data.items[0]) || (data.items[0].originalPrice is number && data.items[0].originalPrice >= 0)) &&
+               (!('offerLabel' in data.items[0]) || (data.items[0].offerLabel is string && data.items[0].offerLabel.size() <= 24)) &&
+               (!('offerEndsAtMs' in data.items[0]) || (data.items[0].offerEndsAtMs is int && data.items[0].offerEndsAtMs >= 0)) &&
                !('unitCost' in data.items[0]) &&
                !('stockValue' in data.items[0]) &&
                !('commission' in data.items[0]) &&
@@ -777,6 +794,7 @@ service cloud.firestore {
                'lineItems', 'totalAmount',
                'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending',
                'clientId', 'clientName', 'clientPhone',
+               'discountCode', 'discountAmount',
                'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
@@ -806,9 +824,44 @@ service cloud.firestore {
              (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 120)) &&
              (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 80)) &&
              (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
+             (!('discountCode' in data) || (data.discountCode is string && data.discountCode.size() <= 12)) &&
+             (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
              data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDiscountCodeDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'typeRaw', 'value', 'active',
+               'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount',
+               'minPurchase', 'scopeRaw', 'productIds', 'allowStacking',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'typeRaw', 'value', 'active',
+               'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount',
+               'minPurchase', 'scopeRaw', 'productIds', 'allowStacking',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.typeRaw in ['PERCENT', 'FIXED'] &&
+             data.value is number && data.value > 0 &&
+             (data.typeRaw != 'PERCENT' || data.value <= 100) &&
+             data.active is bool &&
+             data.startsAtMs is int && data.startsAtMs >= 0 &&
+             data.endsAtMs is int && data.endsAtMs >= 0 &&
+             (data.endsAtMs == 0 || data.startsAtMs == 0 || data.endsAtMs >= data.startsAtMs) &&
+             data.maxUses is int && data.maxUses >= 0 &&
+             data.usedCount is int && data.usedCount >= 0 &&
+             data.minPurchase is number && data.minPurchase >= 0 &&
+             data.scopeRaw in ['ALL', 'SELECTED_PRODUCTS'] &&
+             data.productIds is list && data.productIds.size() <= 100 &&
+             data.allowStacking is bool &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1246,6 +1299,9 @@ service cloud.firestore {
                          !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                            'stock', 'inStock', 'updatedAt', 'updatedAtMs'
                          ]) &&
+                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'offer', 'updatedAt', 'updatedAtMs'
+                         ]) &&
                          isValidProductDoc(request.resource.data, storeId) &&
                          request.resource.data.storeId == resource.data.storeId &&
                          request.resource.data.createdAt == resource.data.createdAt &&
@@ -1255,6 +1311,18 @@ service cloud.firestore {
                            (isActiveStoreAdminOnly(storeId) &&
                             request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock)
                          );
+        allow update: if isValidId(productId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'offer', 'updatedAt', 'updatedAtMs'
+                         ]) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['updatedAt']) &&
+                         (!('offer' in request.resource.data) ||
+                          isValidProductOfferMap(request.resource.data.offer, resource.data.salePrice)) &&
+                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         (isSuper() || isActiveStoreManager(storeId));
         allow update: if isValidId(productId) &&
                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                            'stock', 'inStock', 'updatedAt', 'updatedAtMs'
@@ -1428,6 +1496,47 @@ service cloud.firestore {
                          request.resource.data.actorEmail == authEmail() &&
                          isValidAuditLogDoc(request.resource.data, storeId);
         allow update, delete: if false;
+      }
+
+      match /discount_codes/{codeId} {
+        allow get, list: if isSuper() || isActiveStoreTeamMember(storeId);
+        allow create: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         isValidDiscountCodeDoc(request.resource.data, storeId) &&
+                         request.resource.data.usedCount == 0 &&
+                         (isSuper() || isActiveStoreManager(storeId));
+        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                         isValidDiscountCodeDoc(request.resource.data, storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.createdAtMs == resource.data.createdAtMs &&
+                         request.resource.data.usedCount == resource.data.usedCount &&
+                         (isSuper() || isActiveStoreManager(storeId));
+        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['active', 'updatedAt']) &&
+                         request.resource.data.active is bool &&
+                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         (isSuper() || isActiveStoreManager(storeId));
+        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['usedCount', 'updatedAt']) &&
+                         resource.data.active == true &&
+                         request.resource.data.usedCount is int &&
+                         request.resource.data.usedCount == resource.data.usedCount + 1 &&
+                         (resource.data.maxUses == 0 || request.resource.data.usedCount <= resource.data.maxUses) &&
+                         (!('startsAtMs' in resource.data) || resource.data.startsAtMs == 0 || request.time.toMillis() >= resource.data.startsAtMs) &&
+                         (!('endsAtMs' in resource.data) || resource.data.endsAtMs == 0 || request.time.toMillis() <= resource.data.endsAtMs) &&
+                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
+                         request.resource.data.updatedAt is timestamp &&
+                         request.resource.data.updatedAt <= request.time &&
+                         (isSuper() || isActiveStoreTeamMember(storeId));
+        allow delete: if codeId.matches('^[A-Z0-9]{4,12}$') && (isSuper() || isActiveStoreManager(storeId));
       }
 
       match /payments/{paymentId} {

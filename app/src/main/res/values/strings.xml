@@ -65,7 +65,7 @@
     <string name="onboarding_slide2_title">Organizá tu tienda y equipo</string>
     <string name="onboarding_slide2_body">Cargá tus productos con precio y stock mínimo, y sumá vendedores o administradores desde Ajustes según tu cupo.</string>
     <string name="onboarding_slide3_title">Compartí tu catálogo por WhatsApp</string>
-    <string name="onboarding_slide3_body">Actualizá el catálogo público con un toque y mandale a tus clientes el enlace o el PDF con tu WhatsApp listo para recibir pedidos.</string>
+    <string name="onboarding_slide3_body">Antes de empezar, cargá o cambiá tu número de WhatsApp en Ajustes para que te lleguen los pedidos del catálogo. Cada vez que agregues un producto o cambies un precio, tocá Actualizar catálogo y compartiles el enlace o el PDF a tus clientes.</string>
 
     <!-- Tarjeta Primeros pasos -->
     <string name="checklist_title">Primeros pasos</string>
@@ -92,13 +92,13 @@
     <string name="help_faq_1_q">¿Cómo agrego un vendedor?</string>
     <string name="help_faq_1_a">Entrá al menú lateral &gt; Ajustes de Tienda, bajá hasta Equipo y tocá Agregar vendedor. Escribí su nombre y el correo exacto de su cuenta de Google.</string>
     <string name="help_faq_2_q">¿Cómo comparto el catálogo?</string>
-    <string name="help_faq_2_a">Andá a la pestaña Catálogo. Primero tocá Actualizar catálogo para publicar tus cambios y después usá Compartir enlace, PDF o WhatsApp.</string>
+    <string name="help_faq_2_a">Andá a la pestaña Catálogo. Tocá Actualizar catálogo cada vez que agregues productos o cambies precios para publicar tus cambios, y después usá Compartir enlace, PDF o WhatsApp.</string>
     <string name="help_faq_3_q">¿Qué es el cupo de la tienda?</string>
     <string name="help_faq_3_a">Es la cantidad máxima de dueños, administradores y vendedores habilitados en tu tienda. Podés ver cuántos usaste en Ajustes de Tienda.</string>
     <string name="help_faq_4_q">¿Qué pasa si mi tienda vence?</string>
     <string name="help_faq_4_a">Cuando vence el plan, el acceso y el catálogo se pausan temporalmente sin perder tus datos. Hablá con el administrador para renovar y reactivarla al instante.</string>
     <string name="help_faq_5_q">¿Cómo cambio mi teléfono?</string>
-    <string name="help_faq_5_a">Abrí Ajustes de Tienda (o Mi Perfil y Preferencias si sos vendedor), editá tu número de WhatsApp con código de país y tocá Guardar.</string>
+    <string name="help_faq_5_a">Abrí Ajustes de Tienda (o Mi Perfil y Preferencias si sos vendedor), editá tu número de WhatsApp con código de país y tocá Guardar. Con ese número recibís los pedidos que te hagan por el catálogo.</string>
     <string name="help_talk_admin_button">Hablar con el administrador</string>
 
     <!-- Aviso de actualización remota (version.json) -->
@@ -179,4 +179,100 @@
     <string name="offline_failed_retry_button">Reintentar</string>
     <string name="offline_failed_edit_button">Editar</string>
     <string name="offline_failed_dismiss_button">Descartar</string>
+
+    <!-- Workstream A: Publicaciones para estados y redes -->
+    <string name="nav_social_post">Crear publicación</string>
+    <string name="social_post_screen_title">Crear publicación</string>
+    <string name="social_post_screen_subtitle">Armá una imagen lista para estados de WhatsApp o redes.</string>
+    <string name="social_post_select_title">1. Elegí de 1 a 12 productos</string>
+    <string name="social_post_selected_count">%1$d de 12 seleccionados</string>
+    <string name="social_post_multi_image_notice">Con %1$d productos se van a generar %2$d imágenes (Parte 1 de %2$d).</string>
+    <string name="social_post_include_out_of_stock">Incluir productos sin stock</string>
+    <string name="social_post_out_of_stock_warning">Ojo: incluiste productos sin stock actual en esta publicación.</string>
+    <string name="social_post_search_placeholder">Buscar producto por nombre…</string>
+    <string name="social_post_format_label">Formato</string>
+    <string name="social_post_format_story">Estado 9:16</string>
+    <string name="social_post_format_square">Cuadrado 1:1</string>
+    <string name="social_post_format_portrait">Vertical 4:5</string>
+    <string name="social_post_template_label">Plantilla</string>
+    <string name="social_post_headline_label">Titular</string>
+    <string name="social_post_headline_chip_1">Disponibles ahora</string>
+    <string name="social_post_headline_chip_2">Nuevos ingresos</string>
+    <string name="social_post_headline_chip_3">Oferta especial</string>
+    <string name="social_post_headline_chip_4">Últimas unidades</string>
+    <string name="social_post_headline_chip_5">Pedí el tuyo</string>
+    <string name="social_post_show_prices">Mostrar precios en la imagen</string>
+    <string name="social_post_stock_badge_label">Estado del stock en tarjeta</string>
+    <string name="social_post_stock_none">Ninguno</string>
+    <string name="social_post_stock_available">Disponible</string>
+    <string name="social_post_stock_last_units">Últimas unidades</string>
+    <string name="social_post_cta_label">Pie y llamado a la acción</string>
+    <string name="social_post_cta_default">Consultá por WhatsApp 📲</string>
+    <string name="social_post_show_phone">Incluir mi WhatsApp</string>
+    <string name="social_post_include_qr">Incluir QR del catálogo</string>
+    <string name="social_post_include_link">Mostrar enlace corto</string>
+    <string name="social_post_promo_validity_label">Vigencia opcional (ej: Válido hasta el domingo)</string>
+    <string name="social_post_promo_code_label">Código promocional opcional (ej: Con el código KAZ10, 10% off)</string>
+    <string name="social_post_preview_title">Vista previa en vivo</string>
+    <string name="social_post_share_button">Compartir</string>
+    <string name="social_post_save_gallery_button">Guardar en galería</string>
+    <string name="social_post_copy_text_button">Copiar texto</string>
+    <string name="social_post_saved_gallery_ok">Imagen guardada en Galería (Pictures/Kazita).</string>
+    <string name="social_post_saved_gallery_pre_q">En esta versión de Android podés guardarla desde Compartir.</string>
+    <string name="social_post_copied_caption_ok">Texto copiado para pegar en tu estado o posteo.</string>
+    <string name="social_post_long_press_bar">Crear publicación (%1$d)</string>
+    <string name="social_post_long_press_hint">Tip: mantené apretado un producto para elegir varios y crear una publicación.</string>
+    <string name="social_post_inline_offer_button">Oferta</string>
+    <string name="social_post_offer_scope_post_only">Solo en esta publicación</string>
+    <string name="social_post_offer_scope_save_catalog">Guardar también en catálogo y ventas</string>
+
+    <!-- Workstream B: Ofertas de productos -->
+    <string name="offer_section_title">Oferta del producto (opcional)</string>
+    <string name="offer_enable_toggle">Activar oferta</string>
+    <string name="offer_type_label">Tipo de oferta</string>
+    <string name="offer_type_percent">Porcentaje (%)</string>
+    <string name="offer_type_fixed">Descuento fijo ($)</string>
+    <string name="offer_type_promo_price">Precio promocional</string>
+    <string name="offer_value_label">Valor de la oferta</string>
+    <string name="offer_label_hint">Etiqueta opcional (ej: Oferta de fin de semana)</string>
+    <string name="offer_end_date_label">Fin de oferta (opcional)</string>
+    <string name="offer_no_expiry">Sin fecha límite</string>
+    <string name="offer_preview_result">Antes: %1$s • Ahora: %2$s (-%3$d%%)</string>
+    <string name="offer_invalid_error">El precio promocional debe ser mayor a $0 y menor al precio normal.</string>
+    <string name="offer_badge_default">OFERTA</string>
+
+    <!-- Workstream C: Códigos de descuento -->
+    <string name="nav_discount_codes">Códigos de descuento</string>
+    <string name="discount_codes_screen_title">Códigos de descuento</string>
+    <string name="discount_codes_screen_subtitle">Creá promociones por porcentaje o monto fijo para aplicar en ventas.</string>
+    <string name="discount_code_new_button">Nuevo código</string>
+    <string name="discount_code_empty_title">Todavía no creaste códigos de descuento</string>
+    <string name="discount_code_empty_body">Armá un código para tus clientes (por ejemplo 10%% OFF o un monto fijo) y controlá sus usos.</string>
+    <string name="discount_code_field_code">Código (letras y números)</string>
+    <string name="discount_code_suggest_button">Sugerir</string>
+    <string name="discount_code_field_value">Valor del descuento</string>
+    <string name="discount_code_field_min_purchase">Compra mínima opcional ($)</string>
+    <string name="discount_code_field_max_uses">Límite de usos opcional</string>
+    <string name="discount_code_scope_all">Toda la tienda</string>
+    <string name="discount_code_scope_selected">Productos elegidos (%1$d)</string>
+    <string name="discount_code_stacking_toggle">Combinable con ofertas de producto</string>
+    <string name="discount_code_share_button">Compartir código</string>
+    <string name="discount_code_sale_input_label">Código de descuento (opcional)</string>
+    <string name="discount_code_apply_button">Aplicar</string>
+    <string name="discount_code_remove_button">Quitar</string>
+    <string name="discount_code_applied_line">Descuento (%1$s): -%2$s</string>
+    <string name="discount_codes_title">Códigos de descuento</string>
+    <string name="discount_codes_subtitle">Creá promociones por porcentaje o monto fijo para aplicar en ventas.</string>
+    <string name="discount_codes_empty_title">Todavía no creaste códigos de descuento</string>
+    <string name="discount_codes_empty_body">Armá un código para tus clientes (por ejemplo 10%% OFF o un monto fijo) y controlá sus usos.</string>
+    <string name="discount_codes_create_cta">Crear mi primer código</string>
+    <string name="discount_code_new_title">Nuevo código de descuento</string>
+    <string name="discount_code_edit_title">Editar código de descuento</string>
+    <string name="discount_code_field_label">Código (4 a 12 letras/números)</string>
+    <string name="discount_code_allow_stacking">Combinable con ofertas de producto</string>
+    <string name="discount_code_sale_label">Código de descuento (opcional)</string>
+    <string name="discount_code_sale_hint">Ej: KAZ10</string>
+    <string name="social_post_selection_cancel">Cancelar</string>
+    <string name="social_post_selection_bar_cta">Crear publicación (%1$d)</string>
+    <string name="offer_only_manager_error">Solo el dueño o administrador puede crear o editar ofertas.</string>
 </resources>

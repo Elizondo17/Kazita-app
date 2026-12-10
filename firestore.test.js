@@ -3792,4 +3792,372 @@ test("Workstreams A/B/C/D: extended sales without costs, partial stock decrement
   await assertSucceeds(voidBatch.commit());
 });
 
+// ==================== WORKSTREAM B & C: OFERTAS Y CÓDIGOS DE DESCUENTO ====================
+
+function buildDiscountCodeDoc(storeId, overrides = {}) {
+  const now = pastDate(1500);
+  return {
+    storeId,
+    typeRaw: "PERCENT",
+    value: 15,
+    active: true,
+    startsAtMs: 0,
+    endsAtMs: futureMs(10),
+    maxUses: 2,
+    usedCount: 0,
+    minPurchase: 10000,
+    scopeRaw: "ALL",
+    productIds: [],
+    allowStacking: false,
+    createdAtMs: Date.now() - 1500,
+    updatedAtMs: Date.now() - 1500,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("Product offers: owner & admin create/partial-update/clear; seller blocked; public_catalog forbids unitCost", async () => {
+  const storeId = "store_offers";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_base").set(
+      buildProductDoc(storeId)
+    );
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner-moda", {
+    email: OWNER_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin-moda", {
+    email: ADMIN_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-seller-moda", {
+    email: SELLER_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  const prodRefOwner = ownerDb.collection("stores").doc(storeId).collection("products");
+
+  // 1) Owner can create product with valid PERCENT offer; invalid offer (>=100%) or >= salePrice fails
+  await assertSucceeds(
+    prodRefOwner.doc("prod_pct").set(
+      buildProductDoc(storeId, {
+        offer: { type: "PERCENT", value: 20, endsAtMs: futureMs(5), label: "VERANO" },
+      })
+    )
+  );
+  await assertFails(
+    prodRefOwner.doc("prod_bad_pct").set(
+      buildProductDoc(storeId, {
+        offer: { type: "PERCENT", value: 100, endsAtMs: 0, label: "INVALID" },
+      })
+    )
+  );
+  await assertFails(
+    prodRefOwner.doc("prod_bad_promo").set(
+      buildProductDoc(storeId, {
+        salePrice: 45000,
+        offer: { type: "PROMO_PRICE", value: 45000, endsAtMs: 0, label: "INVALID" },
+      })
+    )
+  );
+
+  // 2) Admin can partially update offer and clear it; Seller is denied offer update
+  const offerNow = pastDate(200);
+  const offerNowMs = Date.now() - 200;
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("prod_base").update({
+      offer: { type: "FIXED_AMOUNT", value: 5000, endsAtMs: futureMs(3), label: "LIQUIDACIÓN" },
+      updatedAtMs: offerNowMs,
+      updatedAt: offerNow,
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_base").update({
+      offer: { type: "PERCENT", value: 10, endsAtMs: 0, label: "HACK" },
+      updatedAtMs: offerNowMs,
+      updatedAt: offerNow,
+    })
+  );
+  // Owner can remove offer using FieldValue.delete()
+  const path = require("path");
+  const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
+  const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
+  const firebaseCompat = firebaseCompatMod.default || firebaseCompatMod;
+  require(require.resolve("firebase/compat/firestore", { paths: [rutDir] }));
+  const FieldValue = firebaseCompat.firestore.FieldValue;
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_base").update({
+      offer: FieldValue.delete(),
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 3) Seller atomic stock decrement still succeeds
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_base").update({
+      stock: 7,
+      inStock: true,
+      updatedAtMs: Date.now() - 50,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // 4) public_catalog accepts offer metadata without unitCost and rejects unitCost
+  const pubRef = ownerDb.collection("public_catalog").doc(storeId);
+  await assertSucceeds(
+    pubRef.set({
+      storeId,
+      storeCode: "MS4K9R",
+      name: "Moda Sur",
+      active: true,
+      publicCatalogEnabled: true,
+      expiresAtMs: futureMs(30),
+      publicSellers: {},
+      ownerWhatsapp: "5491144445566",
+      items: [
+        {
+          id: "prod_pct",
+          name: "Campera Urbana",
+          salePrice: 36000,
+          originalPrice: 45000,
+          offerLabel: "VERANO",
+          offerEndsAtMs: futureMs(5),
+          stock: 8,
+          availabilityStatus: "DISPONIBLE",
+        },
+      ],
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    pubRef.set({
+      storeId,
+      storeCode: "MS4K9R",
+      name: "Moda Sur",
+      active: true,
+      publicCatalogEnabled: true,
+      expiresAtMs: futureMs(30),
+      publicSellers: {},
+      ownerWhatsapp: "5491144445566",
+      items: [
+        {
+          id: "prod_pct",
+          name: "Campera Urbana",
+          salePrice: 36000,
+          originalPrice: 45000,
+          unitCost: 26000,
+          stock: 8,
+          availabilityStatus: "DISPONIBLE",
+        },
+      ],
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Discount codes: manager CRUD + seller atomic checkout increment + paused/expired/limit guards", async () => {
+  const storeId = "store_discounts";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_1").set(
+      buildProductDoc(storeId, { stock: 10, salePrice: 20000 })
+    );
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner-moda", {
+    email: OWNER_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin-moda", {
+    email: ADMIN_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-seller-moda", {
+    email: SELLER_MODA_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  // 1) Invalid code ID format rejected; valid 4..12 alphanumeric succeeds for Owner & Admin, denied for Seller
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("AB1").set(
+      buildDiscountCodeDoc(storeId)
+    )
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").set(
+      buildDiscountCodeDoc(storeId)
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").set(
+      buildDiscountCodeDoc(storeId, { maxUses: 1 })
+    )
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("discount_codes").doc("FIJO2000").set(
+      buildDiscountCodeDoc(storeId, { typeRaw: "FIXED", value: 2000, maxUses: 5 })
+    )
+  );
+
+  // 2) Seller can read/list active codes
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").get()
+  );
+
+  // 3) Seller cannot update discount value or toggle active, nor skip usedCount increment
+  const badNow = pastDate(200);
+  const badNowMs = Date.now() - 200;
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").update({
+      active: false,
+      updatedAtMs: badNowMs,
+      updatedAt: badNow,
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").update({
+      usedCount: 2,
+      updatedAtMs: badNowMs,
+      updatedAt: badNow,
+    })
+  );
+
+  // 4) Seller atomic sale batch with discountCode increments usedCount (0 -> 1) and writes sale
+  const saleNow = pastDate(150);
+  const saleNowMs = Date.now() - 150;
+  const dayKey = "20261210";
+  const batch = sellerDb.batch();
+  batch.update(sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_1"), {
+    stock: 9,
+    inStock: true,
+    updatedAtMs: saleNowMs,
+    updatedAt: saleNow,
+  });
+  batch.set(sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_dc_1"), {
+    storeId,
+    sellerId: "mem_seller_1",
+    sellerEmail: SELLER_MODA_EMAIL,
+    sellerName: "Camila Vendedora",
+    itemsSummary: "1 x Campera Urbana",
+    lineItems: [
+      {
+        productId: "prod_1",
+        productName: "Campera Urbana",
+        quantity: 1,
+        unitPrice: 20000,
+        subtotal: 20000,
+      },
+    ],
+    totalAmount: 17000,
+    paymentMethodRaw: "EFECTIVO",
+    paymentStatusRaw: "PAGADA",
+    amountPaid: 17000,
+    balancePending: 0,
+    clientId: "",
+    clientName: "",
+    clientPhone: "",
+    discountCode: "VERANO15",
+    discountAmount: 3000,
+    sellerProfitEarned: 3825,
+    createdAtMs: saleNowMs,
+    updatedAtMs: saleNowMs,
+    createdAt: saleNow,
+    updatedAt: saleNow,
+  });
+  batch.set(sellerDb.collection("stores").doc(storeId).collection("daily").doc(dayKey), {
+    storeId,
+    dayKey,
+    salesCount: 1,
+    totalSold: 17000,
+    totalCollected: 17000,
+    totalCreditCreated: 0,
+    collectionsRecovered: 0,
+    updatedAtMs: saleNowMs,
+    updatedAt: saleNow,
+  });
+  batch.update(sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15"), {
+    usedCount: 1,
+    updatedAtMs: saleNowMs,
+    updatedAt: saleNow,
+  });
+  await assertSucceeds(batch.commit());
+
+  // 5) maxUses reached (1 / 1) blocks second redemption
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").update({
+      usedCount: 2,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 6) Admin pauses FIJO2000 -> Seller redemption fails while paused
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("discount_codes").doc("FIJO2000").update({
+      active: false,
+      updatedAtMs: Date.now() - 80,
+      updatedAt: pastDate(80),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("FIJO2000").update({
+      usedCount: 1,
+      updatedAtMs: Date.now() - 60,
+      updatedAt: pastDate(60),
+    })
+  );
+
+  // 7) Expired code also blocks redemption, and sale with unitCost fails
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VENCIDO9").set(
+      buildDiscountCodeDoc(storeId, {
+        startsAtMs: Date.now() - 200_000,
+        endsAtMs: Date.now() - 60_000,
+      })
+    )
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VENCIDO9").update({
+      usedCount: 1,
+      updatedAtMs: Date.now() - 40,
+      updatedAt: pastDate(40),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_leak").set({
+      storeId,
+      sellerId: "mem_seller_1",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila Vendedora",
+      itemsSummary: "1 x Campera",
+      totalAmount: 17000,
+      discountCode: "VERANO15",
+      discountAmount: 3000,
+      unitCost: 10000,
+      sellerProfitEarned: 3825,
+      createdAtMs: saleNowMs,
+      createdAt: saleNow,
+      updatedAt: saleNow,
+    })
+  );
+
+  // 8) Seller cannot delete discount code; Admin/Owner can delete
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").delete()
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").delete()
+  );
+});
+
+
 

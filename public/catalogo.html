@@ -43,7 +43,10 @@
     .prod-info { flex: 1; min-width: 0; }
     .prod-title { font-size: 15.5px; font-weight: 800; margin-bottom: 2px; word-break: break-word; }
     .prod-cat { font-size: 11.5px; color: var(--muted); }
-    .prod-price { font-size: 16.5px; font-weight: 900; color: var(--accent); margin: 4px 0; }
+    .price-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+    .prod-price { font-size: 16.5px; font-weight: 900; color: var(--accent); }
+    .price-original { font-size: 12.5px; font-weight: 600; color: var(--muted); text-decoration: line-through; }
+    .offer-badge { display: inline-block; font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: #FFEDD5; color: #C2410C; }
     .badge { display: inline-block; font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
     .badge-ok { background: #DCFCE7; color: #15803D; }
     .badge-low { background: #FEF3C7; color: #B45309; }
@@ -82,7 +85,7 @@
     <div id="productsList"></div>
 
     <footer id="buildFooter" class="build-footer">
-      Kazita Catálogo • Versión <span id="catalogVersionLabel">v2.2.0-spark</span> • Build <span id="catalogBuildLabel">2026-12-06</span>
+      Kazita Catálogo • Versión <span id="catalogVersionLabel">v2.3.0-spark</span> • Build <span id="catalogBuildLabel">2026-12-10</span>
     </footer>
   </main>
 
@@ -93,6 +96,7 @@
         <button type="button" id="clearCartBtn" style="background:none;border:none;color:#DC2626;font-weight:700;cursor:pointer;">Vaciar</button>
       </div>
       <input class="input" id="cartBuyerName" placeholder="Tu nombre para el pedido (recomendado)">
+      <input class="input" id="cartPromoCode" maxlength="16" placeholder="Código de descuento (opcional)" style="text-transform:uppercase;">
       <button type="button" class="btn btn-wa" id="sendCartWaBtn">📲 Pedir por WhatsApp</button>
     </div>
   </div>
@@ -325,6 +329,32 @@
         return "DISPONIBLE";
       }
 
+      function resolveCatalogItemPrice(item) {
+        var salePrice = Number(item && item.salePrice ? item.salePrice : 0);
+        var originalPrice = Number(item && item.originalPrice ? item.originalPrice : 0);
+        var offerEndsAtMs = Number(item && item.offerEndsAtMs ? item.offerEndsAtMs : 0);
+        var hasOfferPrices = originalPrice > salePrice + 0.005 && salePrice > 0;
+        var isNotExpired = offerEndsAtMs === 0 || Date.now() <= offerEndsAtMs;
+        if (hasOfferPrices && isNotExpired) {
+          var pct = Math.max(1, Math.min(99, Math.round(((originalPrice - salePrice) / originalPrice) * 100)));
+          return {
+            hasActiveOffer: true,
+            effectivePrice: salePrice,
+            originalPrice: originalPrice,
+            discountPercent: pct,
+            offerLabel: String(item.offerLabel || "").trim()
+          };
+        }
+        var reverted = hasOfferPrices && !isNotExpired ? originalPrice : salePrice;
+        return {
+          hasActiveOffer: false,
+          effectivePrice: reverted,
+          originalPrice: reverted,
+          discountPercent: 0,
+          offerLabel: ""
+        };
+      }
+
       function renderCategoryChips() {
         var visibleItems = allItems.filter(isItemVisible);
         var catsMap = {};
@@ -360,8 +390,9 @@
         allItems.forEach(function (item) {
           var q = cart[item.id] || 0;
           if (q > 0) {
+            var priceInfo = resolveCatalogItemPrice(item);
             units += q;
-            total += Number(item.salePrice || 0) * q;
+            total += priceInfo.effectivePrice * q;
             lines.push({ item: item, qty: q });
           }
         });
@@ -377,9 +408,10 @@
         cartBar.classList.add("visible");
       }
 
-      function buildOrderWhatsappMessage(orderLines, total, buyerName, seller, storeName) {
+      function buildOrderWhatsappMessage(orderLines, total, buyerName, promoCode, seller, storeName) {
         var attendantName = extractAttendantFirstName(seller);
         var cleanBuyer = String(buyerName || "").trim();
+        var cleanCode = String(promoCode || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
         var cleanStore = String(storeName || "Kazita").trim() || "Kazita";
         var intro = cleanBuyer
           ? CATALOG_MESSAGES.orderIntroWithClient(attendantName, cleanBuyer, cleanStore)
@@ -387,7 +419,8 @@
         var bullets = orderLines.map(function (entry) {
           return CATALOG_MESSAGES.orderItemLine(entry.qty, String(entry.name || "").trim(), formatMoney(entry.subtotal));
         }).join("\n");
-        return intro + "\n\n" + bullets + "\n\n" + CATALOG_MESSAGES.orderFooter(formatMoney(total));
+        var codeLine = cleanCode ? "\nCódigo de descuento: " + cleanCode : "";
+        return intro + "\n\n" + bullets + codeLine + "\n\n" + CATALOG_MESSAGES.orderFooter(formatMoney(total));
       }
 
       function renderProducts() {
@@ -465,13 +498,24 @@
             actionHtml = '<span style="font-size:11.5px;color:#B91C1C;font-weight:800;">Agotado</span>';
           }
 
+          var priceInfo = resolveCatalogItemPrice(item);
+          var priceHtml = priceInfo.hasActiveOffer
+            ? '<div class="price-row">' +
+                '<span class="price-original">' + formatMoney(priceInfo.originalPrice) + '</span>' +
+                '<span class="prod-price">' + formatMoney(priceInfo.effectivePrice) + '</span>' +
+                '<span class="offer-badge">-' + priceInfo.discountPercent + '%' +
+                (priceInfo.offerLabel ? ' ' + escapeHtml(priceInfo.offerLabel) : '') +
+                '</span>' +
+              '</div>'
+            : '<div class="price-row"><span class="prod-price">' + formatMoney(priceInfo.effectivePrice) + '</span></div>';
+
           card.innerHTML =
             '<div class="prod-row">' +
               imgHtml +
               '<div class="prod-info">' +
                 '<div class="prod-title">' + safeName + '</div>' +
                 '<div class="prod-cat">' + safeCategory + '</div>' +
-                '<div class="prod-price">' + formatMoney(item.salePrice) + '</div>' +
+                priceHtml +
                 '<div>' + badgeHtml + '</div>' +
               '</div>' +
               actionHtml +
@@ -512,6 +556,8 @@
 
       document.getElementById("clearCartBtn").addEventListener("click", function () {
         cart = {};
+        var promoInput = document.getElementById("cartPromoCode");
+        if (promoInput) promoInput.value = "";
         renderProducts();
         renderCart();
       });
@@ -522,7 +568,8 @@
         allItems.forEach(function (item) {
           var q = cart[item.id] || 0;
           if (q > 0) {
-            var price = Number(item.salePrice || 0);
+            var priceInfo = resolveCatalogItemPrice(item);
+            var price = priceInfo.effectivePrice;
             var sub = q * price;
             total += sub;
             orderLines.push({ qty: q, name: item.name, subtotal: sub });
@@ -531,7 +578,8 @@
         if (orderLines.length === 0) return;
 
         var buyer = (document.getElementById("cartBuyerName").value || "").trim();
-        var msg = buildOrderWhatsappMessage(orderLines, total, buyer, activeSeller, activeStore && activeStore.name);
+        var promoCode = (document.getElementById("cartPromoCode") ? document.getElementById("cartPromoCode").value : "").trim();
+        var msg = buildOrderWhatsappMessage(orderLines, total, buyer, promoCode, activeSeller, activeStore && activeStore.name);
 
         var waTarget = resolveTargetWhatsapp();
         if (waTarget) {

@@ -60,16 +60,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.CartLineItem
+import com.example.data.model.DiscountEvaluationResult
 import com.example.data.model.KazitaSale
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentStatus
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.formatCurrency
+import com.example.data.model.normalizeDiscountCode
 import com.example.ui.components.ClientEditorDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.ProductThumbnailBox
@@ -105,10 +109,15 @@ fun NewSaleScreen(
     var search by remember { mutableStateOf("") }
     val cartQtyMap = remember { mutableStateMapOf<String, Int>() }
 
+    val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+
     var selectedPaymentMethod by remember { mutableStateOf(SalePaymentMethod.EFECTIVO) }
     var selectedPaymentStatus by remember { mutableStateOf(SalePaymentStatus.PAGADA) }
     var partialAmountText by remember { mutableStateOf("") }
     var selectedClientId by remember { mutableStateOf<String?>(null) }
+    var discountInputText by remember { mutableStateOf("") }
+    var appliedDiscountCodeStr by remember { mutableStateOf("") }
+    var discountFeedbackError by remember { mutableStateOf<String?>(null) }
 
     var showClientPickerDialog by remember { mutableStateOf(false) }
     var showInlineClientEditor by remember { mutableStateOf(false) }
@@ -138,6 +147,9 @@ fun NewSaleScreen(
             if (consumed.amountPaid % 1.0 == 0.0) consumed.amountPaid.toInt().toString() else consumed.amountPaid.toString()
         } else ""
         selectedClientId = consumed.clientId.takeIf { it.isNotBlank() }
+        discountInputText = consumed.discountCode
+        appliedDiscountCodeStr = consumed.discountCode
+        discountFeedbackError = null
     }
 
     val selectedClient = remember(clients, selectedClientId) {
@@ -157,8 +169,22 @@ fun NewSaleScreen(
             CartLineItem(prod, qty.coerceAtMost(maxQty))
         } else null
     }
-    val totalAmount = cartLines.sumOf { it.subtotal }
-    val totalSellerProfit = cartLines.sumOf { it.sellerProfitSubtotal }
+    val cartSubtotal = cartLines.sumOf { it.subtotal }
+    val appliedDiscountEval = remember(appliedDiscountCodeStr, cartLines, discountCodes) {
+        if (appliedDiscountCodeStr.isBlank() || cartLines.isEmpty()) {
+            null
+        } else {
+            viewModel.evaluateDiscountCode(appliedDiscountCodeStr, cartLines)
+        }
+    }
+    val appliedDiscountAmount = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountAmount ?: 0.0
+    val totalAmount = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.finalTotal ?: cartSubtotal
+    val rawSellerProfit = cartLines.sumOf { it.sellerProfitSubtotal }
+    val totalSellerProfit = if (cartSubtotal > 0.01 && appliedDiscountAmount > 0.01) {
+        (kotlin.math.round((rawSellerProfit * (totalAmount / cartSubtotal)) * 100.0) / 100.0).coerceAtLeast(0.0)
+    } else {
+        rawSellerProfit
+    }
     val partialAllocation = computePartialPaymentAllocation(
         totalAmount = totalAmount,
         paidAmount = partialAmountText.toDoubleOrNull() ?: 0.0
@@ -426,12 +452,21 @@ fun NewSaleScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
+                            val priceInfo = prod.resolveEffectivePrice()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (priceInfo.hasActiveOffer) {
+                                    Text(
+                                        text = formatCurrency(priceInfo.basePrice),
+                                        color = brand.textMuted,
+                                        fontSize = 12.sp,
+                                        textDecoration = TextDecoration.LineThrough
+                                    )
+                                }
                                 Text(
-                                    text = formatCurrency(prod.salePrice),
+                                    text = formatCurrency(priceInfo.effectivePrice),
                                     color = brand.accent,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp
@@ -627,6 +662,82 @@ fun NewSaleScreen(
                             fontSize = 11.sp
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = discountInputText,
+                            onValueChange = {
+                                discountInputText = normalizeDiscountCode(it)
+                                discountFeedbackError = null
+                            },
+                            label = { Text(stringResource(R.string.discount_code_sale_label)) },
+                            placeholder = { Text(stringResource(R.string.discount_code_sale_hint)) },
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sale_discount_code_input")
+                        )
+                        if (appliedDiscountCodeStr.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    appliedDiscountCodeStr = ""
+                                    discountInputText = ""
+                                    discountFeedbackError = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sale_clear_discount_button")
+                            ) {
+                                Text("Quitar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    when (val eval = viewModel.evaluateDiscountCode(discountInputText, cartLines)) {
+                                        is DiscountEvaluationResult.Applied -> {
+                                            appliedDiscountCodeStr = eval.discountCode.code
+                                            discountFeedbackError = null
+                                        }
+                                        is DiscountEvaluationResult.Invalid -> {
+                                            appliedDiscountCodeStr = ""
+                                            discountFeedbackError = eval.reason
+                                        }
+                                    }
+                                },
+                                enabled = discountInputText.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sale_apply_discount_button")
+                            ) {
+                                Text("Aplicar", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    val discountMessage = discountFeedbackError ?: (appliedDiscountEval as? DiscountEvaluationResult.Invalid)?.reason
+                    if (!discountMessage.isNullOrBlank()) {
+                        Text(
+                            text = discountMessage,
+                            color = brand.errorRed,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.testTag("sale_discount_error_text")
+                        )
+                    } else if (appliedDiscountAmount > 0.01) {
+                        Text(
+                            text = "Código $appliedDiscountCodeStr aplicado: -${formatCurrency(appliedDiscountAmount)}",
+                            color = brand.positiveGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("sale_discount_applied_text")
+                        )
+                    }
                 }
 
                 Row(
@@ -636,7 +747,11 @@ fun NewSaleScreen(
                 ) {
                     Column {
                         Text(
-                            text = "Total de la venta (${cartLines.sumOf { it.quantity }} u.)",
+                            text = if (appliedDiscountAmount > 0.01) {
+                                "Subtotal ${formatCurrency(cartSubtotal)} • Desc. -${formatCurrency(appliedDiscountAmount)}"
+                            } else {
+                                "Total de la venta (${cartLines.sumOf { it.quantity }} u.)"
+                            },
                             color = brand.textSecondary,
                             fontSize = 12.sp
                         )
@@ -669,13 +784,15 @@ fun NewSaleScreen(
                         val paidInput = if (selectedPaymentStatus == SalePaymentStatus.PARCIAL) {
                             partialAmountText.toDoubleOrNull() ?: 0.0
                         } else null
+                        val codeToApply = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountCode?.code.orEmpty()
                         if (viewModel.completeSale(
                                 cartLines = cartLines,
                                 sellerId = selectedSellerId,
                                 paymentMethod = selectedPaymentMethod,
                                 paymentStatus = selectedPaymentStatus,
                                 amountPaidInput = paidInput,
-                                clientId = selectedClient?.id
+                                clientId = selectedClient?.id,
+                                discountCodeInput = codeToApply
                             )
                         ) {
                             cartQtyMap.clear()
@@ -683,6 +800,9 @@ fun NewSaleScreen(
                             selectedPaymentStatus = SalePaymentStatus.PAGADA
                             partialAmountText = ""
                             selectedClientId = null
+                            discountInputText = ""
+                            appliedDiscountCodeStr = ""
+                            discountFeedbackError = null
                         }
                     },
                     enabled = cartLines.isNotEmpty(),

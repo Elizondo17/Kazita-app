@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
@@ -131,16 +132,20 @@ fun LiveCatalogScreen(
                 .filter { it.active && it.visible }
                 .sortedBy { it.name.lowercase() }
                 .map { prod ->
+                    val resolved = prod.resolveEffectivePrice()
                     PublicCatalogSnapshotItem(
                         id = prod.id,
                         name = prod.name,
                         category = prod.category.ifBlank { "General" },
                         photoUrl = prod.photoUrl,
-                        salePrice = prod.salePrice,
+                        salePrice = resolved.effectivePrice,
                         stock = prod.stock.coerceAtLeast(0),
                         availabilityStatus = prod.publicAvailabilityStatusCode(),
                         visible = true,
-                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
+                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock,
+                        originalPrice = if (resolved.hasActiveOffer) resolved.basePrice else 0.0,
+                        offerLabel = if (resolved.hasActiveOffer) resolved.activeLabel else "",
+                        offerEndsAtMs = if (resolved.hasActiveOffer) resolved.endsAtMs else 0L
                     )
                 }
         }
@@ -169,6 +174,7 @@ fun LiveCatalogScreen(
         cartQty.entries.mapNotNull { (id, q) ->
             val snapItem = displayItems.firstOrNull { it.id == id } ?: return@mapNotNull null
             if (q <= 0 || snapItem.stock <= 0) return@mapNotNull null
+            val resolvedPrice = snapItem.resolveCatalogEffectivePrice()
             val liveProd = products.firstOrNull { it.id == id } ?: KazitaProduct(
                 id = snapItem.id,
                 storeId = currentStore.id,
@@ -176,7 +182,7 @@ fun LiveCatalogScreen(
                 category = snapItem.category,
                 photoUrl = snapItem.photoUrl,
                 stock = snapItem.stock,
-                salePrice = snapItem.salePrice,
+                salePrice = resolvedPrice.effectivePrice,
                 inStock = snapItem.stock > 0
             )
             CartLineItem(liveProd, q.coerceAtMost(snapItem.stock.coerceAtLeast(0)))
@@ -544,8 +550,34 @@ fun LiveCatalogScreen(
                                     color = brand.textMuted,
                                     fontSize = 11.5.sp
                                 )
+                                val priceInfo = item.resolveCatalogEffectivePrice()
+                                if (priceInfo.hasActiveOffer) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = formatCurrency(priceInfo.basePrice),
+                                            color = brand.textMuted,
+                                            fontSize = 12.sp,
+                                            textDecoration = TextDecoration.LineThrough
+                                        )
+                                        Surface(
+                                            color = brand.accent.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "-${priceInfo.discountPercent}%",
+                                                color = brand.accent,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 10.5.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = formatCurrency(item.salePrice),
+                                    text = formatCurrency(priceInfo.effectivePrice),
                                     color = brand.accent,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 16.sp

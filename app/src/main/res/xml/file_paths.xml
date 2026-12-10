@@ -18,4 +18,7 @@
     <cache-path
         name="receipt_pdfs"
         path="receipt_pdfs/" />
+    <cache-path
+        name="social_posts"
+        path="social_posts/" />
 </paths>

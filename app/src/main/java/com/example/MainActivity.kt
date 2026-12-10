@@ -44,8 +44,10 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -115,11 +117,13 @@ import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.screens.AccountsReceivableScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DailyClosingScreen
+import com.example.ui.screens.DiscountCodesScreen
 import com.example.ui.screens.LiveCatalogScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.PendingReviewScreen
 import com.example.ui.screens.PlanBlockedScreen
 import com.example.ui.screens.PreOrdersScreen
+import com.example.ui.screens.SocialPostScreen
 import com.example.ui.screens.StockManagementScreen
 import com.example.ui.screens.StoreDashboardScreen
 import com.example.ui.screens.StoreSettingsScreen
@@ -239,6 +243,18 @@ fun KazitaAppRoot(
     var showHelpScreen by rememberSaveable { mutableStateOf(false) }
     var showDailyClosingScreen by rememberSaveable { mutableStateOf(false) }
     var showAccountsReceivableScreen by rememberSaveable { mutableStateOf(false) }
+    var showSocialPostScreen by rememberSaveable { mutableStateOf(false) }
+    var socialPostPreselectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var showDiscountCodesScreen by rememberSaveable { mutableStateOf(false) }
+
+    fun clearSubScreens() {
+        showSettingsScreen = false
+        showHelpScreen = false
+        showDailyClosingScreen = false
+        showAccountsReceivableScreen = false
+        showSocialPostScreen = false
+        showDiscountCodesScreen = false
+    }
 
     val sessionRouteKey = "${session?.uid.orEmpty()}|${session?.role?.name.orEmpty()}|${session?.activeStoreId.orEmpty()}|$showMasterPanel"
     var lastSessionRouteKey by rememberSaveable { mutableStateOf(sessionRouteKey) }
@@ -298,10 +314,8 @@ fun KazitaAppRoot(
     LaunchedEffect(sessionRouteKey) {
         if (lastSessionRouteKey != sessionRouteKey) {
             lastSessionRouteKey = sessionRouteKey
-            showSettingsScreen = false
-            showHelpScreen = false
-            showDailyClosingScreen = false
-            showAccountsReceivableScreen = false
+            clearSubScreens()
+            socialPostPreselectedIds = emptyList()
             currentTabName = KazitaNavTab.DASHBOARD.name
             if (drawerState.isOpen) {
                 drawerState.close()
@@ -387,10 +401,16 @@ fun KazitaAppRoot(
     BackHandler(
         enabled = !drawerState.isOpen && (
             showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
-                showAccountsReceivableScreen || currentTab != KazitaNavTab.DASHBOARD
+                showAccountsReceivableScreen || showSocialPostScreen || showDiscountCodesScreen ||
+                currentTab != KazitaNavTab.DASHBOARD
             )
     ) {
         when {
+            showSocialPostScreen -> {
+                showSocialPostScreen = false
+                socialPostPreselectedIds = emptyList()
+            }
+            showDiscountCodesScreen -> showDiscountCodesScreen = false
             showHelpScreen -> showHelpScreen = false
             showSettingsScreen -> showSettingsScreen = false
             showDailyClosingScreen -> showDailyClosingScreen = false
@@ -403,6 +423,7 @@ fun KazitaAppRoot(
         enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER &&
             !showMasterPanel && !showSettingsScreen && !showHelpScreen &&
             !showDailyClosingScreen && !showAccountsReceivableScreen &&
+            !showSocialPostScreen && !showDiscountCodesScreen &&
             currentTab == KazitaNavTab.DASHBOARD
     ) {
         viewModel.backToSuperuserMasterPanel()
@@ -500,14 +521,12 @@ fun KazitaAppRoot(
                     KazitaNavTab.entries.forEach { tab ->
                         val selected = !showSettingsScreen && !showHelpScreen &&
                             !showDailyClosingScreen && !showAccountsReceivableScreen &&
+                            !showSocialPostScreen && !showDiscountCodesScreen &&
                             currentTab == tab
                         NavigationDrawerItem(
                             selected = selected,
                             onClick = {
-                                showSettingsScreen = false
-                                showHelpScreen = false
-                                showDailyClosingScreen = false
-                                showAccountsReceivableScreen = false
+                                clearSubScreens()
                                 currentTabName = tab.name
                                 coroutineScope.launch { drawerState.close() }
                             },
@@ -526,11 +545,52 @@ fun KazitaAppRoot(
                     }
 
                     NavigationDrawerItem(
+                        selected = showSocialPostScreen,
+                        onClick = {
+                            clearSubScreens()
+                            socialPostPreselectedIds = emptyList()
+                            showSocialPostScreen = true
+                            coroutineScope.launch { drawerState.close() }
+                        },
+                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_social_post),
+                                fontWeight = if (showSocialPostScreen) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_social_post")
+                    )
+
+                    if (isManager) {
+                        NavigationDrawerItem(
+                            selected = showDiscountCodesScreen,
+                            onClick = {
+                                clearSubScreens()
+                                showDiscountCodesScreen = true
+                                coroutineScope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(Icons.Default.ConfirmationNumber, contentDescription = null) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_discount_codes),
+                                    fontWeight = if (showDiscountCodesScreen) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = drawerItemColors,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("nav_tab_discount_codes")
+                        )
+                    }
+
+                    NavigationDrawerItem(
                         selected = showDailyClosingScreen,
                         onClick = {
-                            showSettingsScreen = false
-                            showHelpScreen = false
-                            showAccountsReceivableScreen = false
+                            clearSubScreens()
                             showDailyClosingScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -550,9 +610,7 @@ fun KazitaAppRoot(
                     NavigationDrawerItem(
                         selected = showAccountsReceivableScreen,
                         onClick = {
-                            showSettingsScreen = false
-                            showHelpScreen = false
-                            showDailyClosingScreen = false
+                            clearSubScreens()
                             showAccountsReceivableScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -592,11 +650,10 @@ fun KazitaAppRoot(
                     val settingsLabel = if (isManager) "Ajustes de Tienda" else "Mi Perfil y Preferencias"
                     val settingsIcon = if (isManager) Icons.Default.Settings else Icons.Default.Person
                     NavigationDrawerItem(
-                        selected = showSettingsScreen && !showHelpScreen && !showDailyClosingScreen && !showAccountsReceivableScreen,
+                        selected = showSettingsScreen && !showHelpScreen && !showDailyClosingScreen &&
+                            !showAccountsReceivableScreen && !showSocialPostScreen && !showDiscountCodesScreen,
                         onClick = {
-                            showHelpScreen = false
-                            showDailyClosingScreen = false
-                            showAccountsReceivableScreen = false
+                            clearSubScreens()
                             showSettingsScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -616,9 +673,7 @@ fun KazitaAppRoot(
                     NavigationDrawerItem(
                         selected = showHelpScreen,
                         onClick = {
-                            showSettingsScreen = false
-                            showDailyClosingScreen = false
-                            showAccountsReceivableScreen = false
+                            clearSubScreens()
                             showHelpScreen = true
                             coroutineScope.launch { drawerState.close() }
                         },
@@ -780,7 +835,21 @@ fun KazitaAppRoot(
                     )
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (showHelpScreen) {
+                    if (showSocialPostScreen) {
+                        SocialPostScreen(
+                            viewModel = viewModel,
+                            preselectedProductIds = socialPostPreselectedIds,
+                            onBack = {
+                                showSocialPostScreen = false
+                                socialPostPreselectedIds = emptyList()
+                            }
+                        )
+                    } else if (showDiscountCodesScreen) {
+                        DiscountCodesScreen(
+                            viewModel = viewModel,
+                            onBack = { showDiscountCodesScreen = false }
+                        )
+                    } else if (showHelpScreen) {
                         KazitaHelpScreen(
                             superuserWhatsapp = superuserWhatsapp,
                             storeName = activeStore?.name.orEmpty(),
@@ -808,19 +877,22 @@ fun KazitaAppRoot(
                                 onNavigateStock = { currentTabName = KazitaNavTab.STOCK.name },
                                 onNavigatePreOrders = { currentTabName = KazitaNavTab.PRE_ORDERS.name },
                                 onNavigateSettings = {
-                                    showHelpScreen = false
-                                    showDailyClosingScreen = false
-                                    showAccountsReceivableScreen = false
+                                    clearSubScreens()
                                     showSettingsScreen = true
                                 },
                                 onNavigateAccountsReceivable = {
-                                    showHelpScreen = false
-                                    showSettingsScreen = false
-                                    showDailyClosingScreen = false
+                                    clearSubScreens()
                                     showAccountsReceivableScreen = true
                                 }
                             )
-                            KazitaNavTab.STOCK -> StockManagementScreen(viewModel = viewModel)
+                            KazitaNavTab.STOCK -> StockManagementScreen(
+                                viewModel = viewModel,
+                                onCreateSocialPost = { ids ->
+                                    clearSubScreens()
+                                    socialPostPreselectedIds = ids
+                                    showSocialPostScreen = true
+                                }
+                            )
                             KazitaNavTab.NEW_SALE -> NewSaleScreen(
                                 viewModel = viewModel,
                                 onSaleCompleted = { currentTabName = KazitaNavTab.DASHBOARD.name }

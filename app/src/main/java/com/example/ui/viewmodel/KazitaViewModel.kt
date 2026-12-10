@@ -23,6 +23,10 @@ import com.example.data.model.CartLineItem
 import com.example.data.model.CatalogPublishResult
 import com.example.data.model.ClosingPeriod
 import com.example.data.model.DailyClosingSummary
+import com.example.data.model.DiscountCode
+import com.example.data.model.DiscountCodeType
+import com.example.data.model.DiscountEvaluationResult
+import com.example.data.model.DiscountScopeType
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.GettingStartedChecklistState
 import com.example.data.model.KazitaPreOrder
@@ -37,6 +41,7 @@ import com.example.data.model.MemberInviteWhatsappPayload
 import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.ProductOffer
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
@@ -49,6 +54,7 @@ import com.example.data.model.SalePaymentRecord
 import com.example.data.model.SalePaymentStatus
 import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SellerCommission
+import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
@@ -74,13 +80,16 @@ import com.example.data.model.closingPeriodRangeMs
 import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computeGettingStartedChecklist
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.evaluateDiscountCodeForCart
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.generateRandomCode
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeAndValidateWhatsappPhone
+import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
@@ -122,10 +131,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _members = MutableStateFlow(initialSnapshot.members)
     private val _products = MutableStateFlow(initialSnapshot.products)
+    private val _discountCodes = MutableStateFlow(initialSnapshot.discountCodes)
     private val _sales = MutableStateFlow(initialSnapshot.sales)
     private val _preOrders = MutableStateFlow(initialSnapshot.preOrders)
     private val _clients = MutableStateFlow(initialSnapshot.clients)
     private val _auditLogs = MutableStateFlow(initialSnapshot.auditLogs)
+    private val _socialPostPrefs = MutableStateFlow(SocialPostPreferences())
+    val socialPostPrefs: StateFlow<SocialPostPreferences> = _socialPostPrefs.asStateFlow()
     private val _platformAuditLogs = MutableStateFlow<List<AuditLogEntry>>(emptyList())
     val platformAuditLogs: StateFlow<List<AuditLogEntry>> = _platformAuditLogs.asStateFlow()
 
@@ -344,6 +356,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         startNetworkConnectivityMonitoring()
+        viewModelScope.launch {
+            _socialPostPrefs.value = runCatching { userPrefsStore.loadSocialPostPreferences() }
+                .getOrDefault(SocialPostPreferences())
+        }
     }
 
     private fun startNetworkConnectivityMonitoring() {
@@ -571,6 +587,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         it.active &&
                         (user.role != KazitaRole.SELLER || it.visible)
                 }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeStoreDiscountCodes: StateFlow<List<DiscountCode>> =
+        combine(_discountCodes, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
+                emptyList()
+            } else {
+                list.filter { it.storeId == user.activeStoreId }
+                    .sortedByDescending { it.createdAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -836,7 +862,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 announcements = _announcements.value,
                 storePayments = _storePayments.value,
                 salePayments = _salePayments.value,
-                pendingOfflineSales = _failedOfflineSales.value
+                pendingOfflineSales = _failedOfflineSales.value,
+                discountCodes = _discountCodes.value
             )
         )
         localStore.savePendingOfflineSales(_failedOfflineSales.value)
@@ -889,6 +916,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearFeedback() {
         _actionFeedback.value = null
+    }
+
+    fun notifyFeedbackMessage(message: String) {
+        if (message.isNotBlank()) {
+            _actionFeedback.value = message
+        }
+    }
+
+    fun updateSocialPostPreferences(prefs: SocialPostPreferences) {
+        _socialPostPrefs.value = prefs
+        viewModelScope.launch {
+            runCatching { userPrefsStore.saveSocialPostPreferences(prefs) }
+        }
     }
 
     fun dismissRestockAlert() {
@@ -1957,6 +1997,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     .catch { }
                     .collect { items ->
                         _clients.value = _clients.value.filterNot { it.storeId == storeId } + items
+                        persistLocal()
+                    }
+            }
+            launch {
+                cloudRepo.observeDiscountCodes(storeId)
+                    .catch { }
+                    .collect { items ->
+                        _discountCodes.value = _discountCodes.value.filterNot { it.storeId == storeId } + items
                         persistLocal()
                     }
             }
@@ -4738,7 +4786,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         visible: Boolean = true,
         allowPreOrderWithoutStock: Boolean = false,
         preOrderDepositAmount: Double = 0.0,
-        commission: SellerCommission? = null
+        commission: SellerCommission? = null,
+        offer: ProductOffer? = null
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
@@ -4773,6 +4822,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             fixedSellerProfit = fixedSellerProfit.coerceAtLeast(0.0)
         ).effectiveSellerProfitPerUnit()
         val cleanColors = detectedColors.map { it.trim().take(24) }.filter { it.isNotBlank() }.distinct().take(6)
+        val cleanOffer = offer?.takeIf { it.value > 0.0 }?.let { cand ->
+            val check = KazitaProduct(salePrice = salePrice, offer = cand).resolveEffectivePrice()
+            if (check.hasActiveOffer) cand else null
+        }
         val updatedProd = KazitaProduct(
             id = prodId,
             storeId = store.id,
@@ -4792,7 +4845,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             preOrderDepositAmount = preOrderDepositAmount.coerceAtLeast(0.0),
             lowStockAlertSent = if (safeStock > safeMinStock) false else (existingProd?.lowStockAlertSent ?: false),
             active = true,
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            offer = cleanOffer
         )
 
         _products.value = if (existingProd == null) {
@@ -4826,6 +4880,50 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 if (res.isFailure) {
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar producto en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun saveProductOffer(productId: String, offer: ProductOffer?): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.offer_only_manager_error)
+            return false
+        }
+        val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id } ?: return false
+        val cleanOffer = offer?.takeIf { it.value > 0.0 }?.let { cand ->
+            val check = prod.copy(offer = cand).resolveEffectivePrice()
+            if (!check.hasActiveOffer) {
+                _actionFeedback.value = "El descuento debe dejar un precio final válido menor a ${formatCurrency(prod.salePrice)}."
+                return false
+            }
+            cand
+        }
+        val prevProducts = _products.value
+        val updated = prod.copy(offer = cleanOffer, updatedAtMs = System.currentTimeMillis())
+        _products.value = prevProducts.map { if (it.id == productId) updated else it }
+        emitStoreAudit(
+            store.id,
+            if (cleanOffer != null) "PRODUCT_OFFER_SET" else "PRODUCT_OFFER_CLEARED",
+            productId,
+            if (cleanOffer != null) "'${prod.name}' en oferta (${cleanOffer.value})" else "'${prod.name}' sin oferta."
+        )
+        persistLocal()
+        _actionFeedback.value = if (cleanOffer != null) {
+            "Oferta guardada en '${prod.name}'."
+        } else {
+            "Oferta quitada de '${prod.name}'."
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.updateProductOfferPartial(store.id, productId, cleanOffer)
+                if (res.isFailure) {
+                    _products.value = prevProducts
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar la oferta en Firestore."
                 }
             }
         }
@@ -5025,13 +5123,162 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return current
     }
 
+    fun evaluateDiscountCode(
+        rawInput: String,
+        cartLines: List<CartLineItem>,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiscountEvaluationResult {
+        val storeId = resolveActiveStore()?.id.orEmpty()
+        val storeCodes = _discountCodes.value.filter { it.storeId == storeId }
+        return evaluateDiscountCodeForCart(
+            rawInput = rawInput,
+            codes = storeCodes,
+            cartLines = cartLines,
+            nowMs = nowMs
+        )
+    }
+
+    fun saveDiscountCode(discountCode: DiscountCode, isNew: Boolean): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo el dueño o administrador puede administrar códigos de descuento."
+            return false
+        }
+        val cleanCode = normalizeDiscountCode(discountCode.code)
+        if (!isValidDiscountCodeFormat(cleanCode)) {
+            _actionFeedback.value = "El código debe tener entre 4 y 12 letras o números sin espacios."
+            return false
+        }
+        if (discountCode.value <= 0.0 || (discountCode.type == DiscountCodeType.PERCENT && discountCode.value > 100.0)) {
+            _actionFeedback.value = "Ingresá un valor de descuento válido."
+            return false
+        }
+        if (discountCode.scope == DiscountScopeType.SELECTED_PRODUCTS && discountCode.productIds.isEmpty()) {
+            _actionFeedback.value = "Elegí al menos un producto para este código."
+            return false
+        }
+        val storeCodes = _discountCodes.value.filter { it.storeId == store.id }
+        val existing = storeCodes.firstOrNull { normalizeDiscountCode(it.code) == cleanCode }
+        if (isNew && existing != null) {
+            _actionFeedback.value = "Ya existe el código $cleanCode en tu tienda."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val cleanProductIds = if (discountCode.scope == DiscountScopeType.SELECTED_PRODUCTS) {
+            discountCode.productIds.map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(100)
+        } else emptyList()
+        val cleanModel = discountCode.copy(
+            code = cleanCode,
+            storeId = store.id,
+            typeRaw = discountCode.type.name,
+            value = discountCode.value.coerceAtLeast(0.0),
+            startsAtMs = discountCode.startsAtMs.coerceAtLeast(0L),
+            endsAtMs = discountCode.endsAtMs.coerceAtLeast(0L),
+            maxUses = discountCode.maxUses.coerceAtLeast(0),
+            usedCount = (existing?.usedCount ?: discountCode.usedCount).coerceAtLeast(0),
+            minPurchase = discountCode.minPurchase.coerceAtLeast(0.0),
+            scopeRaw = discountCode.scope.name,
+            productIds = cleanProductIds,
+            createdAtMs = existing?.createdAtMs ?: nowMs,
+            updatedAtMs = nowMs
+        )
+        val prevCodes = _discountCodes.value
+        _discountCodes.value = if (existing == null) {
+            listOf(cleanModel) + prevCodes
+        } else {
+            prevCodes.map { if (it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode) cleanModel else it }
+        }
+        emitStoreAudit(
+            store.id,
+            if (isNew) "DISCOUNT_CODE_CREATED" else "DISCOUNT_CODE_UPDATED",
+            cleanCode,
+            "$cleanCode (${cleanModel.valueSummary()})"
+        )
+        persistLocal()
+        _actionFeedback.value = if (isNew) "Código $cleanCode creado." else "Código $cleanCode actualizado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveDiscountCode(store.id, cleanModel, isNew = isNew)
+                if (res.isFailure) {
+                    _discountCodes.value = prevCodes
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar el código en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun toggleDiscountCodeActive(code: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo el dueño o administrador puede cambiar el estado de códigos."
+            return false
+        }
+        val cleanCode = normalizeDiscountCode(code)
+        val target = _discountCodes.value.firstOrNull {
+            it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode
+        } ?: return false
+        val nextActive = !target.active
+        val prevCodes = _discountCodes.value
+        _discountCodes.value = prevCodes.map {
+            if (it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode) {
+                it.copy(active = nextActive, updatedAtMs = System.currentTimeMillis())
+            } else it
+        }
+        persistLocal()
+        _actionFeedback.value = if (nextActive) "Código $cleanCode activado." else "Código $cleanCode desactivado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.toggleDiscountCodeActive(store.id, cleanCode, nextActive)
+                if (res.isFailure) {
+                    _discountCodes.value = prevCodes
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo actualizar el código."
+                }
+            }
+        }
+        return true
+    }
+
+    fun deleteDiscountCode(code: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo el dueño o administrador puede eliminar códigos."
+            return false
+        }
+        val cleanCode = normalizeDiscountCode(code)
+        val prevCodes = _discountCodes.value
+        _discountCodes.value = prevCodes.filterNot {
+            it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode
+        }
+        emitStoreAudit(store.id, "DISCOUNT_CODE_DELETED", cleanCode, "Código $cleanCode eliminado.")
+        persistLocal()
+        _actionFeedback.value = "Código $cleanCode eliminado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.deleteDiscountCode(store.id, cleanCode)
+                if (res.isFailure) {
+                    _discountCodes.value = prevCodes
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar el código en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
     fun completeSale(
         cartLines: List<CartLineItem>,
         sellerId: String,
         paymentMethod: SalePaymentMethod = SalePaymentMethod.EFECTIVO,
         paymentStatus: SalePaymentStatus = SalePaymentStatus.PAGADA,
         amountPaidInput: Double? = null,
-        clientId: String? = null
+        clientId: String? = null,
+        discountCodeInput: String = ""
     ): Boolean {
         val store = resolveActiveUnblockedStore() ?: return false
         val user = _sessionUser.value ?: return false
@@ -5054,7 +5301,26 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 ?: resolveActiveSellerMember(store.id)
         } ?: return false
 
-        val total = cartLines.sumOf { it.subtotal }.coerceAtLeast(0.0)
+        val now = System.currentTimeMillis()
+        val cartSubtotal = cartLines.sumOf { line -> line.effectiveUnitPrice(now) * line.quantity }.coerceAtLeast(0.0)
+        var appliedDiscountCode = ""
+        var appliedDiscountAmount = 0.0
+        var total = cartSubtotal
+
+        if (discountCodeInput.isNotBlank()) {
+            when (val eval = evaluateDiscountCode(discountCodeInput, cartLines, now)) {
+                is DiscountEvaluationResult.Invalid -> {
+                    _actionFeedback.value = eval.reason
+                    return false
+                }
+                is DiscountEvaluationResult.Applied -> {
+                    appliedDiscountCode = normalizeDiscountCode(eval.discountCode.code)
+                    appliedDiscountAmount = eval.discountAmount
+                    total = eval.finalTotal
+                }
+            }
+        }
+
         val selectedClient = clientId?.takeIf { it.isNotBlank() }?.let { cid ->
             _clients.value.firstOrNull { it.id == cid && it.storeId == store.id }
         }
@@ -5076,23 +5342,29 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             else -> SalePaymentStatus.PARCIAL
         }
 
-        val sellerProfit = cartLines.sumOf { it.sellerProfitSubtotal }
+        val rawSellerProfit = cartLines.sumOf { it.sellerProfitSubtotal }
+        val sellerProfit = if (cartSubtotal > 0.01 && appliedDiscountAmount > 0.01) {
+            (kotlin.math.round((rawSellerProfit * (total / cartSubtotal)) * 100.0) / 100.0).coerceAtLeast(0.0)
+        } else {
+            rawSellerProfit
+        }
         val summary = cartLines.joinToString(" • ") { "${it.quantity}x ${it.product.name}" }
         val receiptLines = cartLines.map { line ->
+            val unitPrice = line.effectiveUnitPrice(now)
             SaleReceiptLine(
                 productId = line.product.id,
                 productName = line.product.name,
                 quantity = line.quantity,
-                unitPrice = line.product.salePrice,
-                subtotal = line.subtotal
+                unitPrice = unitPrice,
+                subtotal = (kotlin.math.round(unitPrice * line.quantity * 100.0) / 100.0)
             )
         }
         val qtyMap = cartLines.associate { it.product.id to it.quantity }
-        val now = System.currentTimeMillis()
 
         val previousProducts = _products.value
         val previousMembers = _members.value
         val previousClients = _clients.value
+        val previousDiscountCodes = _discountCodes.value
         val updatedProducts = previousProducts.map { prod ->
             val dec = qtyMap[prod.id] ?: 0
             if (dec > 0) {
@@ -5126,6 +5398,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             clientName = selectedClient?.name.orEmpty(),
             clientPhone = selectedClient?.contact.orEmpty(),
             sellerProfitEarned = sellerProfit,
+            discountCode = appliedDiscountCode,
+            discountAmount = appliedDiscountAmount,
             createdAtMs = now,
             updatedAtMs = now
         )
@@ -5136,6 +5410,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             handleStockAlertTransition(user, upd, oldStock)
         }
         _members.value = previousMembers.map { if (it.id == seller.id) updatedSeller else it }
+        if (appliedDiscountCode.isNotBlank() && appliedDiscountAmount > 0.0) {
+            _discountCodes.value = previousDiscountCodes.map { dc ->
+                if (dc.storeId == store.id && normalizeDiscountCode(dc.code) == appliedDiscountCode) {
+                    dc.copy(usedCount = dc.usedCount + 1, updatedAtMs = now)
+                } else dc
+            }
+        }
         if (selectedClient != null && allocation.remainingBalance > 0.01) {
             _clients.value = previousClients.map { cli ->
                 if (cli.id == selectedClient.id) {
@@ -5179,7 +5460,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         productId = line.product.id,
                         productName = line.product.name,
                         quantity = line.quantity,
-                        unitPrice = line.product.salePrice,
+                        unitPrice = line.effectiveUnitPrice(now),
                         sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit()
                     )
                 },
@@ -5188,6 +5469,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 sellerName = sale.sellerName,
                 totalAmount = total,
                 sellerProfitEarned = sellerProfit,
+                discountCode = appliedDiscountCode,
+                discountAmount = appliedDiscountAmount,
                 createdAtMs = now
             )
 
@@ -5207,14 +5490,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             persistLocal()
                         },
                         onDeferredCommitFailure = { detail ->
-                            recordFailedOfflineSale(offlineSnapshotRecord, detail, previousProducts, previousMembers, previousClients)
+                            recordFailedOfflineSale(offlineSnapshotRecord, detail, previousProducts, previousMembers, previousClients, previousDiscountCodes)
                         }
                     )
                 }
                 if (res.isFailure) {
                     val detail = res.exceptionOrNull()?.message
                         ?: "No se pudo sincronizar la venta con la nube."
-                    recordFailedOfflineSale(offlineSnapshotRecord, detail, previousProducts, previousMembers, previousClients)
+                    recordFailedOfflineSale(offlineSnapshotRecord, detail, previousProducts, previousMembers, previousClients, previousDiscountCodes)
                 }
             }
         }
@@ -5226,11 +5509,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         detail: String,
         previousProducts: List<KazitaProduct>,
         previousMembers: List<StoreMember>,
-        previousClients: List<StoreClient>
+        previousClients: List<StoreClient>,
+        previousDiscountCodes: List<DiscountCode> = _discountCodes.value
     ) {
         _products.value = previousProducts
         _members.value = previousMembers
         _clients.value = previousClients
+        _discountCodes.value = previousDiscountCodes
         _sales.value = _sales.value.filterNot { it.id == record.localId }
         val failedEntry = record.copy(
             errorMessage = detail.ifBlank { "Error de sincronización en lote." },
@@ -5261,7 +5546,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             paymentMethod = SalePaymentMethod.fromRaw(pending.paymentMethodRaw),
             paymentStatus = SalePaymentStatus.fromRaw(pending.paymentStatusRaw),
             amountPaidInput = pending.amountPaid,
-            clientId = pending.clientId.takeIf { it.isNotBlank() }
+            clientId = pending.clientId.takeIf { it.isNotBlank() },
+            discountCodeInput = pending.discountCode
         )
     }
 
@@ -5613,16 +5899,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 .sortedBy { it.name.lowercase() }
                 .take(500)
                 .map { prod ->
+                    val resolvedPrice = prod.resolveEffectivePrice(nowMs)
                     PublicCatalogSnapshotItem(
                         id = prod.id,
                         name = prod.name.trim().ifBlank { "Producto" }.take(80),
                         category = prod.category.trim().ifBlank { "General" }.take(40),
                         photoUrl = prod.photoUrl.trim().take(600),
-                        salePrice = prod.salePrice.coerceAtLeast(0.0),
+                        salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
                         stock = prod.stock.coerceAtLeast(0),
                         availabilityStatus = prod.publicAvailabilityStatusCode(),
                         visible = true,
-                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
+                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock,
+                        originalPrice = if (resolvedPrice.hasActiveOffer) resolvedPrice.basePrice else 0.0,
+                        offerLabel = if (resolvedPrice.hasActiveOffer) resolvedPrice.activeLabel else "",
+                        offerEndsAtMs = if (resolvedPrice.hasActiveOffer) resolvedPrice.endsAtMs else 0L
                     )
                 }
             _publishedCatalogSnapshot.value = PublicCatalogSnapshot(
@@ -6313,6 +6603,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _stores.value = fresh.stores
         _members.value = fresh.members
         _products.value = fresh.products
+        _discountCodes.value = fresh.discountCodes
         _sales.value = fresh.sales
         _preOrders.value = fresh.preOrders
         _clients.value = fresh.clients

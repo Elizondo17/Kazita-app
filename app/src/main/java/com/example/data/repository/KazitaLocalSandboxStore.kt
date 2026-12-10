@@ -1,21 +1,29 @@
 package com.example.data.repository
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import java.io.File
+import java.util.WeakHashMap
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
+import com.example.data.model.DiscountCode
+import com.example.data.model.DiscountCodeType
+import com.example.data.model.DiscountScopeType
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
+import com.example.data.model.ProductOffer
+import com.example.data.model.ProductOfferType
 import com.example.data.model.RemoteVersionInfo
 import com.example.data.model.RemoteVersionParser
 import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
@@ -23,6 +31,10 @@ import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentRecord
 import com.example.data.model.SalePaymentStatus
 import com.example.data.model.SaleReceiptLine
+import com.example.data.model.SocialPostFormat
+import com.example.data.model.SocialPostPreferences
+import com.example.data.model.SocialPostTemplate
+import com.example.data.model.SocialStockDisplay
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
@@ -39,7 +51,22 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Context.kazitaUserPrefsDataStore by preferencesDataStore(name = "kazita_user_prefs_v1")
+private object KazitaUserPrefsDataStoreRegistry {
+    private val stores = WeakHashMap<Context, DataStore<Preferences>>()
+
+    @Synchronized
+    fun forContext(context: Context): DataStore<Preferences> {
+        val appCtx = context.applicationContext ?: context
+        return stores.getOrPut(appCtx) {
+            PreferenceDataStoreFactory.create(
+                produceFile = { File(appCtx.filesDir, "datastore/kazita_user_prefs_v1.preferences_pb") }
+            )
+        }
+    }
+}
+
+private val Context.kazitaUserPrefsDataStore: DataStore<Preferences>
+    get() = KazitaUserPrefsDataStoreRegistry.forContext(this)
 
 data class SandboxSnapshot(
     val stores: List<StoreSummary>,
@@ -54,7 +81,8 @@ data class SandboxSnapshot(
     val announcements: List<AppAnnouncementConfig> = emptyList(),
     val storePayments: List<StorePayment> = emptyList(),
     val salePayments: List<SalePaymentRecord> = emptyList(),
-    val pendingOfflineSales: List<PendingOfflineSaleRecord> = emptyList()
+    val pendingOfflineSales: List<PendingOfflineSaleRecord> = emptyList(),
+    val discountCodes: List<DiscountCode> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
@@ -248,7 +276,8 @@ class KazitaLocalSandboxStore(context: Context) {
         announcements = emptyList(),
         storePayments = emptyList(),
         salePayments = emptyList(),
-        pendingOfflineSales = emptyList()
+        pendingOfflineSales = emptyList(),
+        discountCodes = emptyList()
     )
 
     fun saveSnapshot(snapshot: SandboxSnapshot) {
@@ -295,6 +324,8 @@ class KazitaLocalSandboxStore(context: Context) {
             put("sellerName", rec.sellerName)
             put("totalAmount", rec.totalAmount)
             put("sellerProfitEarned", rec.sellerProfitEarned)
+            put("discountCode", rec.discountCode)
+            put("discountAmount", rec.discountAmount)
             put("createdAtMs", rec.createdAtMs)
             put("errorMessage", rec.errorMessage)
             put("retryCount", rec.retryCount)
@@ -340,6 +371,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerName = o.optString("sellerName", ""),
                 totalAmount = o.optDouble("totalAmount", 0.0),
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
+                discountCode = o.optString("discountCode", ""),
+                discountAmount = o.optDouble("discountAmount", 0.0),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 errorMessage = o.optString("errorMessage", ""),
                 retryCount = o.optInt("retryCount", 0)
@@ -435,6 +468,14 @@ class KazitaLocalSandboxStore(context: Context) {
                         put("value", p.commission.value)
                         put("enabled", p.commission.enabled)
                     })
+                    p.offer?.let { off ->
+                        put("offer", JSONObject().apply {
+                            put("type", off.offerType().name)
+                            put("value", off.value)
+                            put("endsAtMs", off.endsAtMs)
+                            put("label", off.label)
+                        })
+                    }
                 })
             }
         })
@@ -467,6 +508,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("clientName", sa.clientName)
                     put("clientPhone", sa.clientPhone)
                     put("sellerProfitEarned", sa.sellerProfitEarned)
+                    put("discountCode", sa.discountCode)
+                    put("discountAmount", sa.discountAmount)
                     put("createdAtMs", sa.createdAtMs)
                     put("updatedAtMs", sa.updatedAtMs)
                 })
@@ -628,6 +671,27 @@ class KazitaLocalSandboxStore(context: Context) {
         root.put("pendingOfflineSales", JSONArray().apply {
             s.pendingOfflineSales.forEach { po -> put(encodePendingOfflineSale(po)) }
         })
+        root.put("discountCodes", JSONArray().apply {
+            s.discountCodes.forEach { dc ->
+                put(JSONObject().apply {
+                    put("code", dc.code)
+                    put("storeId", dc.storeId)
+                    put("typeRaw", dc.typeRaw)
+                    put("value", dc.value)
+                    put("active", dc.active)
+                    put("startsAtMs", dc.startsAtMs)
+                    put("endsAtMs", dc.endsAtMs)
+                    put("maxUses", dc.maxUses)
+                    put("usedCount", dc.usedCount)
+                    put("minPurchase", dc.minPurchase)
+                    put("scopeRaw", dc.scopeRaw)
+                    put("productIds", JSONArray(dc.productIds))
+                    put("allowStacking", dc.allowStacking)
+                    put("createdAtMs", dc.createdAtMs)
+                    put("updatedAtMs", dc.updatedAtMs)
+                })
+            }
+        })
         return root.toString()
     }
 
@@ -718,6 +782,15 @@ class KazitaLocalSandboxStore(context: Context) {
                 com.example.data.model.SellerCommission()
             }
             val loadedStock = o.optInt("stock", 0)
+            val offerObj = o.optJSONObject("offer")
+            val parsedOffer = if (offerObj != null) {
+                ProductOffer(
+                    type = offerObj.optString("type", ProductOfferType.PERCENT.name),
+                    value = offerObj.optDouble("value", 0.0),
+                    endsAtMs = offerObj.optLong("endsAtMs", 0L),
+                    label = offerObj.optString("label", "")
+                )
+            } else null
             KazitaProduct(
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
@@ -737,7 +810,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 active = o.optBoolean("active", true),
                 updatedAtMs = o.optLong("updatedAtMs", 0L),
                 inStock = o.optBoolean("inStock", loadedStock > 0),
-                commission = commission
+                commission = commission,
+                offer = parsedOffer
             )
         }
 
@@ -777,6 +851,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 clientName = o.optString("clientName", ""),
                 clientPhone = o.optString("clientPhone", ""),
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
+                discountCode = o.optString("discountCode", ""),
+                discountAmount = o.optDouble("discountAmount", 0.0),
                 createdAtMs = createdMs,
                 updatedAtMs = o.optLong("updatedAtMs", createdMs)
             )
@@ -946,6 +1022,30 @@ class KazitaLocalSandboxStore(context: Context) {
         val pendingOfflineArr = root.optJSONArray("pendingOfflineSales") ?: JSONArray()
         val pendingOfflineSales = decodePendingOfflineSales(pendingOfflineArr)
 
+        val codesArr = root.optJSONArray("discountCodes") ?: JSONArray()
+        val discountCodes = (0 until codesArr.length()).mapNotNull { i ->
+            val o = codesArr.optJSONObject(i) ?: return@mapNotNull null
+            val code = o.optString("code", "").trim()
+            if (code.isBlank()) return@mapNotNull null
+            DiscountCode(
+                code = code,
+                storeId = o.optString("storeId", ""),
+                typeRaw = o.optString("typeRaw", DiscountCodeType.PERCENT.name),
+                value = o.optDouble("value", 0.0),
+                active = o.optBoolean("active", true),
+                startsAtMs = o.optLong("startsAtMs", 0L),
+                endsAtMs = o.optLong("endsAtMs", 0L),
+                maxUses = o.optInt("maxUses", 0),
+                usedCount = o.optInt("usedCount", 0),
+                minPurchase = o.optDouble("minPurchase", 0.0),
+                scopeRaw = o.optString("scopeRaw", DiscountScopeType.ALL.name),
+                productIds = readStringList(o.optJSONArray("productIds")),
+                allowStacking = o.optBoolean("allowStacking", false),
+                createdAtMs = o.optLong("createdAtMs", 0L),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
         return SandboxSnapshot(
             stores = stores,
             members = members,
@@ -959,7 +1059,8 @@ class KazitaLocalSandboxStore(context: Context) {
             announcements = announcements,
             storePayments = storePayments,
             salePayments = salePayments,
-            pendingOfflineSales = pendingOfflineSales
+            pendingOfflineSales = pendingOfflineSales,
+            discountCodes = discountCodes
         )
     }
 }
@@ -1046,6 +1147,48 @@ class KazitaUserPreferencesDataStore(context: Context) {
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[versionJsonKey] = rawJson
             prefs[versionCheckedAtKey] = checkedAtMs
+        }
+    }
+
+    private val socialPostPrefsKey = stringPreferencesKey("social_post_prefs_json")
+
+    suspend fun loadSocialPostPreferences(): SocialPostPreferences {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        val raw = prefs[socialPostPrefsKey] ?: return SocialPostPreferences()
+        return runCatching {
+            val o = JSONObject(raw)
+            SocialPostPreferences(
+                formatName = o.optString("formatName", SocialPostFormat.STORY_9_16.name),
+                templateName = o.optString("templateName", SocialPostTemplate.CLASICA.name),
+                headline = o.optString("headline", "Disponibles ahora"),
+                showPrices = o.optBoolean("showPrices", true),
+                stockDisplayName = o.optString("stockDisplayName", SocialStockDisplay.LAST_UNITS.name),
+                ctaText = o.optString("ctaText", "Consultá por WhatsApp 📲"),
+                includePhone = o.optBoolean("includePhone", true),
+                includeQr = o.optBoolean("includeQr", false),
+                includeLink = o.optBoolean("includeLink", true),
+                promoValidity = o.optString("promoValidity", ""),
+                promoCodeNote = o.optString("promoCodeNote", "")
+            )
+        }.getOrElse { SocialPostPreferences() }
+    }
+
+    suspend fun saveSocialPostPreferences(sp: SocialPostPreferences) {
+        val encoded = JSONObject().apply {
+            put("formatName", sp.formatName)
+            put("templateName", sp.templateName)
+            put("headline", sp.headline)
+            put("showPrices", sp.showPrices)
+            put("stockDisplayName", sp.stockDisplayName)
+            put("ctaText", sp.ctaText)
+            put("includePhone", sp.includePhone)
+            put("includeQr", sp.includeQr)
+            put("includeLink", sp.includeLink)
+            put("promoValidity", sp.promoValidity)
+            put("promoCodeNote", sp.promoCodeNote)
+        }.toString()
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[socialPostPrefsKey] = encoded
         }
     }
 

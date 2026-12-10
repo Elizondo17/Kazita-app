@@ -61,12 +61,35 @@ import com.example.data.model.buildSaleReceiptWhatsappText
 import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.repository.KazitaLocalSandboxStore
+import com.example.data.repository.KazitaUserPreferencesDataStore
 import com.example.data.repository.SandboxSnapshot
 import com.example.service.KazitaNotificationHelper
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 import com.example.util.ProductColorDetector
 import com.example.util.SaleReceiptGenerator
+import com.example.util.SocialPostGenerator
+import com.example.util.SocialPostRenderRequest
+import com.example.data.model.DiscountCode
+import com.example.data.model.DiscountCodeType
+import com.example.data.model.DiscountEvaluationResult
+import com.example.data.model.DiscountScopeType
+import com.example.data.model.ProductOffer
+import com.example.data.model.ProductOfferType
+import com.example.data.model.PublicCatalogSnapshotItem
+import com.example.data.model.SocialPostFormat
+import com.example.data.model.SocialPostPreferences
+import com.example.data.model.SocialPostTemplate
+import com.example.data.model.SocialStockDisplay
+import com.example.data.model.buildSocialPostWhatsappText
+import com.example.data.model.chunkSocialPostPages
+import com.example.data.model.computeSocialPostGridSpec
+import com.example.data.model.evaluateDiscountCodeForCart
+import com.example.data.model.isValidDiscountCodeFormat
+import com.example.data.model.normalizeDiscountCode
+import com.example.data.model.resolveSocialStockBadgeText
+import com.example.data.model.suggestDiscountCodeFromStoreName
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -2028,5 +2051,373 @@ class KazitaAppTest {
 
         viewModel.saleBatchCommitOverrideForTesting = null
         viewModel.setOfflineForTesting(false)
+    }
+
+    // ==================== WORKSTREAMS A, B & C TESTS ====================
+
+    @Test
+    fun productOffers_effectivePriceAutoExpiryAndRoleGuards() {
+        val now = 1_700_000_000_000L
+        val prod = KazitaProduct(
+            id = "p_offer",
+            storeId = "store_moda",
+            name = "Campera Denim",
+            salePrice = 40000.0,
+            unitCost = 22000.0,
+            fixedSellerProfit = 4000.0,
+            stock = 6
+        )
+
+        // 1) Percent offer (25% off 40,000 -> 30,000)
+        val pctProd = prod.copy(
+            offer = ProductOffer(
+                type = ProductOfferType.PERCENT.name,
+                value = 25.0,
+                endsAtMs = now + 60_000L,
+                label = "HOT SALE"
+            )
+        )
+        val pctEff = pctProd.resolveEffectivePrice(now)
+        assertTrue(pctEff.hasActiveOffer)
+        assertEquals(40000.0, pctEff.basePrice, 0.01)
+        assertEquals(30000.0, pctEff.effectivePrice, 0.01)
+        assertEquals(25, pctEff.discountPercent)
+        assertEquals("HOT SALE", pctEff.activeLabel)
+
+        // 2) Auto-expiry reverts seamlessly to basePrice
+        val expiredEff = pctProd.resolveEffectivePrice(now + 120_000L)
+        assertFalse(expiredEff.hasActiveOffer)
+        assertEquals(40000.0, expiredEff.effectivePrice, 0.01)
+        assertEquals(0, expiredEff.discountPercent)
+
+        // 3) Fixed amount & Promo price
+        val fixedEff = prod.copy(
+            offer = ProductOffer(type = ProductOfferType.FIXED_AMOUNT.name, value = 6000.0)
+        ).resolveEffectivePrice(now)
+        assertTrue(fixedEff.hasActiveOffer)
+        assertEquals(34000.0, fixedEff.effectivePrice, 0.01)
+        assertEquals(15, fixedEff.discountPercent)
+
+        val promoEff = prod.copy(
+            offer = ProductOffer(type = ProductOfferType.PROMO_PRICE.name, value = 28000.0)
+        ).resolveEffectivePrice(now)
+        assertTrue(promoEff.hasActiveOffer)
+        assertEquals(28000.0, promoEff.effectivePrice, 0.01)
+        assertEquals(30, promoEff.discountPercent)
+
+        // 4) PublicCatalogSnapshotItem auto-expiry fallback
+        val catalogItem = PublicCatalogSnapshotItem(
+            id = "p_offer",
+            name = "Campera Denim",
+            salePrice = 30000.0,
+            originalPrice = 40000.0,
+            offerLabel = "OFERTA",
+            offerEndsAtMs = now + 60_000L,
+            stock = 6
+        )
+        assertTrue(catalogItem.resolveCatalogEffectivePrice(now).hasActiveOffer)
+        assertEquals(30000.0, catalogItem.resolveCatalogEffectivePrice(now).effectivePrice, 0.01)
+        val expiredCatalog = catalogItem.resolveCatalogEffectivePrice(now + 120_000L)
+        assertFalse(expiredCatalog.hasActiveOffer)
+        assertEquals(40000.0, expiredCatalog.effectivePrice, 0.01)
+
+        // 5) Role enforcement & persistence round-trip
+        val modaId = viewModel.stores.value.first { it.name.contains("Moda Sur") }.id
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        val firstProd = viewModel.activeStoreProducts.value.first()
+        assertFalse(
+            viewModel.saveProductOffer(
+                firstProd.id,
+                ProductOffer(type = ProductOfferType.PERCENT.name, value = 20.0)
+            )
+        )
+
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.saveProductOffer(
+                firstProd.id,
+                ProductOffer(type = ProductOfferType.PERCENT.name, value = 20.0, label = "PROMO")
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val updatedProd = viewModel.activeStoreProducts.value.first { it.id == firstProd.id }
+        assertNotNull(updatedProd.offer)
+        assertEquals(20.0, updatedProd.offer!!.value, 0.01)
+
+        val sandbox = KazitaLocalSandboxStore(app)
+        val saved = sandbox.loadSnapshot()
+        assertNotNull(saved)
+        assertEquals(20.0, saved!!.products.first { it.id == firstProd.id }.offer?.value ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun discountCodes_evaluationRulesSaleIncrementAndReceipts() {
+        val now = 1_700_000_000_000L
+        val regularProd = KazitaProduct(
+            id = "p_reg",
+            storeId = "store_moda",
+            name = "Remera Lisa",
+            salePrice = 10000.0,
+            fixedSellerProfit = 2000.0,
+            stock = 10
+        )
+        val offerProd = KazitaProduct(
+            id = "p_off",
+            storeId = "store_moda",
+            name = "Jean Cargo",
+            salePrice = 20000.0,
+            fixedSellerProfit = 4000.0,
+            stock = 5,
+            offer = ProductOffer(type = ProductOfferType.PERCENT.name, value = 25.0, endsAtMs = now + 600_000L)
+        )
+
+        assertEquals("MODAS10", suggestDiscountCodeFromStoreName("Moda Sur"))
+        assertEquals("VERANO20", normalizeDiscountCode(" verano-20 "))
+        assertTrue(isValidDiscountCodeFormat("VERANO20"))
+        assertFalse(isValidDiscountCodeFormat("AB1"))
+
+        val codeNoStack = DiscountCode(
+            code = "VERANO10",
+            storeId = "store_moda",
+            typeRaw = DiscountCodeType.PERCENT.name,
+            value = 10.0,
+            active = true,
+            maxUses = 3,
+            usedCount = 1,
+            minPurchase = 15000.0,
+            scopeRaw = DiscountScopeType.ALL.name,
+            allowStacking = false
+        )
+
+        // Min purchase check (10,000 < 15,000)
+        val minErr = evaluateDiscountCodeForCart(
+            "VERANO10",
+            listOf(codeNoStack),
+            listOf(CartLineItem(regularProd, 1)),
+            nowMs = now
+        )
+        assertTrue(minErr is DiscountEvaluationResult.Invalid)
+
+        // Non-stacking applies only to regularProd (10% of 10,000 = 1,000), skipping offerProd (15,000)
+        val mixedRes = evaluateDiscountCodeForCart(
+            "verano10",
+            listOf(codeNoStack),
+            listOf(CartLineItem(regularProd, 1), CartLineItem(offerProd, 1)),
+            nowMs = now
+        ) as DiscountEvaluationResult.Applied
+        assertEquals(1000.0, mixedRes.discountAmount, 0.01)
+        assertEquals(24000.0, mixedRes.finalTotal, 0.01)
+
+        // All-in-offer rejected when allowStacking == false, accepted when allowStacking == true
+        val offerOnlyRejected = evaluateDiscountCodeForCart(
+            "VERANO10",
+            listOf(codeNoStack),
+            listOf(CartLineItem(offerProd, 1)),
+            nowMs = now
+        )
+        assertTrue(offerOnlyRejected is DiscountEvaluationResult.Invalid)
+
+        val codeStack = codeNoStack.copy(code = "EXTRA10", allowStacking = true, minPurchase = 0.0)
+        val offerOnlyStacked = evaluateDiscountCodeForCart(
+            "EXTRA10",
+            listOf(codeStack),
+            listOf(CartLineItem(offerProd, 1)),
+            nowMs = now
+        ) as DiscountEvaluationResult.Applied
+        assertEquals(1500.0, offerOnlyStacked.discountAmount, 0.01)
+        assertEquals(13500.0, offerOnlyStacked.finalTotal, 0.01)
+
+        // Seller CANNOT create discount codes; Owner CAN; Seller CAN apply in completeSale
+        val modaId = viewModel.stores.value.first { it.name.contains("Moda Sur") }.id
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(
+            viewModel.saveDiscountCode(
+                DiscountCode(code = "HACK20", typeRaw = DiscountCodeType.PERCENT.name, value = 20.0),
+                isNew = true
+            )
+        )
+
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        val saleProd = viewModel.activeStoreProducts.value.first { it.stock >= 2 && it.salePrice > 0.0 }
+        assertTrue(
+            viewModel.saveDiscountCode(
+                DiscountCode(
+                    code = "BIENVENIDA10",
+                    typeRaw = DiscountCodeType.PERCENT.name,
+                    value = 10.0,
+                    maxUses = 2,
+                    allowStacking = true
+                ),
+                isNew = true
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        // Complete sale as Seller with code BIENVENIDA10
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        val sellerId = viewModel.activeSellerMember.value?.id.orEmpty()
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(saleProd, 1)),
+                sellerId = sellerId,
+                paymentMethod = SalePaymentMethod.TRANSFERENCIA,
+                paymentStatus = SalePaymentStatus.PAGADA,
+                discountCodeInput = "bienvenida10"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        val completed = viewModel.lastCompletedSale.value!!
+        assertEquals("BIENVENIDA10", completed.discountCode)
+        assertTrue(completed.discountAmount > 0.0)
+        val codeAfterSale = viewModel.activeStoreDiscountCodes.value.first { it.code == "BIENVENIDA10" }
+        assertEquals(1, codeAfterSale.usedCount)
+
+        // WhatsApp and PDF receipts include discount line and NEVER leak roles or costs
+        val waReceipt = buildSaleReceiptWhatsappText(completed, "Moda Sur")
+        assertTrue(waReceipt.contains("BIENVENIDA10"))
+        assertFalse(waReceipt.contains("Dueñ", ignoreCase = true))
+        assertFalse(waReceipt.contains("Vendedor", ignoreCase = true))
+        assertFalse(waReceipt.contains("unitCost", ignoreCase = true))
+        val pdfFile = SaleReceiptGenerator.generateReceiptPdf(app, completed, "Moda Sur")
+        assertTrue(pdfFile.exists() && pdfFile.length() > 100L)
+
+        // Persistence round-trip keeps discount codes and sale discount fields
+        val snapshot = KazitaLocalSandboxStore(app).loadSnapshot()!!
+        assertEquals(1, snapshot.discountCodes.first { it.code == "BIENVENIDA10" }.usedCount)
+        assertEquals("BIENVENIDA10", snapshot.sales.first { it.id == completed.id }.discountCode)
+    }
+
+    @Test
+    fun socialPosts_gridPagingPrivacyCaptionsPreferencesAndBitmaps() {
+        // 1) Grid specs & >9 product page chunking (balanced across 2 pages)
+        assertEquals(1 to 1, computeSocialPostGridSpec(1).let { it.columns to it.rows })
+        assertEquals(2 to 2, computeSocialPostGridSpec(4).let { it.columns to it.rows })
+        assertEquals(2 to 3, computeSocialPostGridSpec(6).let { it.columns to it.rows })
+        assertEquals(3 to 3, computeSocialPostGridSpec(9).let { it.columns to it.rows })
+
+        val sample11 = (1..11).map { idx ->
+            KazitaProduct(
+                id = "p_$idx",
+                storeId = "store_moda",
+                name = "Prenda $idx",
+                stock = if (idx % 3 == 0) 2 else 10,
+                minStock = 3,
+                salePrice = 15000.0,
+                unitCost = 7000.0,
+                fixedSellerProfit = 2500.0
+            )
+        }
+        val pages = chunkSocialPostPages(sample11, maxTotal = 12, maxPerPage = 9)
+        assertEquals(2, pages.size)
+        assertEquals(6, pages[0].size)
+        assertEquals(5, pages[1].size)
+
+        // 2) Stock badges never show exact stock count
+        val exactCountProduct = KazitaProduct(id = "px", stock = 42, minStock = 5, salePrice = 12000.0)
+        val lastUnitsProduct = KazitaProduct(id = "pl", stock = 3, minStock = 5, salePrice = 12000.0)
+        assertNull(resolveSocialStockBadgeText(exactCountProduct, SocialStockDisplay.NONE))
+        assertEquals("Disponible", resolveSocialStockBadgeText(exactCountProduct, SocialStockDisplay.LAST_UNITS))
+        assertEquals("Últimas unidades", resolveSocialStockBadgeText(lastUnitsProduct, SocialStockDisplay.LAST_UNITS))
+        assertFalse(resolveSocialStockBadgeText(exactCountProduct, SocialStockDisplay.AVAILABLE).orEmpty().contains("42"))
+        assertFalse(resolveSocialStockBadgeText(lastUnitsProduct, SocialStockDisplay.LAST_UNITS).orEmpty().contains("3"))
+
+        // 3) Caption privacy check: includes store & offer, never unitCost / ganancia / role
+        val promoProd = KazitaProduct(
+            id = "p_cap",
+            name = "Buzo Hoodie",
+            salePrice = 30000.0,
+            unitCost = 14500.0,
+            fixedSellerProfit = 3200.0,
+            stock = 4,
+            offer = ProductOffer(type = ProductOfferType.PERCENT.name, value = 20.0)
+        )
+        val caption = buildSocialPostWhatsappText(
+            storeName = "Moda Sur",
+            products = listOf(promoProd),
+            catalogUrl = "https://leonelizondo16.github.io/Kazita/catalogo.html?tienda=MS4K9R",
+            showPrices = true,
+            promoCodeNote = "Usá código MODA10"
+        )
+        assertTrue(caption.contains("Buzo Hoodie"))
+        assertTrue(caption.contains("MODA10"))
+        assertFalse(caption.contains("14500"))
+        assertFalse(caption.contains("14.500"))
+        assertFalse(caption.contains("3200"))
+        assertFalse(caption.contains("Vendedor", ignoreCase = true))
+        assertFalse(caption.contains("Dueño", ignoreCase = true))
+
+        // 4) QR + PNG bitmap rendering dimensions for all 3 formats & DataStore preferences persistence
+        val qr = SocialPostGenerator.createQrCodeBitmap("https://leonelizondo16.github.io/Kazita/catalogo.html?tienda=MS4K9R", 180)
+        assertNotNull(qr)
+        assertEquals(180, qr!!.width)
+        qr.recycle()
+
+        val store = StoreSummary(id = "store_moda", name = "Moda Sur", storeCode = "MS4K9R")
+        SocialPostFormat.entries.forEach { fmt ->
+            val prefs = SocialPostPreferences(
+                formatName = fmt.name,
+                templateName = SocialPostTemplate.VIBRANTE.name,
+                headline = "Oferta especial",
+                includeQr = true,
+                promoValidity = "Hasta el domingo"
+            )
+            val req = SocialPostRenderRequest(
+                store = store,
+                products = listOf(promoProd, exactCountProduct),
+                prefs = prefs,
+                catalogUrl = "https://leonelizondo16.github.io/Kazita/catalogo.html?tienda=MS4K9R",
+                contactWhatsapp = "+5491144445566"
+            )
+            val files = runBlocking { SocialPostGenerator.generateSocialPostFiles(app, req) }
+            assertEquals(1, files.size)
+            assertTrue(files[0].exists() && files[0].length() > 1000L)
+        }
+
+        val customPrefs = SocialPostPreferences(
+            formatName = SocialPostFormat.SQUARE_1_1.name,
+            templateName = SocialPostTemplate.OSCURA.name,
+            headline = "Nuevos ingresos",
+            showPrices = false,
+            stockDisplayName = SocialStockDisplay.NONE.name,
+            includeQr = true
+        )
+        viewModel.updateSocialPostPreferences(customPrefs)
+        assertEquals(SocialPostFormat.SQUARE_1_1.name, viewModel.socialPostPrefs.value.formatName)
+        var reloadedPrefs = SocialPostPreferences()
+        val deadlineMs = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            ShadowLooper.idleMainLooper()
+            val reader = Thread {
+                reloadedPrefs = runBlocking { KazitaUserPreferencesDataStore(app).loadSocialPostPreferences() }
+            }
+            reader.start()
+            reader.join(500L)
+            if (reloadedPrefs.formatName == SocialPostFormat.SQUARE_1_1.name) break
+            Thread.sleep(25L)
+        }
+        assertEquals(SocialPostFormat.SQUARE_1_1.name, reloadedPrefs.formatName)
+        assertEquals(SocialPostTemplate.OSCURA.name, reloadedPrefs.templateName)
+        assertEquals("Nuevos ingresos", reloadedPrefs.headline)
+        assertFalse(reloadedPrefs.showPrices)
+        assertTrue(reloadedPrefs.includeQr)
+
+        // 5) Web catalog has client-side offer auto-expiry and zero Firestore discount_codes queries
+        val catalogCandidates = listOf(
+            File("../public/catalogo.html"),
+            File("public/catalogo.html")
+        )
+        val catalogFile = catalogCandidates.firstOrNull { it.exists() }
+        assertNotNull("public/catalogo.html must exist", catalogFile)
+        val catalogHtml = catalogFile!!.readText()
+        assertTrue(catalogHtml.contains("resolveCatalogItemPrice"))
+        assertTrue(catalogHtml.contains("offerEndsAtMs"))
+        assertTrue(catalogHtml.contains("cartPromoCode"))
+        assertFalse(catalogHtml.contains("discount_codes"))
     }
 }

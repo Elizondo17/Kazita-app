@@ -20,6 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -53,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -73,8 +80,12 @@ private enum class StockFilter(val label: String) {
     HIDDEN("Ocultos")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun StockManagementScreen(viewModel: KazitaViewModel) {
+fun StockManagementScreen(
+    viewModel: KazitaViewModel,
+    onCreateSocialPost: (List<String>) -> Unit = {}
+) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
@@ -92,6 +103,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
+    var selectedPostIds by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val availableFilters = remember(isAdmin) {
         if (isAdmin) StockFilter.entries else StockFilter.entries.filterNot { it == StockFilter.HIDDEN }
@@ -113,10 +125,23 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
         }
     }
 
+    fun togglePostSelection(productId: String) {
+        selectedPostIds = if (productId in selectedPostIds) {
+            selectedPostIds.filterNot { it == productId }
+        } else {
+            if (selectedPostIds.size >= 12) {
+                viewModel.notifyFeedbackMessage("Podés elegir hasta 12 productos por publicación.")
+                selectedPostIds
+            } else {
+                selectedPostIds + productId
+            }
+        }
+    }
+
     Scaffold(
         containerColor = brand.background,
         floatingActionButton = {
-            if (isAdmin) {
+            if (isAdmin && selectedPostIds.isEmpty()) {
                 FloatingActionButton(
                     onClick = {
                         editingProduct = null
@@ -127,6 +152,59 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     modifier = Modifier.testTag("add_product_fab")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Agregar producto")
+                }
+            }
+        },
+        bottomBar = {
+            if (selectedPostIds.isNotEmpty()) {
+                Surface(
+                    color = brand.surface,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stock_social_selection_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { selectedPostIds = emptyList() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("stock_social_selection_cancel")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.social_post_selection_cancel))
+                        }
+                        Button(
+                            onClick = {
+                                val ids = selectedPostIds
+                                selectedPostIds = emptyList()
+                                onCreateSocialPost(ids)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("stock_social_selection_create")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.social_post_selection_bar_cta, selectedPostIds.size),
+                                color = brand.onAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -184,6 +262,31 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                         onDismissProduct = { viewModel.dismissLowStockAlert(it) },
                         onDismissAll = { viewModel.dismissAllLowStockAlerts() }
                     )
+                }
+            }
+
+            if (products.isNotEmpty() && selectedPostIds.isEmpty()) {
+                item {
+                    Surface(
+                        color = brand.primary.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.2f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = stringResource(R.string.social_post_long_press_hint),
+                                color = brand.textSecondary,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -257,12 +360,33 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                 }
             } else {
                 items(filtered, key = { it.id }) { prod ->
+                val isSelectedForPost = prod.id in selectedPostIds
+                val priceResolved = prod.resolveEffectivePrice()
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.dp, if (prod.visible) brand.border else brand.textMuted.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSelectedForPost) brand.accent.copy(alpha = 0.08f) else brand.surface
+                    ),
+                    border = BorderStroke(
+                        width = if (isSelectedForPost) 1.8.dp else 1.dp,
+                        color = when {
+                            isSelectedForPost -> brand.accent
+                            prod.visible -> brand.border
+                            else -> brand.textMuted.copy(alpha = 0.5f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = {
+                                if (selectedPostIds.isNotEmpty()) {
+                                    togglePostSelection(prod.id)
+                                }
+                            },
+                            onLongClick = {
+                                togglePostSelection(prod.id)
+                            }
+                        )
                         .testTag("stock_product_card_${prod.id}")
                 ) {
                     Column(
@@ -317,9 +441,10 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PriceStatPill(
-                                label = "Precio Venta",
-                                value = formatCurrency(prod.salePrice),
+                                label = if (priceResolved.hasActiveOffer) "Oferta (-${priceResolved.discountPercent}%)" else "Precio Venta",
+                                value = formatCurrency(priceResolved.effectivePrice),
                                 valueColor = brand.accent,
+                                strikethroughValue = if (priceResolved.hasActiveOffer) formatCurrency(priceResolved.basePrice) else null,
                                 modifier = Modifier.weight(1f)
                             )
                             if (isAdmin && showSensitive) {
@@ -460,7 +585,7 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
             initial = editingProduct,
             callerIsOwner = callerIsOwner,
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -475,7 +600,8 @@ fun StockManagementScreen(viewModel: KazitaViewModel) {
                     visible = visible,
                     allowPreOrderWithoutStock = allowPreOrder,
                     preOrderDepositAmount = preOrderDepositAmount,
-                    commission = commission
+                    commission = commission,
+                    offer = offer
                 )
                 if (ok) showProductDialog = false
             }
@@ -532,6 +658,7 @@ private fun PriceStatPill(
     label: String,
     value: String,
     valueColor: Color,
+    strikethroughValue: String? = null,
     modifier: Modifier = Modifier
 ) {
     val brand = LocalKazitaBrand.current
@@ -543,6 +670,14 @@ private fun PriceStatPill(
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(text = label, color = brand.textMuted, fontSize = 10.5.sp)
+            if (!strikethroughValue.isNullOrBlank()) {
+                Text(
+                    text = strikethroughValue,
+                    color = brand.textMuted,
+                    fontSize = 11.sp,
+                    textDecoration = TextDecoration.LineThrough
+                )
+            }
             Text(text = value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
         }
     }

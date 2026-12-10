@@ -56,14 +56,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.CommissionType
 import com.example.data.model.KazitaProduct
+import com.example.data.model.ProductOffer
+import com.example.data.model.ProductOfferType
 import com.example.data.model.SellerCommission
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatShortDate
+import com.example.data.model.resolveEffectivePriceForOffer
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.theme.LocalKazitaBrand
@@ -89,7 +95,8 @@ fun ProductEditorDialog(
         visible: Boolean,
         allowPreOrderWithoutStock: Boolean,
         preOrderDepositAmount: Double,
-        commission: SellerCommission
+        commission: SellerCommission,
+        offer: ProductOffer?
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -121,6 +128,15 @@ fun ProductEditorDialog(
     var allowPreOrder by remember { mutableStateOf(initial?.allowPreOrderWithoutStock ?: false) }
     var preOrderDepositText by remember { mutableStateOf(initial?.preOrderDepositAmount?.toString() ?: "") }
     var detectingColors by remember { mutableStateOf(false) }
+
+    var offerEnabled by remember { mutableStateOf(initial?.offer != null && initial.offer.value > 0.0) }
+    var offerType by remember { mutableStateOf(initial?.offer?.offerType() ?: ProductOfferType.PERCENT) }
+    var offerValueText by remember {
+        val raw = initial?.offer?.value ?: 0.0
+        mutableStateOf(if (raw <= 0.0) "" else if (raw % 1.0 == 0.0) raw.toInt().toString() else raw.toString())
+    }
+    var offerLabel by remember { mutableStateOf(initial?.offer?.label.orEmpty()) }
+    var offerEndsAtMs by remember { mutableStateOf(initial?.offer?.endsAtMs ?: 0L) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -483,9 +499,145 @@ fun ProductEditorDialog(
                         }
                     }
                 }
+                // Workstream B: Oferta del producto (Dueño y Admin)
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(stringResource(R.string.offer_section_title), color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Se aplica al catálogo y ventas hasta su fecha límite", color = brand.textMuted, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = offerEnabled,
+                                onCheckedChange = { offerEnabled = it },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent),
+                                modifier = Modifier.testTag("product_offer_enabled_switch")
+                            )
+                        }
+                        if (offerEnabled) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ProductOfferType.entries.forEach { oType ->
+                                    FilterChip(
+                                        selected = offerType == oType,
+                                        onClick = { offerType = oType },
+                                        label = { Text(oType.label, fontSize = 11.5.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = brand.primary,
+                                            selectedLabelColor = brand.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("product_offer_type_${oType.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = offerValueText,
+                                onValueChange = { offerValueText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                label = { Text(stringResource(R.string.offer_value_label)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("product_offer_value_input")
+                            )
+                            OutlinedTextField(
+                                value = offerLabel,
+                                onValueChange = { offerLabel = it.take(36) },
+                                label = { Text(stringResource(R.string.offer_label_hint)) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("product_offer_label_input")
+                            )
+                            Text(
+                                text = stringResource(R.string.offer_end_date_label) + ": " +
+                                    if (offerEndsAtMs > 0L) formatShortDate(offerEndsAtMs) else stringResource(R.string.offer_no_expiry),
+                                color = brand.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(
+                                    0 to stringResource(R.string.offer_no_expiry),
+                                    1 to "Hoy (24 hs)",
+                                    3 to "3 días",
+                                    7 to "7 días",
+                                    15 to "15 días"
+                                ).forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = (days == 0 && offerEndsAtMs == 0L) || (days > 0 && offerEndsAtMs > 0L),
+                                        onClick = {
+                                            offerEndsAtMs = if (days == 0) 0L else System.currentTimeMillis() + days.toLong() * 86_400_000L
+                                        },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            val liveSalePrice = salePriceText.toDoubleOrNull() ?: 0.0
+                            val liveOfferValue = offerValueText.toDoubleOrNull() ?: 0.0
+                            val previewCandidate = if (liveOfferValue > 0.0) {
+                                ProductOffer(
+                                    type = offerType.name,
+                                    value = liveOfferValue,
+                                    endsAtMs = offerEndsAtMs,
+                                    label = offerLabel.trim()
+                                )
+                            } else null
+                            val previewEff = resolveEffectivePriceForOffer(liveSalePrice, previewCandidate)
+                            if (previewEff.hasActiveOffer) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.offer_preview_result,
+                                        formatCurrency(previewEff.basePrice),
+                                        formatCurrency(previewEff.effectivePrice),
+                                        previewEff.discountPercent
+                                    ),
+                                    color = brand.positiveGreen,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else if (liveSalePrice > 0.0 && liveOfferValue > 0.0) {
+                                Text(
+                                    text = stringResource(R.string.offer_invalid_error),
+                                    color = brand.errorRed,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
+            val currentSalePrice = salePriceText.toDoubleOrNull() ?: 0.0
+            val currentOfferVal = offerValueText.toDoubleOrNull() ?: 0.0
+            val builtOfferCandidate = if (offerEnabled && currentOfferVal > 0.0) {
+                ProductOffer(
+                    type = offerType.name,
+                    value = currentOfferVal,
+                    endsAtMs = offerEndsAtMs,
+                    label = offerLabel.trim()
+                )
+            } else null
+            val isOfferValidOrDisabled = !offerEnabled || resolveEffectivePriceForOffer(currentSalePrice, builtOfferCandidate).hasActiveOffer
+
             Button(
                 onClick = {
                     val safeUnitCost = unitCostText.toDoubleOrNull() ?: 0.0
@@ -507,7 +659,7 @@ fun ProductEditorDialog(
                         category,
                         stockText.toIntOrNull() ?: 0,
                         minStockText.toIntOrNull() ?: 3,
-                        salePriceText.toDoubleOrNull() ?: 0.0,
+                        currentSalePrice,
                         safeUnitCost,
                         resolvedFixedProfit,
                         photoUrl,
@@ -515,9 +667,11 @@ fun ProductEditorDialog(
                         visible,
                         allowPreOrder,
                         preOrderDepositText.toDoubleOrNull() ?: 0.0,
-                        builtCommission
+                        builtCommission,
+                        if (offerEnabled) builtOfferCandidate else null
                     )
                 },
+                enabled = isOfferValidOrDisabled,
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {

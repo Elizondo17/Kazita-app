@@ -48,8 +48,9 @@ object SaleReceiptGenerator {
 
         val rowHeight = 28f
         val extraClientHeight = if (sale.clientName.isNotBlank()) 20f else 0f
+        val extraDiscountHeight = if (sale.discountAmount > 0.01) 18f else 0f
         val extraPendingHeight = if (pendingBalance > 0.01) 42f else 0f
-        val calculatedHeight = (290f + extraClientHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
+        val calculatedHeight = (290f + extraClientHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
             .toInt()
             .coerceIn(380, 1400)
 
@@ -198,17 +199,26 @@ object SaleReceiptGenerator {
                 }
 
                 y += 4f
-                val boxHeight = if (pendingBalance > 0.01) 82f else 54f
+                val discountExtraBox = if (sale.discountAmount > 0.01) 18f else 0f
+                val boxHeight = (if (pendingBalance > 0.01) 82f else 54f) + discountExtraBox
                 val totalRect = RectF(MARGIN_H, y, rightX, y + boxHeight)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBoxPaint)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBorderPaint)
 
-                canvas.drawText("TOTAL", MARGIN_H + 12f, y + 24f, boldBodyPaint)
-                canvas.drawText(formatCurrency(sale.totalAmount), rightX - 12f, y + 25f, totalPaint)
+                var innerY = y
+                if (sale.discountAmount > 0.01) {
+                    val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
+                    canvas.drawText("Descuento ($codeLabel)", MARGIN_H + 12f, innerY + 18f, labelPaint)
+                    canvas.drawText("-${formatCurrency(sale.discountAmount)}", rightX - 12f, innerY + 18f, amountPaint)
+                    innerY += 18f
+                }
+
+                canvas.drawText("TOTAL", MARGIN_H + 12f, innerY + 24f, boldBodyPaint)
+                canvas.drawText(formatCurrency(sale.totalAmount), rightX - 12f, innerY + 25f, totalPaint)
                 canvas.drawText(
                     "Forma de pago: ${sale.resolvedPaymentMethod().label}",
                     MARGIN_H + 12f,
-                    y + 42f,
+                    innerY + 42f,
                     labelPaint
                 )
 
@@ -216,13 +226,13 @@ object SaleReceiptGenerator {
                     canvas.drawText(
                         "Pagado: ${formatCurrency(paidAmount)}",
                         MARGIN_H + 12f,
-                        y + 62f,
+                        innerY + 62f,
                         bodyPaint
                     )
                     canvas.drawText(
                         "Saldo pendiente: ${formatCurrency(pendingBalance)}",
                         rightX - 12f,
-                        y + 62f,
+                        innerY + 62f,
                         pendingPaint
                     )
                 }
@@ -277,6 +287,10 @@ object SaleReceiptGenerator {
                 lines.forEach { line ->
                     add("${line.quantity} x ${line.productName} - ${formatCurrency(line.subtotal)}")
                 }
+            }
+            if (sale.discountAmount > 0.01) {
+                val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
+                add("Descuento ($codeLabel): -${formatCurrency(sale.discountAmount)}")
             }
             add("Total: ${formatCurrency(sale.totalAmount)} (${sale.resolvedPaymentMethod().label})")
             if (pendingBalance > 0.01) {
