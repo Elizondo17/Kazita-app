@@ -58,6 +58,7 @@ import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
+import com.example.data.model.StartScreenOption
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreDeletionImpact
 import com.example.data.model.StoreDeletionStageException
@@ -87,10 +88,12 @@ import com.example.data.model.formatDateTimeShort
 import com.example.data.model.generateRandomCode
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.isValidDiscountCodeFormat
+import com.example.data.model.isValidEditableMemberName
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
 import com.example.data.repository.KazitaFirestoreRepository
@@ -208,6 +211,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _themeMode = MutableStateFlow(localStore.loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _startScreenOption = MutableStateFlow(StartScreenOption.AUTO)
+    val startScreenOption: StateFlow<StartScreenOption> = _startScreenOption.asStateFlow()
 
     private val _publicBaseUrl = MutableStateFlow(KazitaSampleData.effectiveHostingBaseUrl())
     val publicBaseUrl: StateFlow<String> = _publicBaseUrl.asStateFlow()
@@ -968,6 +974,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         localStore.saveThemeMode(mode)
     }
 
+    fun setStartScreenOption(option: StartScreenOption) {
+        val user = _sessionUser.value
+        val sanitizedOption = if (user != null && !user.role.isStoreManager && option == StartScreenOption.DASHBOARD) {
+            StartScreenOption.AUTO
+        } else {
+            option
+        }
+        _startScreenOption.value = sanitizedOption
+        if (user != null) {
+            val uidKey = onboardingUserKey(user)
+            viewModelScope.launch {
+                userPrefsStore.saveStartScreenOption(uidKey, sanitizedOption)
+            }
+        }
+    }
+
     fun dismissAnnouncement(announcement: AppAnnouncementConfig) {
         val key = "${announcement.id}_${announcement.publishedAtMs}"
         localStore.addDismissedAnnouncementKey(key)
@@ -1020,7 +1042,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val dismissed = if (storeId.isNotBlank()) userPrefsStore.isChecklistDismissed(uidKey, storeId) else false
             val published = if (storeId.isNotBlank()) userPrefsStore.hasPublishedCatalog(storeId) else false
             val shared = if (storeId.isNotBlank()) userPrefsStore.hasSharedCatalog(uidKey, storeId) else false
+            val loadedStart = userPrefsStore.loadStartScreenOption(uidKey)
+            val safeStart = if (!user.role.isStoreManager && loadedStart == StartScreenOption.DASHBOARD) {
+                StartScreenOption.AUTO
+            } else {
+                loadedStart
+            }
 
+            _startScreenOption.value = safeStart
             _checklistDismissed.value = dismissed
             _catalogPublishedLocally.value = published
             _catalogSharedLocally.value = shared
@@ -1115,10 +1144,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val displayName = when (role) {
-            KazitaRole.SUPERUSER -> "Leo Elizondo (Super Usuario)"
-            KazitaRole.OWNER -> resolvedMember?.name ?: targetStore.ownerName
-            KazitaRole.ADMIN -> resolvedMember?.name ?: "Administrador"
-            KazitaRole.SELLER -> resolvedMember?.name ?: "Vendedor"
+            KazitaRole.SUPERUSER -> sanitizeMemberDisplayName(resolvedMember?.name.orEmpty(), fallback = "Leo Elizondo").ifBlank { "Leo Elizondo" }
+            KazitaRole.OWNER -> sanitizeMemberDisplayName(resolvedMember?.name ?: targetStore.ownerName, fallback = "Leo Elizondo")
+            KazitaRole.ADMIN -> sanitizeMemberDisplayName(resolvedMember?.name.orEmpty(), fallback = email.substringBefore("@").ifBlank { "Usuario" })
+            KazitaRole.SELLER -> sanitizeMemberDisplayName(resolvedMember?.name.orEmpty(), fallback = email.substringBefore("@").ifBlank { "Usuario" })
         }
 
         val resolvedSession = KazitaSessionUser(
@@ -1153,13 +1182,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         forceSuperuser: Boolean = false
     ): KazitaSessionUser {
         val cleanEmail = normalizeGoogleEmail(email)
+        val cleanInputDisplayName = sanitizeMemberDisplayName(displayName, fallback = cleanEmail.substringBefore("@"))
         if (forceSuperuser || cleanEmail == normalizeGoogleEmail(KazitaSampleData.SUPERUSER_EMAIL)) {
             val ownMember = _members.value.firstOrNull {
                 it.storeId == KazitaSampleData.SUPERUSER_STORE_ID && normalizeGoogleEmail(it.email) == cleanEmail
             }
+            val resolvedName = sanitizeMemberDisplayName(
+                ownMember?.name.orEmpty(),
+                fallback = cleanInputDisplayName.ifBlank { "Leo Elizondo" }
+            ).ifBlank { "Leo Elizondo" }
             return KazitaSessionUser(
                 email = cleanEmail,
-                displayName = displayName.ifBlank { "Leo Elizondo" },
+                displayName = resolvedName,
                 uid = uid,
                 role = KazitaRole.SUPERUSER,
                 activeStoreId = KazitaSampleData.SUPERUSER_STORE_ID,
@@ -1177,9 +1211,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val member = _members.value.firstOrNull {
                 it.storeId == ownerStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
+            val resolvedName = sanitizeMemberDisplayName(
+                member?.name.orEmpty(),
+                fallback = cleanInputDisplayName.ifBlank { sanitizeMemberDisplayName(ownerStore.ownerName, fallback = cleanEmail.substringBefore("@")) }
+            )
             return KazitaSessionUser(
                 email = cleanEmail,
-                displayName = displayName,
+                displayName = resolvedName,
                 uid = uid,
                 role = KazitaRole.OWNER,
                 activeStoreId = ownerStore.id,
@@ -1196,9 +1234,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val member = _members.value.firstOrNull {
                 it.storeId == adminStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
+            val resolvedName = sanitizeMemberDisplayName(
+                member?.name.orEmpty(),
+                fallback = cleanInputDisplayName.ifBlank { cleanEmail.substringBefore("@") }
+            )
             return KazitaSessionUser(
                 email = cleanEmail,
-                displayName = displayName,
+                displayName = resolvedName,
                 uid = uid,
                 role = KazitaRole.ADMIN,
                 activeStoreId = adminStore.id,
@@ -1216,9 +1258,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val member = _members.value.firstOrNull {
                 it.storeId == sellerStore.id && normalizeGoogleEmail(it.email) == cleanEmail
             }
+            val resolvedName = sanitizeMemberDisplayName(
+                member?.name.orEmpty(),
+                fallback = cleanInputDisplayName.ifBlank { cleanEmail.substringBefore("@") }
+            )
             return KazitaSessionUser(
                 email = cleanEmail,
-                displayName = displayName,
+                displayName = resolvedName,
                 uid = uid,
                 role = KazitaRole.SELLER,
                 activeStoreId = sellerStore.id,
@@ -1239,9 +1285,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 StoreMemberRole.ADMIN -> KazitaRole.ADMIN
                 StoreMemberRole.SELLER -> KazitaRole.SELLER
             }
+            val resolvedName = sanitizeMemberDisplayName(
+                matchingMember.name,
+                fallback = cleanInputDisplayName.ifBlank { cleanEmail.substringBefore("@") }
+            )
             return KazitaSessionUser(
                 email = cleanEmail,
-                displayName = displayName,
+                displayName = resolvedName,
                 uid = uid,
                 role = role,
                 activeStoreId = matchingMember.storeId,
@@ -1254,7 +1304,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val existingSol = _solicitudes.value.firstOrNull { normalizeGoogleEmail(it.correo) == cleanEmail }
         return KazitaSessionUser(
             email = cleanEmail,
-            displayName = displayName,
+            displayName = cleanInputDisplayName,
             uid = uid,
             role = KazitaRole.SELLER,
             activeStoreId = "",
@@ -1926,7 +1976,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                 else -> null
                             }
                             if (memberRole != null) {
-                                val rawName = currentUser.displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
+                                val rawName = sanitizeMemberDisplayName(currentUser.displayName, fallback = cleanEmail.substringBefore("@"))
                                 val safeName = (if (rawName.length >= 2) rawName else "$rawName Kz").take(60)
                                 val sellerCode = generateRandomCode(7)
                                 val safeUidSuffix = currentUser.uid.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(24)
@@ -2174,6 +2224,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _isCheckingAccessStatus.value = false
         _showSuperuserMasterPanel.value = false
         _showOnboardingTour.value = false
+        _startScreenOption.value = StartScreenOption.AUTO
         _checklistDismissed.value = false
         _catalogPublishedLocally.value = false
         _catalogSharedLocally.value = false
@@ -2290,7 +2341,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val now = System.currentTimeMillis()
         val storeId = "store_${UUID.randomUUID().toString().take(8)}"
         val expiresAt = if (usageDays > 0) now + usageDays.toLong() * 86_400_000L else 0L
-        val ownerName = solicitud.nombre.trim().ifBlank { cleanEmail.substringBefore("@") }
+        val ownerName = sanitizeMemberDisplayName(solicitud.nombre, fallback = cleanEmail.substringBefore("@"))
 
         val newStore = StoreSummary(
             id = storeId,
@@ -2699,7 +2750,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         usageDays: Int = 30
     ): Boolean {
         val cleanName = storeName.trim()
-        val cleanOwnerName = ownerName.trim()
+        val cleanOwnerName = sanitizeMemberDisplayName(ownerName)
         val cleanEmail = ownerEmail.trim().lowercase()
         if (cleanName.length < 2 || cleanEmail.length !in 5..120 || !cleanEmail.contains("@")) {
             _actionFeedback.value = "Ingresa un nombre de tienda y correo Google válido."
@@ -3512,7 +3563,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         val cleanEmail = solicitud.correo.trim().lowercase()
-        val cleanName = solicitud.nombre.trim().ifBlank { cleanEmail.substringBefore("@") }
+        val cleanName = sanitizeMemberDisplayName(solicitud.nombre, fallback = cleanEmail.substringBefore("@"))
         if (!cleanEmail.contains("@")) {
             _actionFeedback.value = "Correo de solicitud inválido."
             return false
@@ -3737,6 +3788,55 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _members.value = previousMembers
                     persistLocal()
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu WhatsApp en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun updateOwnMemberName(newName: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val collapsed = newName.trim().replace(Regex("\\s+"), " ")
+        if (!isValidEditableMemberName(collapsed)) {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.my_name_invalid_error)
+            return false
+        }
+        val ownMember = _members.value.firstOrNull {
+            it.storeId == store.id && (it.id == user.activeMemberId || it.email.equals(user.email, ignoreCase = true))
+        }
+        if (ownMember == null) {
+            _actionFeedback.value = "No se encontró tu perfil de integrante en esta tienda."
+            return false
+        }
+        val previousMembers = _members.value
+        val previousStores = _stores.value
+        val previousSession = _sessionUser.value
+        val updatedMember = ownMember.copy(name = collapsed)
+        _members.value = previousMembers.map { if (it.id == ownMember.id) updatedMember else it }
+        _sessionUser.value = user.copy(displayName = collapsed)
+        val isPrimaryOwner = normalizeGoogleEmail(store.ownerEmail) == normalizeGoogleEmail(user.email)
+        if (isPrimaryOwner) {
+            _stores.value = previousStores.map {
+                if (it.id == store.id) it.copy(ownerName = collapsed, updatedAtMs = System.currentTimeMillis()) else it
+            }
+        }
+        persistLocal()
+        _actionFeedback.value = getApplication<Application>().getString(R.string.my_name_saved_feedback)
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.updateOwnMemberName(
+                    storeId = store.id,
+                    memberId = ownMember.id,
+                    newName = collapsed,
+                    syncPrimaryOwnerName = isPrimaryOwner
+                )
+                if (res.isFailure) {
+                    _members.value = previousMembers
+                    _stores.value = previousStores
+                    _sessionUser.value = previousSession
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu nombre en la nube."
                 }
             }
         }
@@ -3972,7 +4072,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
 
-        val cleanName = name.trim()
+        val cleanName = sanitizeMemberDisplayName(name)
         val cleanEmail = normalizeGoogleEmail(email)
         val phoneResult = normalizeAndValidateWhatsappPhone(whatsappPhone)
         val cleanPhone = when (phoneResult) {
@@ -4210,7 +4310,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val cleanName = name.trim()
+        val cleanName = sanitizeMemberDisplayName(name)
         val cleanEmail = normalizeGoogleEmail(email)
         val editPhoneRes = normalizeAndValidateWhatsappPhone(whatsappPhone)
         val cleanPhone = when (editPhoneRes) {
@@ -5386,7 +5486,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             storeId = store.id,
             sellerId = seller.id,
             sellerEmail = seller.email.ifBlank { user.email }.trim().lowercase(),
-            sellerName = seller.name,
+            sellerName = sanitizeMemberDisplayName(seller.name, fallback = seller.email.substringBefore("@").ifBlank { "Equipo" }),
             itemsSummary = summary,
             lineItems = receiptLines,
             totalAmount = total,

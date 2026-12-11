@@ -3,9 +3,10 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,10 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.History
@@ -33,7 +32,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,20 +52,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.ReceivableSortOrder
 import com.example.data.model.buildDebtReminderWhatsappUrl
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentsHistoryDialog
 import com.example.ui.components.openSafeExternalUrl
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountsReceivableScreen(
     viewModel: KazitaViewModel,
@@ -111,40 +111,20 @@ fun AccountsReceivableScreen(
             .fillMaxSize()
             .background(brand.background)
             .testTag("accounts_receivable_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("receivables_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Volver",
-                        tint = brand.textPrimary
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.receivables_screen_title),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 18.sp
-                    )
-                    Text(
-                        text = stringResource(R.string.receivables_screen_subtitle),
-                        color = brand.textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.receivables_screen_subtitle),
+                color = brand.textMuted,
+                fontSize = 12.5.sp
+            )
         }
 
         item {
@@ -182,16 +162,15 @@ fun AccountsReceivableScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
                     selected = sortOrder == ReceivableSortOrder.HIGHEST_BALANCE,
                     onClick = { sortOrderName = ReceivableSortOrder.HIGHEST_BALANCE.name },
-                    label = { Text(stringResource(R.string.receivables_sort_highest), fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.receivables_sort_highest), fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = brand.primary,
                         selectedLabelColor = brand.onPrimary
@@ -203,7 +182,7 @@ fun AccountsReceivableScreen(
                 FilterChip(
                     selected = sortOrder == ReceivableSortOrder.OLDEST_DEBT,
                     onClick = { sortOrderName = ReceivableSortOrder.OLDEST_DEBT.name },
-                    label = { Text(stringResource(R.string.receivables_sort_oldest), fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.receivables_sort_oldest), fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = brand.primary,
                         selectedLabelColor = brand.onPrimary
@@ -216,14 +195,14 @@ fun AccountsReceivableScreen(
                     FilterChip(
                         selected = sellerFilterId == null,
                         onClick = { sellerFilterId = null },
-                        label = { Text("Todos", fontSize = 12.sp) },
+                        label = { Text("Todos", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
                     members.filter { it.active }.forEach { member ->
                         FilterChip(
                             selected = sellerFilterId == member.id,
                             onClick = { sellerFilterId = member.id },
-                            label = { Text(member.name, fontSize = 12.sp) },
+                            label = { Text(sanitizeMemberDisplayName(member.name, member.email), fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
@@ -318,9 +297,10 @@ fun AccountsReceivableScreen(
                             )
                         }
 
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (targetSale != null) {
                                 Button(
@@ -328,13 +308,19 @@ fun AccountsReceivableScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("receivable_collect_${cli.id}")
                                 ) {
                                     Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(stringResource(R.string.sale_record_collection_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(
+                                        text = stringResource(R.string.sale_record_collection_button),
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -349,7 +335,7 @@ fun AccountsReceivableScreen(
                                 ) {
                                     Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

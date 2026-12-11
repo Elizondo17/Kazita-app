@@ -2,22 +2,25 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -29,7 +32,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,18 +53,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.model.CartLineItem
 import com.example.data.model.KazitaProduct
@@ -73,17 +80,22 @@ import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.ProductColorChipsRow
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openWhatsAppChat
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveCatalogScreen(
     viewModel: KazitaViewModel,
@@ -91,6 +103,7 @@ fun LiveCatalogScreen(
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
@@ -116,10 +129,10 @@ fun LiveCatalogScreen(
     val selectedSeller = if (isSellerRole) activeSeller else chosenSeller
     val sellerHasWhatsapp = selectedSeller != null && hasValidWhatsappNumber(selectedSeller.whatsappPhone)
 
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Todos") }
-    var buyerName by remember { mutableStateOf("") }
-    var buyerNotes by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf("Todos") }
+    var buyerName by rememberSaveable { mutableStateOf("") }
+    var buyerNotes by rememberSaveable { mutableStateOf("") }
     val cartQty = remember { mutableStateMapOf<String, Int>() }
     var preOrderProduct by remember { mutableStateOf<KazitaProduct?>(null) }
 
@@ -194,10 +207,18 @@ fun LiveCatalogScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
+            .imePadding()
     ) {
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = if (cartLines.isEmpty() || selectedSeller == null) {
+                    rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+                } else 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
@@ -351,9 +372,10 @@ fun LiveCatalogScreen(
                                     )
                                 }
 
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
                                         onClick = { viewModel.shareCatalogAsPdf(context, selectedSeller) },
@@ -361,7 +383,6 @@ fun LiveCatalogScreen(
                                         border = BorderStroke(1.dp, brand.onPrimary.copy(alpha = 0.85f)),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .testTag("share_catalog_pdf_button")
                                     ) {
@@ -375,7 +396,7 @@ fun LiveCatalogScreen(
                                             Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Compartir PDF", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text("Compartir PDF", color = brand.onPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                     if (selectedSeller != null) {
                                         OutlinedButton(
@@ -399,7 +420,9 @@ fun LiveCatalogScreen(
                                                 text = if (sellerHasWhatsapp && selectedSeller.showContactInCatalog) "WhatsApp" else "Enviar",
                                                 color = brand.onPrimary,
                                                 fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -419,18 +442,24 @@ fun LiveCatalogScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             members.forEach { m ->
                                 val isSel = m.id == selectedSeller?.id
                                 FilterChip(
                                     selected = isSel,
                                     onClick = { chosenSeller = m },
-                                    label = { Text("${extractAttendantFirstName(m.name)} (${m.effectiveSellerCode()})", fontSize = 11.5.sp) },
+                                    label = {
+                                        Text(
+                                            text = "${extractAttendantFirstName(m.name)} (${m.effectiveSellerCode()})",
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = brand.primary,
                                         selectedLabelColor = brand.onPrimary
@@ -449,23 +478,25 @@ fun LiveCatalogScreen(
                         onValueChange = { searchQuery = it },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         label = { Text("Buscar producto o categoría") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("catalog_search_input")
                     )
                     if (categories.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             categories.forEach { cat ->
                                 FilterChip(
                                     selected = selectedCategory.equals(cat, ignoreCase = true),
                                     onClick = { selectedCategory = cat },
-                                    label = { Text(cat, fontSize = 12.sp) },
+                                    label = { Text(cat, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = brand.primary,
                                         selectedLabelColor = brand.onPrimary
@@ -672,7 +703,9 @@ fun LiveCatalogScreen(
                 color = brand.surface,
                 shadowElevation = 8.dp,
                 border = BorderStroke(1.dp, brand.border),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -688,18 +721,34 @@ fun LiveCatalogScreen(
                         value = buyerName,
                         onValueChange = { buyerName = it },
                         label = { Text("Tu nombre (para el pedido)") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("catalog_buyer_name_input")
                     )
                     OutlinedTextField(
                         value = buyerNotes,
                         onValueChange = { buyerNotes = it },
                         label = { Text("Notas de entrega o pago (opcional)") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.clearFocus() }
+                        ),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("catalog_buyer_notes_input")
                     )
                     Button(
@@ -731,7 +780,9 @@ fun LiveCatalogScreen(
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -768,6 +819,7 @@ fun LiveCatalogScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PreOrderRequestDialog(
     product: KazitaProduct,
@@ -776,14 +828,15 @@ private fun PreOrderRequestDialog(
     onConfirm: (Int, String, String, Double, String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var qtyText by remember { mutableStateOf("1") }
-    var customerName by remember { mutableStateOf("") }
-    var customerPhone by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    var qtyText by rememberSaveable(product.id) { mutableStateOf("1") }
+    var customerName by rememberSaveable(product.id) { mutableStateOf("") }
+    var customerPhone by rememberSaveable(product.id) { mutableStateOf("") }
     val defaultDeposit = remember(product.salePrice) {
         (product.salePrice * 0.3).toInt().coerceAtLeast(1).toString()
     }
-    var depositText by remember { mutableStateOf(defaultDeposit) }
-    var notes by remember { mutableStateOf("") }
+    var depositText by rememberSaveable(product.id) { mutableStateOf(defaultDeposit) }
+    var notes by rememberSaveable(product.id) { mutableStateOf("") }
 
     val qty = qtyText.toIntOrNull()?.coerceAtLeast(1) ?: 1
     val totalEstimated = product.salePrice * qty
@@ -792,12 +845,11 @@ private fun PreOrderRequestDialog(
         hasValidWhatsappNumber(customerPhone) &&
         depositVal > 0.0
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Column {
-                Text("Pedir por Encargo", fontWeight = FontWeight.Bold, color = brand.textPrimary)
+                Text("Pedir por Encargo", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = brand.textPrimary)
                 Text(
                     text = "${product.name} • ${formatCurrency(product.salePrice)} c/u",
                     color = brand.accent,
@@ -806,82 +858,10 @@ private fun PreOrderRequestDialog(
                 )
             }
         },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    color = StockAmber.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("preorder_deposit_required_notice")
-                ) {
-                    Text(
-                        text = "⚠️ Todo encargo requiere previa seña para confirmarse. El aviso llega al WhatsApp de ${seller.name}.",
-                        color = brand.textPrimary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-                OutlinedTextField(
-                    value = customerName,
-                    onValueChange = { customerName = it },
-                    label = { Text("Nombre del cliente") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = customerPhone,
-                    onValueChange = { customerPhone = it },
-                    label = { Text("WhatsApp del cliente") },
-                    placeholder = { Text("+5491155551234") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = qtyText,
-                        onValueChange = { qtyText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Cant.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.38f)
-                    )
-                    OutlinedTextField(
-                        value = depositText,
-                        onValueChange = { depositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                        label = { Text("Seña obligatoria ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(0.62f)
-                            .testTag("preorder_deposit_input")
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = false,
-                        onClick = { depositText = (totalEstimated * 0.3).toInt().coerceAtLeast(1).toString() },
-                        label = { Text("30% (${formatCurrency(totalEstimated * 0.3)})", fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = false,
-                        onClick = { depositText = (totalEstimated * 0.5).toInt().coerceAtLeast(1).toString() },
-                        label = { Text("50% (${formatCurrency(totalEstimated * 0.5)})", fontSize = 11.sp) }
-                    )
-                }
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notas (color, talle, plazo)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
                 onClick = {
                     onConfirm(qty, customerName, customerPhone, depositVal, notes)
@@ -892,13 +872,124 @@ private fun PreOrderRequestDialog(
                     .heightIn(min = 48.dp)
                     .testTag("confirm_preorder_whatsapp_button")
             ) {
-                Text("Registrar y Enviar WA", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Registrar y Enviar WA", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
-    )
+    ) {
+        Surface(
+            color = StockAmber.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("preorder_deposit_required_notice")
+        ) {
+            Text(
+                text = "⚠️ Todo encargo requiere previa seña para confirmarse. El aviso llega al WhatsApp de ${sanitizeMemberDisplayName(seller.name, seller.email)}.",
+                color = brand.textPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+        OutlinedTextField(
+            value = customerName,
+            onValueChange = { customerName = it },
+            label = { Text("Nombre del cliente") },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+        OutlinedTextField(
+            value = customerPhone,
+            onValueChange = { customerPhone = it },
+            label = { Text("WhatsApp del cliente") },
+            placeholder = { Text("+5491155551234") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Phone,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = qtyText,
+                onValueChange = { qtyText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Cant.") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Right) }
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(0.38f)
+                    .bringIntoViewOnFocus()
+            )
+            OutlinedTextField(
+                value = depositText,
+                onValueChange = { depositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                label = { Text("Seña obligatoria ($)") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(0.62f)
+                    .bringIntoViewOnFocus()
+                    .testTag("preorder_deposit_input")
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = { depositText = (totalEstimated * 0.3).toInt().coerceAtLeast(1).toString() },
+                label = { Text("30% (${formatCurrency(totalEstimated * 0.3)})", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+            )
+            FilterChip(
+                selected = false,
+                onClick = { depositText = (totalEstimated * 0.5).toInt().coerceAtLeast(1).toString() },
+                label = { Text("50% (${formatCurrency(totalEstimated * 0.5)})", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+            )
+        }
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Notas (color, talle, plazo)") },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+    }
 }

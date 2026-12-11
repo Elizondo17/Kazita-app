@@ -275,4 +275,40 @@
     <string name="social_post_selection_cancel">Cancelar</string>
     <string name="social_post_selection_bar_cta">Crear publicación (%1$d)</string>
     <string name="offer_only_manager_error">Solo el dueño o administrador puede crear o editar ofertas.</string>
+
+    <!-- Fase 1: Mi cuenta, títulos de pantalla y cierre de sesión -->
+    <string name="my_name_section_title">Mi cuenta</string>
+    <string name="my_name_field_label">Mi nombre</string>
+    <string name="my_name_field_hint">Así se muestra tu nombre en comprobantes y en el catálogo (sin paréntesis ni roles).</string>
+    <string name="my_name_save_button">Guardar mi nombre</string>
+    <string name="my_name_invalid_error">Escribí tu nombre (entre 2 y 60 caracteres, sin paréntesis ni roles).</string>
+    <string name="my_name_saved_feedback">Tu nombre quedó guardado.</string>
+    <string name="logout_confirm_title">¿Querés cerrar sesión?</string>
+    <string name="logout_confirm_body">Vas a salir de tu cuenta actual en Kazita.</string>
+    <string name="logout_confirm_action">Cerrar sesión</string>
+    <string name="logout_cancel_action">Cancelar</string>
+    <string name="dashboard_screen_title">Resumen</string>
+    <string name="stock_screen_title">Stock</string>
+    <string name="new_sale_screen_title">Vender</string>
+    <string name="catalog_screen_title">Catálogo</string>
+    <string name="pre_orders_screen_title">Encargos</string>
+    <string name="clients_screen_title">Clientes</string>
+    <string name="settings_screen_owner_title">Ajustes de Tienda</string>
+    <string name="settings_screen_seller_title">Mi Perfil y Preferencias</string>
+
+    <!-- Fase 2: Menú agrupado, pantalla de inicio y acciones rápidas -->
+    <string name="drawer_section_vender">Vender</string>
+    <string name="drawer_section_clientes">Clientes</string>
+    <string name="drawer_section_mi_negocio">Mi negocio</string>
+    <string name="drawer_section_cuenta">Cuenta</string>
+    <string name="nav_clients">Clientes</string>
+    <string name="start_screen_section_title">Pantalla de inicio</string>
+    <string name="start_screen_hint_manager">Elegí qué pantalla querés ver apenas abrís Kazita.</string>
+    <string name="start_screen_hint_seller">Elegí si querés abrir directo en Vender o en el Catálogo.</string>
+    <string name="start_screen_auto_manager">Automática (Resumen)</string>
+    <string name="start_screen_auto_seller">Automática (Vender)</string>
+    <string name="global_sell_fab_label">Vender</string>
+    <string name="quick_action_sell">Vender</string>
+    <string name="quick_action_catalog">Compartir catálogo</string>
+    <string name="quick_action_social_post">Crear publicación</string>
 </resources>

@@ -3,9 +3,10 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,10 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Inventory2
@@ -33,7 +32,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,12 +57,15 @@ import com.example.data.model.ClosingPeriod
 import com.example.data.model.KazitaRole
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.formatCurrency
+import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DailyClosingScreen(
     viewModel: KazitaViewModel,
@@ -102,48 +103,27 @@ fun DailyClosingScreen(
             .fillMaxSize()
             .background(brand.background)
             .testTag("daily_closing_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("closing_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Volver",
-                        tint = brand.textPrimary
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.closing_screen_title),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 18.sp
-                    )
-                    Text(
-                        text = stringResource(R.string.closing_screen_subtitle),
-                        color = brand.textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.closing_screen_subtitle),
+                color = brand.textMuted,
+                fontSize = 12.5.sp
+            )
         }
 
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ClosingPeriod.entries.forEach { period ->
                     val selected = selectedPeriod == period
@@ -159,7 +139,9 @@ fun DailyClosingScreen(
                                     ClosingPeriod.MONTH -> stringResource(R.string.closing_period_month)
                                 },
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 12.5.sp
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -415,7 +397,7 @@ fun DailyClosingScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(stat.sellerName, color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text(sanitizeMemberDisplayName(stat.sellerName), color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                             Text("${stat.salesCount} venta(s)", color = brand.textMuted, fontSize = 11.5.sp)
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
@@ -515,7 +497,9 @@ fun DailyClosingScreen(
                     Text(
                         text = stringResource(R.string.closing_share_whatsapp_button),
                         color = Color.White,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

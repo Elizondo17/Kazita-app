@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Chat
@@ -78,6 +81,8 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
             .background(brand.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -186,7 +191,7 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                     ) {
                         Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Avisar por WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Avisar por WhatsApp", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -205,7 +210,7 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reintentar", color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                        Text("Reintentar", color = brand.primaryContent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = { viewModel.logout() },
@@ -218,7 +223,7 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = brand.textPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Salir", color = brand.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Salir", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
             }

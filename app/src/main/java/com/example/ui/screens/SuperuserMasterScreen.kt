@@ -3,17 +3,19 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -81,7 +84,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -89,18 +91,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.AccessSolicitud
@@ -122,9 +129,13 @@ import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.KazitaTopHeader
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openBatteryOptimizationSettings
 import com.example.ui.components.openSafeExternalUrl
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
@@ -151,6 +162,7 @@ private enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
     ARCHIVED("Archivadas", "archived")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val context = LocalContext.current
@@ -173,9 +185,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
     val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(SuperuserTab.STORES) }
-    var storeFilter by remember { mutableStateOf(SuperuserStoreFilter.ALL) }
-    var solicitudFilter by remember { mutableStateOf<SolicitudStatus?>(null) }
+    var selectedTab by rememberSaveable { mutableStateOf(SuperuserTab.STORES) }
+    var storeFilter by rememberSaveable { mutableStateOf(SuperuserStoreFilter.ALL) }
+    var solicitudFilter by rememberSaveable { mutableStateOf<SolicitudStatus?>(null) }
     var showCreateStoreDialog by remember { mutableStateOf(false) }
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
@@ -230,6 +242,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
 
     Scaffold(
         containerColor = brand.background,
+        contentWindowInsets = WindowInsets(0.dp),
         topBar = {
             KazitaTopHeader(
                 store = null,
@@ -242,7 +255,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .navigationBarsPadding()
+                .imePadding()
         ) {
             ScrollableTabRow(
                 selectedTabIndex = selectedTab.ordinal,
@@ -295,7 +308,12 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("superuser_stores_lazy_column"),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 16.dp,
+                            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+                        ),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -485,7 +503,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                         ) {
                                                             Icon(Icons.Default.Close, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold)
+                                                            Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                                         }
                                                         Button(
                                                             onClick = { approvingSolicitud = sol },
@@ -498,7 +516,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                         ) {
                                                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("Aprobar", color = Color.White, fontWeight = FontWeight.Bold)
+                                                            Text("Aprobar", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                                         }
                                                     }
                                                 }
@@ -641,7 +659,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                         ) {
                                                             Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("Recordar", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                            Text("Recordar", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                                         }
                                                         Button(
                                                             onClick = { registerPaymentCandidateStore = expStore },
@@ -654,7 +672,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                         ) {
                                                             Icon(Icons.Default.Payments, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("Cobrar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                            Text("Cobrar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                                         }
                                                     }
                                                 }
@@ -666,11 +684,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         }
 
                         item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 SuperuserStoreFilter.entries.forEach { f ->
                                     val count = when (f) {
@@ -879,7 +896,12 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                     }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 16.dp,
+                            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+                        ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
@@ -891,11 +913,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                             )
                         }
                         item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 FilterChip(
                                     selected = solicitudFilter == null,
@@ -1103,6 +1124,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StoreQuotaCard(
     store: StoreSummary,
@@ -1194,7 +1216,7 @@ private fun StoreQuotaCard(
                         }
                     }
                     Text(
-                        text = "Dueño: ${store.ownerName} • ${store.ownerEmail}",
+                        text = "Dueño: ${sanitizeMemberDisplayName(store.ownerName)} • ${store.ownerEmail}",
                         color = brand.textSecondary,
                         fontSize = 12.sp
                     )
@@ -1438,8 +1460,10 @@ private fun StoreQuotaCard(
                                 normalizeGoogleEmail(it.email) == emailItem
                             }
                             val isPrimary = emailItem == normalizeGoogleEmail(store.ownerEmail)
-                            val ownerDisplayName = matchedMember?.name?.takeIf { it.isNotBlank() }
-                                ?: if (isPrimary && store.ownerName.isNotBlank()) store.ownerName else emailItem.substringBefore("@")
+                            val ownerDisplayName = sanitizeMemberDisplayName(
+                                matchedMember?.name?.takeIf { it.isNotBlank() }
+                                    ?: if (isPrimary && store.ownerName.isNotBlank()) store.ownerName else emailItem.substringBefore("@")
+                            ).ifBlank { emailItem.substringBefore("@") }
 
                             Surface(
                                 color = brand.surface,
@@ -1534,7 +1558,8 @@ private fun StoreQuotaCard(
                                                     color = brand.primaryContent,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 11.5.sp,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -1560,7 +1585,8 @@ private fun StoreQuotaCard(
                                                     color = brand.errorRed,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 11.5.sp,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -1589,69 +1615,71 @@ private fun StoreQuotaCard(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(30, 60, 90).forEach { days ->
                             OutlinedButton(
                                 onClick = { onAddDays(days) },
                                 border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("extend_${days}d_${store.id}")
                             ) {
-                                Text("+$days días", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("+$days días", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }
                         OutlinedButton(
                             onClick = onManualDate,
                             border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.7f)),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("manual_date_${store.id}")
                         ) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = CoralVibrant, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Fecha manual", color = CoralVibrant, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Fecha manual", color = CoralVibrant, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
 
                 if (isSuperuser) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = onRemindPayment,
                             border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("remind_payment_${store.id}")
                         ) {
                             Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Recordar pago", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text("Recordar pago", color = WhatsAppGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onRequestRegisterPayment,
                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("register_payment_btn_${store.id}")
                         ) {
                             Icon(Icons.Default.AttachMoney, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Registrar pago", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text("Registrar pago", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -1884,7 +1912,7 @@ private fun SolicitudCard(
                     ) {
                         Icon(Icons.Default.Close, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold)
+                        Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     Button(
                         onClick = onApprove,
@@ -1897,7 +1925,7 @@ private fun SolicitudCard(
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Aprobar", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Aprobar", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -1917,7 +1945,12 @@ private fun SuperuserInboxSection(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -2103,6 +2136,7 @@ private fun SuperuserInboxSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuperuserAnnouncementConfigSection(
     stores: List<StoreSummary>,
@@ -2114,26 +2148,34 @@ private fun SuperuserAnnouncementConfigSection(
     onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val brand = LocalKazitaBrand.current
-    var editablePublicUrl by remember(publicBaseUrl) { mutableStateOf(publicBaseUrl) }
-    var editableSuperuserWa by remember(superuserWhatsapp) { mutableStateOf(superuserWhatsapp) }
-    var active by remember(current?.active) { mutableStateOf(current?.active ?: true) }
-    var level by remember(current?.levelRaw) { mutableStateOf(current?.level ?: AnnouncementLevel.INFORMATIVO) }
-    var scope by remember(current?.targetScope) { mutableStateOf(current?.scope ?: AnnouncementScope.ALL) }
-    var targetStoreId by remember(current?.targetStoreId) {
+    var editablePublicUrl by rememberSaveable(publicBaseUrl) { mutableStateOf(publicBaseUrl) }
+    var editableSuperuserWa by rememberSaveable(superuserWhatsapp) { mutableStateOf(superuserWhatsapp) }
+    var active by rememberSaveable(current?.active) { mutableStateOf(current?.active ?: true) }
+    var levelName by rememberSaveable(current?.levelRaw) { mutableStateOf((current?.level ?: AnnouncementLevel.INFORMATIVO).name) }
+    val level = runCatching { AnnouncementLevel.valueOf(levelName) }.getOrDefault(AnnouncementLevel.INFORMATIVO)
+    var scopeName by rememberSaveable(current?.targetScope) { mutableStateOf((current?.scope ?: AnnouncementScope.ALL).name) }
+    val scope = runCatching { AnnouncementScope.valueOf(scopeName) }.getOrDefault(AnnouncementScope.ALL)
+    var targetStoreId by rememberSaveable(current?.targetStoreId) {
         mutableStateOf(current?.targetStoreId?.ifBlank { stores.firstOrNull()?.id ?: "" } ?: stores.firstOrNull()?.id ?: "")
     }
-    var recVerName by remember(current?.recommendedVersionName) { mutableStateOf(current?.recommendedVersionName ?: BuildConfig.VERSION_NAME) }
-    var recVerCode by remember(current?.recommendedVersionCode) { mutableStateOf((current?.recommendedVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
-    var minVerName by remember(current?.minimumVersionName) { mutableStateOf(current?.minimumVersionName ?: BuildConfig.VERSION_NAME) }
-    var minVerCode by remember(current?.minimumVersionCode) { mutableStateOf((current?.minimumVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
-    var title by remember(current?.title) { mutableStateOf(current?.title ?: "") }
-    var message by remember(current?.message) { mutableStateOf(current?.message ?: "") }
-    var downloadUrl by remember(current?.downloadUrl, publicBaseUrl) { mutableStateOf(current?.downloadUrl ?: publicBaseUrl) }
+    var recVerName by rememberSaveable(current?.recommendedVersionName) { mutableStateOf(current?.recommendedVersionName ?: BuildConfig.VERSION_NAME) }
+    var recVerCode by rememberSaveable(current?.recommendedVersionCode) { mutableStateOf((current?.recommendedVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
+    var minVerName by rememberSaveable(current?.minimumVersionName) { mutableStateOf(current?.minimumVersionName ?: BuildConfig.VERSION_NAME) }
+    var minVerCode by rememberSaveable(current?.minimumVersionCode) { mutableStateOf((current?.minimumVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
+    var title by rememberSaveable(current?.title) { mutableStateOf(current?.title ?: "") }
+    var message by rememberSaveable(current?.message) { mutableStateOf(current?.message ?: "") }
+    var downloadUrl by rememberSaveable(current?.downloadUrl, publicBaseUrl) { mutableStateOf(current?.downloadUrl ?: publicBaseUrl) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -2180,10 +2222,20 @@ private fun SuperuserAnnouncementConfigSection(
                         supportingText = waErrorMsg?.let { msg ->
                             { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
                         },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Phone,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                onSaveSuperuserWhatsapp(editableSuperuserWa)
+                            }
+                        ),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("superuser_panel_whatsapp_input")
                     )
                     Button(
@@ -2195,7 +2247,7 @@ private fun SuperuserAnnouncementConfigSection(
                             .heightIn(min = 48.dp)
                             .testTag("save_superuser_panel_whatsapp_button")
                     ) {
-                        Text("Guardar WhatsApp de Solicitudes", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Guardar WhatsApp de Solicitudes", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -2241,7 +2293,9 @@ private fun SuperuserAnnouncementConfigSection(
                         Text(
                             text = stringResource(R.string.battery_optimization_button),
                             color = brand.primaryContent,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -2273,9 +2327,20 @@ private fun SuperuserAnnouncementConfigSection(
                         value = editablePublicUrl,
                         onValueChange = { editablePublicUrl = it },
                         label = { Text("URL pública base") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                onSavePublicBaseUrl(editablePublicUrl)
+                            }
+                        ),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("public_base_url_input")
                     )
                     Button(
@@ -2287,7 +2352,7 @@ private fun SuperuserAnnouncementConfigSection(
                             .heightIn(min = 48.dp)
                             .testTag("save_public_base_url_button")
                     ) {
-                        Text("Guardar Enlace Global", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Guardar Enlace Global", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -2319,14 +2384,15 @@ private fun SuperuserAnnouncementConfigSection(
                     }
 
                     Text("Nivel del aviso:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AnnouncementLevel.entries.forEach { lv ->
                             FilterChip(
                                 selected = level == lv,
-                                onClick = { level = lv },
+                                onClick = { levelName = lv.name },
                                 label = { Text(lv.label, fontSize = 12.sp) },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CoralVibrant, selectedLabelColor = Color.White),
                                 modifier = Modifier.testTag("announcement_level_${lv.name.lowercase()}")
@@ -2335,11 +2401,15 @@ private fun SuperuserAnnouncementConfigSection(
                     }
 
                     Text("Alcance:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         AnnouncementScope.entries.forEach { sc ->
                             FilterChip(
                                 selected = scope == sc,
-                                onClick = { scope = sc },
+                                onClick = { scopeName = sc.name },
                                 label = { Text(sc.label, fontSize = 12.sp) },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldDeep, selectedLabelColor = Color.White)
                             )
@@ -2347,9 +2417,10 @@ private fun SuperuserAnnouncementConfigSection(
                     }
 
                     if (scope == AnnouncementScope.STORE && stores.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             stores.forEach { st ->
                                 FilterChip(
@@ -2366,16 +2437,21 @@ private fun SuperuserAnnouncementConfigSection(
                             value = recVerName,
                             onValueChange = { recVerName = it },
                             label = { Text("Ver. recomendada") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .bringIntoViewOnFocus()
                         )
                         OutlinedTextField(
                             value = recVerCode,
                             onValueChange = { recVerCode = it.filter(Char::isDigit) },
                             label = { Text("Code rec.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                             singleLine = true,
-                            modifier = Modifier.weight(0.6f)
+                            modifier = Modifier
+                                .weight(0.6f)
+                                .bringIntoViewOnFocus()
                         )
                     }
 
@@ -2384,16 +2460,21 @@ private fun SuperuserAnnouncementConfigSection(
                             value = minVerName,
                             onValueChange = { minVerName = it },
                             label = { Text("Ver. mínima") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .bringIntoViewOnFocus()
                         )
                         OutlinedTextField(
                             value = minVerCode,
                             onValueChange = { minVerCode = it.filter(Char::isDigit) },
                             label = { Text("Code mín.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                             singleLine = true,
-                            modifier = Modifier.weight(0.6f)
+                            modifier = Modifier
+                                .weight(0.6f)
+                                .bringIntoViewOnFocus()
                         )
                     }
 
@@ -2401,21 +2482,31 @@ private fun SuperuserAnnouncementConfigSection(
                         value = title,
                         onValueChange = { title = it },
                         label = { Text("Título del aviso") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                     )
                     OutlinedTextField(
                         value = message,
                         onValueChange = { message = it },
                         label = { Text("Mensaje para los usuarios") },
-                        modifier = Modifier.fillMaxWidth()
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                     )
                     OutlinedTextField(
                         value = downloadUrl,
                         onValueChange = { downloadUrl = it },
                         label = { Text("Enlace de descarga APK") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                     )
 
                     Button(
@@ -2441,7 +2532,7 @@ private fun SuperuserAnnouncementConfigSection(
                             .heightIn(min = 50.dp)
                             .testTag("publish_announcement_button")
                     ) {
-                        Text(if (active) "Publicar Aviso y Enviar Push" else "Guardar Desactivado", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(if (active) "Publicar Aviso y Enviar Push" else "Guardar Desactivado", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -2449,66 +2540,92 @@ private fun SuperuserAnnouncementConfigSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreateStoreDialog(
     onDismiss: () -> Unit,
     onCreate: (String, String, String, Int, Int, Int, Int) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var storeName by remember { mutableStateOf("") }
-    var ownerName by remember { mutableStateOf("") }
-    var ownerEmail by remember { mutableStateOf("") }
-    var maxOwners by remember { mutableIntStateOf(2) }
-    var maxAdmins by remember { mutableIntStateOf(2) }
-    var maxSellers by remember { mutableIntStateOf(5) }
-    var usageDays by remember { mutableIntStateOf(30) }
+    val focusManager = LocalFocusManager.current
+    var storeName by rememberSaveable { mutableStateOf("") }
+    var ownerName by rememberSaveable { mutableStateOf("") }
+    var ownerEmail by rememberSaveable { mutableStateOf("") }
+    var maxOwners by rememberSaveable { mutableIntStateOf(2) }
+    var maxAdmins by rememberSaveable { mutableIntStateOf(2) }
+    var maxSellers by rememberSaveable { mutableIntStateOf(5) }
+    var usageDays by rememberSaveable { mutableIntStateOf(30) }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = { Text("Habilitar Nuevo Dueño / Tienda", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        content = {
+            OutlinedTextField(
+                value = storeName,
+                onValueChange = { storeName = it },
+                label = { Text("Nombre de la tienda") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
+            OutlinedTextField(
+                value = ownerName,
+                onValueChange = { ownerName = it },
+                label = { Text("Nombre del dueño") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
+            OutlinedTextField(
+                value = ownerEmail,
+                onValueChange = { ownerEmail = it },
+                label = { Text("Correo Google del dueño") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
+                QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
+                QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                OutlinedTextField(value = storeName, onValueChange = { storeName = it }, label = { Text("Nombre de la tienda") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = ownerName, onValueChange = { ownerName = it }, label = { Text("Nombre del dueño") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = ownerEmail, onValueChange = { ownerEmail = it }, label = { Text("Correo Google del dueño") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
-                    QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
-                    QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(30, 60, 90).forEach { d ->
-                        FilterChip(
-                            selected = usageDays == d,
-                            onClick = { usageDays = d },
-                            label = { Text("$d d", fontSize = 12.sp) }
-                        )
-                    }
+                listOf(30, 60, 90).forEach { d ->
+                    FilterChip(
+                        selected = usageDays == d,
+                        onClick = { usageDays = d },
+                        label = { Text("$d d", fontSize = 12.sp) }
+                    )
                 }
             }
         },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = { onCreate(storeName, ownerName, ownerEmail, maxOwners, maxAdmins, maxSellers, usageDays) },
                 enabled = storeName.trim().length >= 2 && ownerEmail.contains("@"),
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Habilitar Tienda", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Habilitar Tienda", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApproveSolicitudDialog(
     solicitud: AccessSolicitud,
@@ -2516,49 +2633,55 @@ private fun ApproveSolicitudDialog(
     onApprove: (String, Int, Int, Int, Int) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var storeName by remember { mutableStateOf(solicitud.codigoTienda.ifBlank { "Tienda de ${solicitud.nombre}" }) }
-    var maxOwners by remember { mutableIntStateOf(2) }
-    var maxAdmins by remember { mutableIntStateOf(2) }
-    var maxSellers by remember { mutableIntStateOf(5) }
-    var usageDays by remember { mutableIntStateOf(30) }
+    val focusManager = LocalFocusManager.current
+    var storeName by rememberSaveable(solicitud.id) { mutableStateOf(solicitud.codigoTienda.ifBlank { "Tienda de ${solicitud.nombre}" }) }
+    var maxOwners by rememberSaveable(solicitud.id) { mutableIntStateOf(2) }
+    var maxAdmins by rememberSaveable(solicitud.id) { mutableIntStateOf(2) }
+    var maxSellers by rememberSaveable(solicitud.id) { mutableIntStateOf(5) }
+    var usageDays by rememberSaveable(solicitud.id) { mutableIntStateOf(30) }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = { Text("Aprobar Solicitud", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        content = {
+            Text("Dueño: ${sanitizeMemberDisplayName(solicitud.nombre)} (${solicitud.correo})", color = brand.textSecondary, fontSize = 12.5.sp)
+            OutlinedTextField(
+                value = storeName,
+                onValueChange = { storeName = it },
+                label = { Text("Nombre de la nueva tienda") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
+                QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
+                QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
+            }
+            Text("Días iniciales:", color = brand.textSecondary, fontSize = 12.sp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Dueño: ${solicitud.nombre} (${solicitud.correo})", color = brand.textSecondary, fontSize = 12.5.sp)
-                OutlinedTextField(value = storeName, onValueChange = { storeName = it }, label = { Text("Nombre de la nueva tienda") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
-                    QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
-                    QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
-                }
-                Text("Días iniciales:", color = brand.textSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(30, 60, 90).forEach { d ->
-                        FilterChip(selected = usageDays == d, onClick = { usageDays = d }, label = { Text("+$d d", fontSize = 12.sp) })
-                    }
+                listOf(30, 60, 90).forEach { d ->
+                    FilterChip(selected = usageDays == d, onClick = { usageDays = d }, label = { Text("+$d d", fontSize = 12.sp) })
                 }
             }
         },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = { onApprove(storeName, maxOwners, maxAdmins, maxSellers, usageDays) },
                 enabled = storeName.trim().length >= 2,
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Crear Tienda", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Crear Tienda", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -2571,29 +2694,34 @@ private fun RejectSolicitudDialog(
     onReject: (String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var reason by remember { mutableStateOf("No autorizado por el momento.") }
-    AlertDialog(
+    val focusManager = LocalFocusManager.current
+    var reason by rememberSaveable(solicitud.id) { mutableStateOf("No autorizado por el momento.") }
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = { Text("Rechazar Solicitud", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${solicitud.nombre} (${solicitud.correo})", color = brand.textSecondary, fontSize = 12.5.sp)
-                OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Motivo (opcional)") }, modifier = Modifier.fillMaxWidth())
-            }
+        content = {
+            Text("${sanitizeMemberDisplayName(solicitud.nombre)} (${solicitud.correo})", color = brand.textSecondary, fontSize = 12.5.sp)
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                label = { Text("Motivo (opcional)") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
         },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = { onReject(reason) },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Rechazar", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Rechazar", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -2606,35 +2734,40 @@ private fun ManualExpirationDateDialog(
     onSave: (Long) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val initialText = if (store.expiresAtMs > 0L) {
         SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")).format(java.util.Date(store.expiresAtMs))
     } else ""
-    var dateText by remember { mutableStateOf(initialText) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var dateText by rememberSaveable(store.id) { mutableStateOf(initialText) }
+    var errorMsg by rememberSaveable(store.id) { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = { Text("Fecha Manual • ${store.name}", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Formato DD/MM/AAAA (deja vacío para sin vencimiento).", color = brand.textSecondary, fontSize = 12.sp)
-                OutlinedTextField(
-                    value = dateText,
-                    onValueChange = {
-                        dateText = it
-                        errorMsg = null
-                    },
-                    label = { Text("Fecha (DD/MM/AAAA)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (errorMsg != null) {
-                    Text(errorMsg!!, color = brand.errorRed, fontSize = 12.sp)
-                }
+        content = {
+            Text("Formato DD/MM/AAAA (deja vacío para sin vencimiento).", color = brand.textSecondary, fontSize = 12.sp)
+            OutlinedTextField(
+                value = dateText,
+                onValueChange = {
+                    dateText = it
+                    errorMsg = null
+                },
+                label = { Text("Fecha (DD/MM/AAAA)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+            )
+            if (errorMsg != null) {
+                Text(errorMsg!!, color = brand.errorRed, fontSize = 12.sp)
             }
         },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = {
                     val trimmed = dateText.trim()
@@ -2654,12 +2787,7 @@ private fun ManualExpirationDateDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Guardar Fecha", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Guardar Fecha", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -2670,7 +2798,12 @@ private fun PlatformAuditSection(logs: List<AuditLogEntry>) {
     val brand = LocalKazitaBrand.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -2747,13 +2880,14 @@ private fun DeleteStoreConfirmationDialog(
     var typedName by remember(store.id) { mutableStateOf("") }
     val isDeleting = deletionState is StoreDeletionState.Deleting
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = { if (!isDeleting) onDismiss() },
         properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = !isDeleting,
             dismissOnClickOutside = !isDeleting
         ),
-        containerColor = brand.surface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -2768,213 +2902,218 @@ private fun DeleteStoreConfirmationDialog(
                 )
             }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                when (deletionState) {
-                    is StoreDeletionState.PreparingImpact -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(vertical = 10.dp)
+        content = {
+            when (deletionState) {
+                is StoreDeletionState.PreparingImpact -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = brand.primaryContent,
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp
+                        )
+                        Text(
+                            text = "Analizando documentos y personas afectadas de '${store.name}'...",
+                            color = brand.textSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                is StoreDeletionState.ReadyToConfirm -> {
+                    val impact = deletionState.impact
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_store_impact_summary")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = brand.primaryContent,
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.5.dp
+                            Text(
+                                text = "Impacto en '${impact.storeName}' (${store.effectiveStoreCode()})",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
                             )
                             Text(
-                                text = "Analizando documentos y personas afectadas de '${store.name}'...",
+                                text = "• Documentos totales a borrar: ${impact.totalDocuments}",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                            Text(
+                                text = "• Personas afectadas: ${impact.estimatedPeopleAffected}",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                            Text(
+                                text = "Detalle: ${impact.membersCount} miembros, ${impact.productsCount} productos (+${impact.productPrivateDocsCount} privados), ${impact.clientsCount} clientes, ${impact.salesCount} ventas, ${impact.preOrdersCount} encargos, ${impact.auditLogsCount} auditoría, ${impact.publicCatalogDocsCount} catálogo, ${impact.storeCodesCount + impact.ownerClaimsCount + impact.userAccessDocsCount} accesos/códigos.",
                                 color = brand.textSecondary,
-                                fontSize = 13.sp
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
                             )
                         }
                     }
 
-                    is StoreDeletionState.ReadyToConfirm -> {
-                        val impact = deletionState.impact
+                    if (impact.hasActiveOwnersOrSellers || impact.isCurrentlyActive) {
                         Surface(
-                            color = brand.surfaceVariant,
+                            color = StockAmber.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, brand.border),
+                            border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.65f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("delete_store_impact_summary")
+                                .testTag("delete_store_active_staff_warning")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Conviene archivar primero",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
                                 Text(
-                                    text = "Impacto en '${impact.storeName}' (${store.effectiveStoreCode()})",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp
-                                )
-                                Text(
-                                    text = "• Documentos totales a borrar: ${impact.totalDocuments}",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp
-                                )
-                                Text(
-                                    text = "• Personas afectadas: ${impact.estimatedPeopleAffected}",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp
-                                )
-                                Text(
-                                    text = "Detalle: ${impact.membersCount} miembros, ${impact.productsCount} productos (+${impact.productPrivateDocsCount} privados), ${impact.clientsCount} clientes, ${impact.salesCount} ventas, ${impact.preOrdersCount} encargos, ${impact.auditLogsCount} auditoría, ${impact.publicCatalogDocsCount} catálogo, ${impact.storeCodesCount + impact.ownerClaimsCount + impact.userAccessDocsCount} accesos/códigos.",
+                                    text = "Esta tienda tiene ${impact.activeOwnersCount} dueño(s) y ${impact.activeSellersCount} vendedor(es) activos. Archivarla bloquea su acceso y el catálogo al instante sin perder datos.",
                                     color = brand.textSecondary,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     lineHeight = 16.sp
                                 )
-                            }
-                        }
-
-                        if (impact.hasActiveOwnersOrSellers || impact.isCurrentlyActive) {
-                            Surface(
-                                color = StockAmber.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.65f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("delete_store_active_staff_warning")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                OutlinedButton(
+                                    onClick = onArchiveInstead,
+                                    border = BorderStroke(1.dp, StockAmber),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("delete_dialog_archive_instead_button")
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = "Conviene archivar primero",
-                                            color = brand.textPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp
-                                        )
-                                    }
-                                    Text(
-                                        text = "Esta tienda tiene ${impact.activeOwnersCount} dueño(s) y ${impact.activeSellersCount} vendedor(es) activos. Archivarla bloquea su acceso y el catálogo al instante sin perder datos.",
-                                        color = brand.textSecondary,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp
-                                    )
-                                    OutlinedButton(
-                                        onClick = onArchiveInstead,
-                                        border = BorderStroke(1.dp, StockAmber),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("delete_dialog_archive_instead_button")
-                                    ) {
-                                        Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Archivar tienda en su lugar", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                    }
+                                    Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Archivar tienda en su lugar", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
-
-                        Text(
-                            text = "Acción irreversible. Para confirmar, escribí exactamente el nombre de la tienda:",
-                            color = brand.textSecondary,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = store.name,
-                            color = brand.errorRed,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp
-                        )
-                        OutlinedTextField(
-                            value = typedName,
-                            onValueChange = { typedName = it },
-                            label = { Text("Nombre exacto de la tienda") },
-                            placeholder = { Text(store.name) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("delete_store_name_confirm_input")
-                        )
                     }
 
-                    is StoreDeletionState.Deleting -> {
-                        val ratio = if (deletionState.totalDocsEstimate > 0) {
-                            (deletionState.deletedDocs.toFloat() / deletionState.totalDocsEstimate.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-                        Text(
-                            text = deletionState.stageLabel,
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            modifier = Modifier.testTag("delete_store_progress_stage")
-                        )
-                        LinearProgressIndicator(
-                            progress = { ratio },
-                            color = brand.errorRed,
-                            trackColor = brand.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "${deletionState.deletedDocs} / ${deletionState.totalDocsEstimate} documentos procesados (lotes máx. 400)",
-                            color = brand.textSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
+                    Text(
+                        text = "Acción irreversible. Para confirmar, escribí exactamente el nombre de la tienda:",
+                        color = brand.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = store.name,
+                        color = brand.errorRed,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                    OutlinedTextField(
+                        value = typedName,
+                        onValueChange = { typedName = it },
+                        label = { Text("Nombre exacto de la tienda") },
+                        placeholder = { Text(store.name) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("delete_store_name_confirm_input")
+                    )
+                }
 
-                    is StoreDeletionState.Failed -> {
-                        Surface(
-                            color = brand.errorRed.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.65f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("delete_store_error_box")
+                is StoreDeletionState.Deleting -> {
+                    val ratio = if (deletionState.totalDocsEstimate > 0) {
+                        (deletionState.deletedDocs.toFloat() / deletionState.totalDocsEstimate.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Text(
+                        text = deletionState.stageLabel,
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.testTag("delete_store_progress_stage")
+                    )
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        color = brand.errorRed,
+                        trackColor = brand.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "${deletionState.deletedDocs} / ${deletionState.totalDocsEstimate} documentos procesados (lotes máx. 400)",
+                        color = brand.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+
+                is StoreDeletionState.Failed -> {
+                    Surface(
+                        color = brand.errorRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_store_error_box")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Falló en: ${deletionState.stageLabel}",
-                                    color = brand.errorRed,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = "Ruta: ${deletionState.failedPath}",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = deletionState.errorMessage,
-                                    color = brand.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = "Se eliminaron ${deletionState.deletedDocs} documentos antes del corte. Podés reintentar para continuar desde los documentos restantes.",
-                                    color = brand.textMuted,
-                                    fontSize = 11.5.sp
-                                )
-                            }
+                            Text(
+                                text = "Falló en: ${deletionState.stageLabel}",
+                                color = brand.errorRed,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = "Ruta: ${deletionState.failedPath}",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = deletionState.errorMessage,
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Se eliminaron ${deletionState.deletedDocs} documentos antes del corte. Podés reintentar para continuar desde los documentos restantes.",
+                                color = brand.textMuted,
+                                fontSize = 11.5.sp
+                            )
                         }
                     }
-
-                    StoreDeletionState.Idle -> Unit
                 }
+
+                StoreDeletionState.Idle -> Unit
             }
         },
-        confirmButton = {
+        buttons = {
+            if (!isDeleting) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_permanent_delete_button")
+                ) {
+                    Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+                }
+            }
             when (deletionState) {
                 is StoreDeletionState.ReadyToConfirm -> {
                     val exactMatch = typedName.trim() == store.name.trim()
@@ -2986,7 +3125,7 @@ private fun DeleteStoreConfirmationDialog(
                             .heightIn(min = 48.dp)
                             .testTag("confirm_permanent_delete_button")
                     ) {
-                        Text("Eliminar definitivamente", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Eliminar definitivamente", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
                 is StoreDeletionState.Failed -> {
@@ -2997,22 +3136,10 @@ private fun DeleteStoreConfirmationDialog(
                             .heightIn(min = 48.dp)
                             .testTag("retry_permanent_delete_button")
                     ) {
-                        Text("Reintentar eliminación", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Reintentar eliminación", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
                 else -> Unit
-            }
-        },
-        dismissButton = {
-            if (!isDeleting) {
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("cancel_permanent_delete_button")
-                ) {
-                    Text("Cancelar", color = brand.textMuted)
-                }
             }
         }
     )
@@ -3025,11 +3152,11 @@ private fun BlockStoreForPaymentDialog(
     onConfirmBlock: (String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var blockMessage by remember(store.id) { mutableStateOf(store.blockMessage) }
+    val focusManager = LocalFocusManager.current
+    var blockMessage by rememberSaveable(store.id) { mutableStateOf(store.blockMessage) }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -3044,29 +3171,35 @@ private fun BlockStoreForPaymentDialog(
                 )
             }
         },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Vas a bloquear a '${store.name}' por falta de pago. El equipo no podrá vender ni editar, y su catálogo público mostrará 'Catálogo no disponible por el momento'.",
-                    color = brand.textSecondary,
-                    fontSize = 13.sp
-                )
-                OutlinedTextField(
-                    value = blockMessage,
-                    onValueChange = { if (it.length <= 300) blockMessage = it },
-                    label = { Text("Mensaje para el dueño (opcional)") },
-                    placeholder = { Text("Ej: Cuota vencida de mayo") },
-                    maxLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("block_payment_message_input")
-                )
-            }
+        content = {
+            Text(
+                text = "Vas a bloquear a '${store.name}' por falta de pago. El equipo no podrá vender ni editar, y su catálogo público mostrará 'Catálogo no disponible por el momento'.",
+                color = brand.textSecondary,
+                fontSize = 13.sp
+            )
+            OutlinedTextField(
+                value = blockMessage,
+                onValueChange = { if (it.length <= 300) blockMessage = it },
+                label = { Text("Mensaje para el dueño (opcional)") },
+                placeholder = { Text("Ej: Cuota vencida de mayo") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                maxLines = 3,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("block_payment_message_input")
+            )
         },
-        confirmButton = {
+        buttons = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_block_payment_button")
+            ) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = { onConfirmBlock(blockMessage) },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
@@ -3074,22 +3207,13 @@ private fun BlockStoreForPaymentDialog(
                     .heightIn(min = 48.dp)
                     .testTag("confirm_block_payment_button")
             ) {
-                Text("Bloquear", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("cancel_block_payment_button")
-            ) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Bloquear", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RegisterStorePaymentDialog(
     store: StoreSummary,
@@ -3097,23 +3221,23 @@ private fun RegisterStorePaymentDialog(
     onSavePayment: (amount: Double, paidAtMs: Long, days: Int, note: String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")) }
     val todayLabel = remember { dateFormatter.format(System.currentTimeMillis()) }
 
-    var amountText by remember(store.id) { mutableStateOf("") }
-    var dateText by remember(store.id) { mutableStateOf(todayLabel) }
-    var daysText by remember(store.id) { mutableStateOf("30") }
-    var noteText by remember(store.id) { mutableStateOf("") }
-    var validationError by remember(store.id) { mutableStateOf<String?>(null) }
+    var amountText by rememberSaveable(store.id) { mutableStateOf("") }
+    var dateText by rememberSaveable(store.id) { mutableStateOf(todayLabel) }
+    var daysText by rememberSaveable(store.id) { mutableStateOf("30") }
+    var noteText by rememberSaveable(store.id) { mutableStateOf("") }
+    var validationError by rememberSaveable(store.id) { mutableStateOf<String?>(null) }
 
     val parsedDays = daysText.trim().toIntOrNull()?.coerceIn(1, 3650) ?: 30
     val previewExpiryMs = remember(store.expiresAtMs, parsedDays) {
         calculateRenewalExpiresAtMs(store.expiresAtMs, parsedDays)
     }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -3128,108 +3252,117 @@ private fun RegisterStorePaymentDialog(
                 )
             }
         },
-        text = {
-            Column(
+        content = {
+            Text(
+                text = "Tienda: ${store.name}",
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { amountText = it; validationError = null },
+                label = { Text("Monto pagado ($)") },
+                placeholder = { Text("Ej: 15000") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .bringIntoViewOnFocus()
+                    .testTag("payment_amount_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Tienda: ${store.name}",
-                    color = brand.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
                 OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it; validationError = null },
-                    label = { Text("Monto pagado ($)") },
-                    placeholder = { Text("Ej: 15000") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    value = dateText,
+                    onValueChange = { dateText = it; validationError = null },
+                    label = { Text("Fecha (dd/MM/yyyy)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                     singleLine = true,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("payment_amount_input")
+                        .weight(1f)
+                        .bringIntoViewOnFocus()
+                        .testTag("payment_date_input")
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = dateText,
-                        onValueChange = { dateText = it; validationError = null },
-                        label = { Text("Fecha (dd/MM/yyyy)") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("payment_date_input")
-                    )
-                    OutlinedButton(
-                        onClick = { dateText = dateFormatter.format(System.currentTimeMillis()) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("payment_date_today_chip")
-                    ) {
-                        Text("Hoy", fontWeight = FontWeight.Bold)
-                    }
-                }
-                OutlinedTextField(
-                    value = daysText,
-                    onValueChange = { daysText = it.filter(Char::isDigit).take(4); validationError = null },
-                    label = { Text("Días renovados") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("payment_days_input")
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    listOf(30, 60, 90).forEach { preset ->
-                        FilterChip(
-                            selected = daysText == preset.toString(),
-                            onClick = { daysText = preset.toString() },
-                            label = { Text("+$preset d", fontSize = 12.sp) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("payment_days_preset_$preset")
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { if (it.length <= 300) noteText = it },
-                    label = { Text("Nota (opcional)") },
-                    placeholder = { Text("Ej: Transferencia Mercado Pago") },
-                    maxLines = 2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("payment_note_input")
-                )
-                Surface(
-                    color = EmeraldDeep.copy(alpha = 0.1f),
+                OutlinedButton(
+                    onClick = { dateText = dateFormatter.format(System.currentTimeMillis()) },
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("payment_date_today_chip")
                 ) {
-                    Text(
-                        text = "Nuevo vencimiento estimado: ${formatShortDate(previewExpiryMs)} (reactiva y desbloquea la tienda)",
-                        color = EmeraldDeep,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-                validationError?.let { err ->
-                    Text(text = err, color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Hoy", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
+            OutlinedTextField(
+                value = daysText,
+                onValueChange = { daysText = it.filter(Char::isDigit).take(4); validationError = null },
+                label = { Text("Días renovados") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("payment_days_input")
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(30, 60, 90).forEach { preset ->
+                    FilterChip(
+                        selected = daysText == preset.toString(),
+                        onClick = { daysText = preset.toString() },
+                        label = { Text("+$preset d", fontSize = 12.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("payment_days_preset_$preset")
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = { if (it.length <= 300) noteText = it },
+                label = { Text("Nota (opcional)") },
+                placeholder = { Text("Ej: Transferencia Mercado Pago") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                maxLines = 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("payment_note_input")
+            )
+            Surface(
+                color = EmeraldDeep.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Nuevo vencimiento estimado: ${formatShortDate(previewExpiryMs)} (reactiva y desbloquea la tienda)",
+                    color = EmeraldDeep,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            validationError?.let { err ->
+                Text(text = err, color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
         },
-        confirmButton = {
+        buttons = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_register_payment_button")
+            ) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = {
                     val amount = amountText.trim().replace(",", ".").toDoubleOrNull()
@@ -3252,17 +3385,7 @@ private fun RegisterStorePaymentDialog(
                     .heightIn(min = 48.dp)
                     .testTag("confirm_register_payment_button")
             ) {
-                Text("Guardar pago", color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("cancel_register_payment_button")
-            ) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Guardar pago", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )

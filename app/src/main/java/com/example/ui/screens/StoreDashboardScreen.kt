@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
@@ -42,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.ui.res.stringResource
 import com.example.R
+import com.example.data.model.ClosingPeriod
 import com.example.data.model.GettingStartedChecklistState
 import com.example.data.model.GettingStartedStepId
 import com.example.data.model.KazitaRole
@@ -76,6 +81,7 @@ import com.example.ui.components.SalePaymentStatusPill
 import com.example.ui.components.SalePaymentsHistoryDialog
 import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
@@ -83,6 +89,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun StoreDashboardScreen(
     viewModel: KazitaViewModel,
@@ -91,7 +98,8 @@ fun StoreDashboardScreen(
     onNavigateStock: () -> Unit,
     onNavigatePreOrders: () -> Unit,
     onNavigateSettings: () -> Unit = {},
-    onNavigateAccountsReceivable: () -> Unit = {}
+    onNavigateAccountsReceivable: () -> Unit = {},
+    onNavigateSocialPost: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -111,38 +119,43 @@ fun StoreDashboardScreen(
     val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
+    val closingRangeSales by viewModel.closingRangeSales.collectAsState()
 
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
+
+    LaunchedEffect(store?.id) {
+        if (store != null) {
+            viewModel.loadClosingPeriodData(ClosingPeriod.TODAY)
+        }
+    }
 
     val isAdminView = session?.role?.isStoreManager == true
     val showSensitive = !isSensitiveHidden
     val showSellerProfit = if (isAdminView) !isSensitiveHidden else !isSellerProfitHidden
 
     val stockValuedTotal = products.sumOf { it.unitCost * it.stock.coerceAtLeast(0) }
-    val todaySalesTotal = sales.sumOf { it.totalAmount }
+    val todayClosing = remember(sales, closingRangeSales, products, session, activeSeller) {
+        viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)
+    }
+    val todaySalesTotal = todayClosing?.totalSold ?: 0.0
     val activeDepositsTotal = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
         .sumOf { it.depositAmount }
     val outOfStockCount = products.count { it.isOutOfStock }
     val readyToNotifyPreOrders = preOrders.filter { it.status == PreOrderStatus.STOCK_DISPONIBLE_AVISAR }
 
-    val sellerTodaySales = if (activeSeller != null) {
-        val fromSales = sales.filter { it.sellerId == activeSeller?.id }.sumOf { it.totalAmount }
-        maxOf(fromSales, activeSeller?.todaySalesTotal ?: 0.0)
-    } else todaySalesTotal
+    val sellerTodaySales = todayClosing?.totalSold ?: 0.0
+    val sellerTodayProfit = todayClosing?.totalSellerCommissions ?: 0.0
 
-    val sellerTodayProfit = if (activeSeller != null) {
-        val fromSales = sales.filter { it.sellerId == activeSeller?.id }.sumOf { it.sellerProfitEarned }
-        maxOf(fromSales, activeSeller?.todayFixedProfitTotal ?: 0.0)
-    } else sales.sumOf { it.sellerProfitEarned }
+    val bottomContentPadding = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (failedOfflineSales.isNotEmpty()) {
@@ -170,19 +183,25 @@ fun StoreDashboardScreen(
                             color = brand.textSecondary,
                             fontSize = 12.sp
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = { viewModel.retryFailedOfflineSale(failed.localId) },
                                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text(stringResource(R.string.offline_failed_retry_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(
+                                    text = stringResource(R.string.offline_failed_retry_button),
+                                    color = brand.onAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
@@ -192,13 +211,26 @@ fun StoreDashboardScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text(stringResource(R.string.offline_failed_edit_button), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(
+                                    text = stringResource(R.string.offline_failed_edit_button),
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                             TextButton(
                                 onClick = { viewModel.dismissFailedOfflineSale(failed.localId) },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text(stringResource(R.string.offline_failed_dismiss_button), color = brand.errorRed, fontSize = 12.sp)
+                                Text(
+                                    text = stringResource(R.string.offline_failed_dismiss_button),
+                                    color = brand.errorRed,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -454,17 +486,20 @@ fun StoreDashboardScreen(
                     }
 
                     // Primary Quick Actions
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_quick_actions_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = onNavigateNewSale,
                             colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 50.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("dashboard_new_sale_button")
                         ) {
                             Icon(
@@ -475,19 +510,21 @@ fun StoreDashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Nueva Venta",
+                                text = stringResource(R.string.quick_action_sell),
                                 color = brand.onAccent,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         OutlinedButton(
                             onClick = onNavigateLiveCatalog,
                             border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.7f)),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 50.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("dashboard_catalog_button")
                         ) {
                             Icon(
@@ -498,10 +535,37 @@ fun StoreDashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Catálogo WA",
+                                text = stringResource(R.string.quick_action_catalog),
                                 color = brand.onPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onNavigateSocialPost,
+                            border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_social_post_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = brand.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.quick_action_social_post),
+                                color = brand.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -862,36 +926,53 @@ fun StoreDashboardScreen(
                             }
                         }
 
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
                                 onClick = { receiptDialogSale = sale },
                                 border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier
-                                    .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("share_receipt_btn_${sale.id}")
                             ) {
                                 Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.receipt_share_short_button), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.receipt_share_short_button),
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             if (balancePending > 0.01) {
                                 Button(
                                     onClick = { collectionTargetSale = sale },
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("record_collection_btn_${sale.id}")
                                 ) {
                                     Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Cobrar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Cobrar",
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             if (balancePending > 0.01 || sale.resolvedAmountPaid() > 0.01) {
@@ -902,6 +983,7 @@ fun StoreDashboardScreen(
                                     },
                                     border = BorderStroke(1.dp, brand.border),
                                     shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("sale_payments_btn_${sale.id}")

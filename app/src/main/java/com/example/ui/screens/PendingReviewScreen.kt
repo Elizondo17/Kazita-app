@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -42,7 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,16 +53,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
@@ -79,9 +86,10 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
     val isCheckingAccessStatus by viewModel.isCheckingAccessStatus.collectAsState()
     val accessCheckNotice by viewModel.accessCheckNotice.collectAsState()
 
+    val focusManager = LocalFocusManager.current
     val isRejected = session?.isRejectedAccess == true || mySolicitud?.status == SolicitudStatus.RECHAZADA
     val hasSupportWhatsapp = !isRejected && hasValidWhatsappNumber(superuserWhatsapp)
-    var storeCodeInput by remember(mySolicitud?.codigoTienda) {
+    var storeCodeInput by rememberSaveable(mySolicitud?.codigoTienda) {
         mutableStateOf(mySolicitud?.codigoTienda.orEmpty())
     }
 
@@ -100,6 +108,7 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
             .background(brand.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -224,9 +233,20 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                             value = storeCodeInput,
                             onValueChange = { storeCodeInput = it.uppercase().take(40) },
                             label = { Text("Código de tienda (ej: KAZITA)") },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    viewModel.submitSolicitudStoreCode(storeCodeInput)
+                                }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewOnFocus()
                                 .testTag("pending_store_code_input")
                         )
                         Button(
@@ -240,7 +260,7 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Guardar código", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Guardar código", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -313,7 +333,9 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                         text = if (isCheckingAccessStatus) "Verificando..." else "Verificar estado",
                         color = brand.onPrimary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 OutlinedButton(
@@ -327,7 +349,7 @@ fun PendingReviewScreen(viewModel: KazitaViewModel) {
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = brand.textPrimary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Cambiar cuenta", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Cambiar cuenta", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
         }

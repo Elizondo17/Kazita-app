@@ -4159,5 +4159,80 @@ test("Discount codes: manager CRUD + seller atomic checkout increment + paused/e
   );
 });
 
+test("Fase 1: Active member self-update of own name & primary-owner-only ownerName update", async () => {
+  const storeId = "store_self_name";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        ownerEmail: OWNER_MODA_EMAIL,
+        ownerName: "Carla Principal",
+        ownerEmails: [OWNER_MODA_EMAIL, CO_OWNER_MODA_EMAIL],
+        adminEmails: [],
+        sellerEmails: [SELLER_MODA_EMAIL],
+        memberEmails: [OWNER_MODA_EMAIL, CO_OWNER_MODA_EMAIL, SELLER_MODA_EMAIL],
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_s1").set(
+      buildMemberDoc(storeId, {
+        uid: "uid-s1",
+        name: "Camila (Vendedora)",
+        email: SELLER_MODA_EMAIL,
+        roleRaw: "SELLER",
+      })
+    );
+  });
+
+  const primaryOwnerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const coOwnerDb = testEnv.authenticatedContext("uid-co", { email: CO_OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // Seller CAN update own clean name (2..60 chars), CANNOT include roleRaw or invalid length
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_s1").update({
+      name: "Camila Gómez",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_s1").update({
+      name: "Camila",
+      roleRaw: "ADMIN",
+      updatedAt: pastDate(90),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_s1").update({
+      name: "A",
+      updatedAt: pastDate(80),
+    })
+  );
+
+  // Primary owner CAN update ownerName; co-owner & seller CANNOT update ownerName via that branch
+  await assertSucceeds(
+    primaryOwnerDb.collection("stores").doc(storeId).update({
+      ownerName: "Carla Nueva",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(70),
+    })
+  );
+  await assertFails(
+    coOwnerDb.collection("stores").doc(storeId).update({
+      ownerName: "CoDueño Intruso",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(60),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).update({
+      ownerName: "Vendedor Intruso",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
+});
+
+
 
 

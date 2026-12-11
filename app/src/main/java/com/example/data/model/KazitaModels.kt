@@ -39,6 +39,31 @@ enum class KazitaRole(val label: String) {
         get() = this == SUPERUSER || this == OWNER
 }
 
+enum class StartScreenOption(val label: String) {
+    AUTO("Automática"),
+    NEW_SALE("Vender"),
+    DASHBOARD("Resumen"),
+    CATALOG("Catálogo");
+
+    companion object {
+        fun fromRaw(raw: String?): StartScreenOption =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+
+        fun allowedForRole(role: KazitaRole): List<StartScreenOption> =
+            if (role.isStoreManager) entries.toList()
+            else listOf(AUTO, NEW_SALE, CATALOG)
+
+        fun resolveTargetTabName(role: KazitaRole, preferred: StartScreenOption): String {
+            return when (preferred) {
+                AUTO -> if (role.isStoreManager) "DASHBOARD" else "NEW_SALE"
+                NEW_SALE -> "NEW_SALE"
+                DASHBOARD -> if (role.isStoreManager) "DASHBOARD" else "NEW_SALE"
+                CATALOG -> "CATALOG"
+            }
+        }
+    }
+}
+
 enum class StoreMemberRole(val label: String) {
     OWNER("Dueño"),
     ADMIN("Administrador"),
@@ -1047,14 +1072,55 @@ fun formatCurrency(amount: Double): String {
 }
 
 private val PARENTHESIZED_ROLE_REGEX = Regex("\\s*\\([^)]*\\)")
+private val TRAILING_ROLE_SUFFIX_REGEX = Regex(
+    "(?i)\\s*(?:[-–—•|/:]+\\s*)\\b(super\\s*usuario|superusuario|superuser|dueñ[oa]|administrador[a]?|admin|vendedor[a]?)\\s*$"
+)
+private val PURE_ROLE_LABEL_REGEX = Regex(
+    "(?i)^(super\\s*usuario|superusuario|superuser|dueñ[oa]|administrador[a]?|admin|vendedor[a]?)$"
+)
+private val FORBIDDEN_ROLE_WORDS_IN_NAME_REGEX = Regex(
+    "(?i)\\b(dueñ[oa]|administrador[a]?|admin|vendedor[a]?|super\\s*usuario|superusuario|superuser)\\b"
+)
+
+/**
+ * Limpia un nombre de persona quitando paréntesis y etiquetas de rol embebidas
+ * (ej: "Leo Elizondo (Dueño)" -> "Leo Elizondo").
+ */
+fun sanitizeMemberDisplayName(rawName: String, fallback: String = ""): String {
+    var cleaned = PARENTHESIZED_ROLE_REGEX.replace(rawName, " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val withoutTrailing = TRAILING_ROLE_SUFFIX_REGEX.replace(cleaned, "").trim()
+    if (withoutTrailing.isNotBlank()) {
+        cleaned = withoutTrailing
+    }
+    cleaned = cleaned.trim(',', '.', ':', ';', '-', '–', '—', '•', '|')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (cleaned.isBlank() || (fallback.isNotBlank() && PURE_ROLE_LABEL_REGEX.matches(cleaned))) {
+        val cleanFallback = PARENTHESIZED_ROLE_REGEX.replace(fallback, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleanFallback.take(60)
+    }
+    return cleaned.take(60)
+}
+
+fun isValidEditableMemberName(rawName: String): Boolean {
+    val trimmed = rawName.trim().replace(Regex("\\s+"), " ")
+    if (trimmed.length !in 2..60) return false
+    if ('(' in trimmed || ')' in trimmed) return false
+    if (FORBIDDEN_ROLE_WORDS_IN_NAME_REGEX.containsMatchIn(trimmed)) return false
+    return true
+}
 
 /**
  * Devuelve solo el primer nombre de pila de quien atiende, eliminando cualquier
  * texto entre paréntesis (como "(Dueño)", "(Administrador)", "(Dueño) (Administrador)").
  */
 fun extractAttendantFirstName(rawName: String, fallback: String = "equipo"): String {
-    val withoutParens = PARENTHESIZED_ROLE_REGEX.replace(rawName, " ").trim()
-    val firstWord = withoutParens
+    val cleaned = sanitizeMemberDisplayName(rawName)
+    val firstWord = cleaned
         .split(Regex("\\s+"))
         .firstOrNull { it.isNotBlank() }
         .orEmpty()

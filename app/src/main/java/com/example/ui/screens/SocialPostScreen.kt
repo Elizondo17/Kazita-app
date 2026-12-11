@@ -6,10 +6,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,16 +19,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -38,17 +38,14 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -75,9 +72,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +98,10 @@ import com.example.data.model.computeSocialPostGridSpec
 import com.example.data.model.formatCurrency
 import com.example.data.model.resolveEffectivePriceForOffer
 import com.example.data.model.resolveSocialStockBadgeText
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.ProductThumbnailBox
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
@@ -107,6 +109,7 @@ import com.example.util.SocialPostGenerator
 import com.example.util.SocialPostRenderRequest
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SocialPostScreen(
     viewModel: KazitaViewModel,
@@ -114,6 +117,7 @@ fun SocialPostScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val brand = LocalKazitaBrand.current
     val scope = rememberCoroutineScope()
 
@@ -219,37 +223,22 @@ fun SocialPostScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
+            .imePadding()
             .testTag("social_post_screen"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("social_post_back_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver", tint = brand.textPrimary)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.social_post_screen_title),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 19.sp
-                    )
-                    Text(
-                        text = stringResource(R.string.social_post_screen_subtitle),
-                        color = brand.textMuted,
-                        fontSize = 12.5.sp
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.social_post_screen_subtitle),
+                color = brand.textMuted,
+                fontSize = 12.5.sp
+            )
         }
 
         // 1. Live Preview Card
@@ -278,9 +267,9 @@ fun SocialPostScreen(
                             fontSize = 15.sp
                         )
                         if (pages.size > 1) {
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 pages.indices.forEach { idx ->
                                     FilterChip(
@@ -370,7 +359,7 @@ fun SocialPostScreen(
                             } else {
                                 Icon(Icons.Default.Share, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.social_post_share_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(stringResource(R.string.social_post_share_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -418,7 +407,7 @@ fun SocialPostScreen(
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Galería", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("Galería", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -446,7 +435,7 @@ fun SocialPostScreen(
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.social_post_copy_text_button), color = brand.secondaryContent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(stringResource(R.string.social_post_copy_text_button), color = brand.secondaryContent, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -470,9 +459,10 @@ fun SocialPostScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SocialPostFormat.entries.forEach { fmt ->
                             FilterChip(
@@ -494,9 +484,10 @@ fun SocialPostScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SocialPostTemplate.entries.forEach { tpl ->
                             FilterChip(
@@ -516,14 +507,18 @@ fun SocialPostScreen(
                         value = prefs.headline,
                         onValueChange = { v -> updatePrefs { it.copy(headline = v.take(48)) } },
                         label = { Text(stringResource(R.string.social_post_headline_label)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("social_headline_input")
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         headlineShortcuts.forEach { chip ->
                             FilterChip(
@@ -553,9 +548,10 @@ fun SocialPostScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SocialStockDisplay.entries.forEach { mode ->
                             FilterChip(
@@ -570,8 +566,12 @@ fun SocialPostScreen(
                         value = prefs.ctaText,
                         onValueChange = { v -> updatePrefs { it.copy(ctaText = v.take(60)) } },
                         label = { Text(stringResource(R.string.social_post_cta_label)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("social_cta_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("social_cta_input")
                     )
 
                     Row(
@@ -613,15 +613,23 @@ fun SocialPostScreen(
                         value = prefs.promoValidity,
                         onValueChange = { v -> updatePrefs { it.copy(promoValidity = v.take(60)) } },
                         label = { Text(stringResource(R.string.social_post_promo_validity_label)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                     )
                     OutlinedTextField(
                         value = prefs.promoCodeNote,
                         onValueChange = { v -> updatePrefs { it.copy(promoCodeNote = v.take(70)) } },
                         label = { Text(stringResource(R.string.social_post_promo_code_label)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("social_promo_code_note_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("social_promo_code_note_input")
                     )
                 }
             }
@@ -726,13 +734,19 @@ fun SocialPostScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text(stringResource(R.string.social_post_search_placeholder)) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.textMuted) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("social_post_search_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("social_post_search_input")
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         categories.forEach { cat ->
                             FilterChip(
@@ -823,10 +837,10 @@ fun SocialPostScreen(
                                 }
 
                                 if (isSelected) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         if (prefs.showPrices) {
                                             val showThisPrice = prod.id !in hiddenPriceIds
@@ -843,9 +857,9 @@ fun SocialPostScreen(
                                             OutlinedButton(
                                                 onClick = { offerEditingProduct = prod },
                                                 shape = RoundedCornerShape(999.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                 modifier = Modifier
-                                                    .heightIn(min = 36.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("social_post_inline_offer_btn_${prod.id}")
                                             ) {
                                                 Icon(Icons.Default.LocalOffer, contentDescription = null, modifier = Modifier.size(14.dp), tint = brand.accent)
@@ -854,7 +868,9 @@ fun SocialPostScreen(
                                                     text = if (eff.hasActiveOffer) "Editar oferta" else stringResource(R.string.social_post_inline_offer_button),
                                                     color = brand.accent,
                                                     fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -1221,6 +1237,7 @@ private fun SocialPostLivePreviewBox(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InlineSocialOfferDialog(
     product: KazitaProduct,
@@ -1229,12 +1246,17 @@ private fun InlineSocialOfferDialog(
     onApply: (offer: ProductOffer?, saveToCatalog: Boolean) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var enabled by remember { mutableStateOf(initialOffer != null) }
-    var type by remember { mutableStateOf(initialOffer?.offerType() ?: ProductOfferType.PERCENT) }
-    var valueText by remember { mutableStateOf(initialOffer?.value?.takeIf { it > 0.0 }?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "10") }
-    var labelText by remember { mutableStateOf(initialOffer?.label.orEmpty()) }
-    var durationDays by remember { mutableIntStateOf(0) } // 0 = sin limite, 1 = hoy, 3 = 3d, 7 = 7d
-    var saveToCatalog by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val stateKey = "${product.id}|${initialOffer?.type.orEmpty()}|${initialOffer?.value ?: 0.0}"
+    var enabled by rememberSaveable(stateKey) { mutableStateOf(initialOffer != null) }
+    var typeName by rememberSaveable(stateKey) { mutableStateOf((initialOffer?.offerType() ?: ProductOfferType.PERCENT).name) }
+    val type = runCatching { ProductOfferType.valueOf(typeName) }.getOrDefault(ProductOfferType.PERCENT)
+    var valueText by rememberSaveable(stateKey) {
+        mutableStateOf(initialOffer?.value?.takeIf { it > 0.0 }?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "10")
+    }
+    var labelText by rememberSaveable(stateKey) { mutableStateOf(initialOffer?.label.orEmpty()) }
+    var durationDays by rememberSaveable(stateKey) { mutableIntStateOf(0) } // 0 = sin limite, 1 = hoy, 3 = 3d, 7 = 7d
+    var saveToCatalog by rememberSaveable(stateKey) { mutableStateOf(false) }
 
     val parsedVal = valueText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val endsAtMs = if (durationDays > 0) System.currentTimeMillis() + durationDays.toLong() * 86_400_000L else (initialOffer?.endsAtMs ?: 0L)
@@ -1248,9 +1270,8 @@ private fun InlineSocialOfferDialog(
     } else null
     val previewEff = resolveEffectivePriceForOffer(product.salePrice, candidateOffer)
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = "Oferta: ${product.name}",
@@ -1259,101 +1280,113 @@ private fun InlineSocialOfferDialog(
                 fontSize = 16.sp
             )
         },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
+        content = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.offer_enable_toggle), color = brand.textPrimary, fontWeight = FontWeight.SemiBold)
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+            }
+
+            if (enabled) {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ProductOfferType.entries.forEach { t ->
+                        FilterChip(
+                            selected = type == t,
+                            onClick = { typeName = t.name },
+                            label = { Text(t.label, fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = valueText,
+                    onValueChange = { valueText = it },
+                    label = { Text(stringResource(R.string.offer_value_label)) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                )
+
+                OutlinedTextField(
+                    value = labelText,
+                    onValueChange = { labelText = it.take(32) },
+                    label = { Text(stringResource(R.string.offer_label_hint)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "Sin límite", 1 to "24 hs", 3 to "3 días", 7 to "7 días").forEach { (d, lbl) ->
+                        FilterChip(
+                            selected = durationDays == d,
+                            onClick = { durationDays = d },
+                            label = { Text(lbl, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                if (previewEff.hasActiveOffer) {
+                    Text(
+                        text = stringResource(
+                            R.string.offer_preview_result,
+                            formatCurrency(previewEff.basePrice),
+                            formatCurrency(previewEff.effectivePrice),
+                            previewEff.discountPercent
+                        ),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.offer_invalid_error),
+                        color = brand.errorRed,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { saveToCatalog = false },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(stringResource(R.string.offer_enable_toggle), color = brand.textPrimary, fontWeight = FontWeight.SemiBold)
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    RadioButton(selected = !saveToCatalog, onClick = { saveToCatalog = false })
+                    Text(stringResource(R.string.social_post_offer_scope_post_only), fontSize = 12.5.sp, color = brand.textPrimary)
                 }
-
-                if (enabled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ProductOfferType.entries.forEach { t ->
-                            FilterChip(
-                                selected = type == t,
-                                onClick = { type = t },
-                                label = { Text(t.label, fontSize = 11.5.sp) }
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = valueText,
-                        onValueChange = { valueText = it },
-                        label = { Text(stringResource(R.string.offer_value_label)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = labelText,
-                        onValueChange = { labelText = it.take(32) },
-                        label = { Text(stringResource(R.string.offer_label_hint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(0 to "Sin límite", 1 to "24 hs", 3 to "3 días", 7 to "7 días").forEach { (d, lbl) ->
-                            FilterChip(
-                                selected = durationDays == d,
-                                onClick = { durationDays = d },
-                                label = { Text(lbl, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-
-                    if (previewEff.hasActiveOffer) {
-                        Text(
-                            text = stringResource(
-                                R.string.offer_preview_result,
-                                formatCurrency(previewEff.basePrice),
-                                formatCurrency(previewEff.effectivePrice),
-                                previewEff.discountPercent
-                            ),
-                            color = brand.primaryContent,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.offer_invalid_error),
-                            color = brand.errorRed,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { saveToCatalog = false },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = !saveToCatalog, onClick = { saveToCatalog = false })
-                        Text(stringResource(R.string.social_post_offer_scope_post_only), fontSize = 12.5.sp, color = brand.textPrimary)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { saveToCatalog = true },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = saveToCatalog, onClick = { saveToCatalog = true })
-                        Text(stringResource(R.string.social_post_offer_scope_save_catalog), fontSize = 12.5.sp, color = brand.textPrimary)
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { saveToCatalog = true },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = saveToCatalog, onClick = { saveToCatalog = true })
+                    Text(stringResource(R.string.social_post_offer_scope_save_catalog), fontSize = 12.5.sp, color = brand.textPrimary)
                 }
             }
         },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
             Button(
                 onClick = {
                     val offerToApply = if (!enabled) null else if (previewEff.hasActiveOffer) candidateOffer else return@Button
@@ -1363,12 +1396,7 @@ private fun InlineSocialOfferDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Aplicar", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Aplicar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     )

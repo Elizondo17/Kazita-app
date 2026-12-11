@@ -2,9 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,10 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -36,32 +35,37 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.AccessSolicitud
-import com.example.data.model.KazitaSampleData
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
 import com.example.data.model.StoreSummary
 import com.example.data.model.formatShortDate
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.KazitaFormDialog
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.LocalKazitaBrand
 
 @Composable
@@ -130,6 +134,7 @@ fun ShareKazitaStoreCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StoreSolicitudReviewCard(
     solicitud: AccessSolicitud,
@@ -138,7 +143,7 @@ fun StoreSolicitudReviewCard(
     onReject: () -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var selectedRole by remember(solicitud.id) {
+    var selectedRole by rememberSaveable(solicitud.id) {
         mutableStateOf(allowedRoles.lastOrNull() ?: StoreMemberRole.SELLER)
     }
     Card(
@@ -153,22 +158,23 @@ fun StoreSolicitudReviewCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(solicitud.nombre, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(sanitizeMemberDisplayName(solicitud.nombre, solicitud.correo), color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Text(solicitud.correo, color = brand.textSecondary, fontSize = 12.sp)
             Text(
                 text = "Solicitó el ${formatShortDate(solicitud.fechaMs)} • Código: ${solicitud.codigoTienda}",
                 color = brand.textMuted,
                 fontSize = 11.5.sp
             )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 allowedRoles.forEach { roleOpt ->
                     FilterChip(
                         selected = selectedRole == roleOpt,
                         onClick = { selectedRole = roleOpt },
-                        label = { Text(roleOpt.label, fontSize = 11.5.sp) },
+                        label = { Text(roleOpt.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = brand.primary,
                             selectedLabelColor = brand.onPrimary
@@ -191,7 +197,7 @@ fun StoreSolicitudReviewCard(
                 ) {
                     Icon(Icons.Default.Close, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Rechazar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onApprove(selectedRole) },
@@ -204,7 +210,7 @@ fun StoreSolicitudReviewCard(
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Aceptar (${selectedRole.label})", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Aceptar (${selectedRole.label})", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -300,6 +306,7 @@ fun DiscreetCounterEyeBottomCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TeamMemberDialog(
     initial: StoreMember?,
@@ -309,9 +316,14 @@ fun TeamMemberDialog(
     onSave: (String, String, StoreMemberRole, String, String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var email by remember { mutableStateOf(initial?.email ?: "") }
-    var role by remember {
+    val focusManager = LocalFocusManager.current
+    var name by rememberSaveable(initial?.id) {
+        mutableStateOf(
+            if (initial != null) sanitizeMemberDisplayName(initial.name, initial.email) else ""
+        )
+    }
+    var email by rememberSaveable(initial?.id) { mutableStateOf(initial?.email ?: "") }
+    var role by rememberSaveable(initial?.id, defaultRole) {
         mutableStateOf(
             initial?.role?.takeIf { it in allowedRoles }
                 ?: defaultRole?.takeIf { it in allowedRoles }
@@ -319,12 +331,11 @@ fun TeamMemberDialog(
                 ?: StoreMemberRole.SELLER
         )
     }
-    var phone by remember { mutableStateOf(initial?.whatsappPhone ?: "") }
+    var phone by rememberSaveable(initial?.id) { mutableStateOf(initial?.whatsappPhone ?: "") }
     val preservedCode = remember(initial?.id) { initial?.effectiveSellerCode().orEmpty() }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = when {
@@ -333,82 +344,14 @@ fun TeamMemberDialog(
                     else -> "Nuevo Integrante"
                 },
                 fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
                 color = brand.textPrimary
             )
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre completo") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("member_name_input")
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Correo Google") },
-                    placeholder = { Text(stringResource(R.string.team_member_email_example)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("member_email_input")
-                )
-                Text(
-                    text = stringResource(R.string.team_member_email_google_notice),
-                    color = brand.primaryContent,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .testTag("member_email_google_hint")
-                )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text("WhatsApp personal (opcional, con código de país)") },
-                    placeholder = { Text("+5491155551234") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("member_phone_input")
-                )
-                Text(
-                    text = if (preservedCode.isNotBlank()) {
-                        "Código personal asignado: $preservedCode (solo el dueño puede regenerarlo)."
-                    } else {
-                        "Se generará automáticamente un código personal único al guardar."
-                    },
-                    color = brand.textMuted,
-                    fontSize = 11.5.sp
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    allowedRoles.forEach { r ->
-                        FilterChip(
-                            selected = role == r,
-                            onClick = { role = r },
-                            label = { Text(r.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = brand.primary,
-                                selectedLabelColor = brand.onPrimary
-                            ),
-                            modifier = Modifier.testTag("member_role_chip_${r.name.lowercase()}")
-                        )
-                    }
-                }
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
                 onClick = { onSave(name.trim(), normalizeGoogleEmail(email), role, phone, preservedCode) },
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
@@ -416,13 +359,97 @@ fun TeamMemberDialog(
                     .heightIn(min = 48.dp)
                     .testTag("save_member_dialog_button")
             ) {
-                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Nombre completo") },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("member_name_input")
+        )
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Correo Google") },
+            placeholder = { Text(stringResource(R.string.team_member_email_example)) },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("member_email_input")
+        )
+        Text(
+            text = stringResource(R.string.team_member_email_google_notice),
+            color = brand.primaryContent,
+            fontSize = 11.5.sp,
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .testTag("member_email_google_hint")
+        )
+        OutlinedTextField(
+            value = phone,
+            onValueChange = { phone = it },
+            label = { Text("WhatsApp personal (opcional, con código de país)") },
+            placeholder = { Text("+5491155551234") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Phone,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("member_phone_input")
+        )
+        Text(
+            text = if (preservedCode.isNotBlank()) {
+                "Código personal asignado: $preservedCode (solo el dueño puede regenerarlo)."
+            } else {
+                "Se generará automáticamente un código personal único al guardar."
+            },
+            color = brand.textMuted,
+            fontSize = 11.5.sp
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            allowedRoles.forEach { r ->
+                FilterChip(
+                    selected = role == r,
+                    onClick = { role = r },
+                    label = { Text(r.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier.testTag("member_role_chip_${r.name.lowercase()}")
+                )
+            }
+        }
+    }
 }

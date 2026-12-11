@@ -88,6 +88,9 @@ import com.example.data.model.evaluateDiscountCodeForCart
 import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.resolveSocialStockBadgeText
+import com.example.data.model.StartScreenOption
+import com.example.data.model.isValidEditableMemberName
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.suggestDiscountCodeFromStoreName
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -2419,5 +2422,68 @@ class KazitaAppTest {
         assertTrue(catalogHtml.contains("offerEndsAtMs"))
         assertTrue(catalogHtml.contains("cartPromoCode"))
         assertFalse(catalogHtml.contains("discount_codes"))
+    }
+
+    @Test
+    fun fase1And2_memberNameSanitizationOwnNameEditTodayUnificationAndStartScreenRoleResolution() {
+        // 1) sanitizeMemberDisplayName strips parenthesized & trailing role labels
+        assertEquals("Leo Elizondo", sanitizeMemberDisplayName("Leo Elizondo (Dueño)"))
+        assertEquals("Sofía", extractAttendantFirstName("Sofía (Vendedor)"))
+        assertEquals("Carla Gómez", sanitizeMemberDisplayName("Carla Gómez - Administradora"))
+        assertFalse(isValidEditableMemberName("Leo (Dueño)"))
+        assertFalse(isValidEditableMemberName("Vendedor"))
+        assertTrue(isValidEditableMemberName("Leo Elizondo"))
+
+        // 2) Owner rejects role suffix in own name, accepts clean name, and propagates cleanly
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.updateOwnMemberName("Carla Boutique (Dueña)"))
+        assertTrue(viewModel.updateOwnMemberName("Carla Boutique"))
+        assertEquals("Carla Boutique", viewModel.sessionUser.value?.displayName)
+        assertEquals("Carla Boutique", viewModel.activeStore.value?.ownerName)
+
+        // 3) Unified Today closing calculation reflects a fresh sale immediately
+        val initialTodayTotal = viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)?.totalSold ?: 0.0
+        val prod = viewModel.activeStoreProducts.value.first { it.stock > 0 }
+        val sellerId = viewModel.activeStoreMembers.value.first().id
+        val lineItem = CartLineItem(product = prod, quantity = 1)
+        val recorded = viewModel.completeSale(
+            cartLines = listOf(lineItem),
+            sellerId = sellerId,
+            paymentMethod = SalePaymentMethod.EFECTIVO
+        )
+        assertTrue(recorded)
+        val afterSaleTodayTotal = viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)?.totalSold ?: 0.0
+        assertEquals(initialTodayTotal + lineItem.effectiveUnitPrice(), afterSaleTodayTotal, 0.01)
+
+        // 4) StartScreenOption defaults and role constraints
+        assertEquals(
+            "NEW_SALE",
+            StartScreenOption.resolveTargetTabName(KazitaRole.SELLER, StartScreenOption.AUTO)
+        )
+        assertEquals(
+            "NEW_SALE",
+            StartScreenOption.resolveTargetTabName(KazitaRole.SELLER, StartScreenOption.DASHBOARD)
+        )
+        assertEquals(
+            "CATALOG",
+            StartScreenOption.resolveTargetTabName(KazitaRole.SELLER, StartScreenOption.CATALOG)
+        )
+        assertEquals(
+            "DASHBOARD",
+            StartScreenOption.resolveTargetTabName(KazitaRole.OWNER, StartScreenOption.AUTO)
+        )
+        assertFalse(StartScreenOption.allowedForRole(KazitaRole.SELLER).contains(StartScreenOption.DASHBOARD))
+        assertTrue(StartScreenOption.allowedForRole(KazitaRole.ADMIN).contains(StartScreenOption.DASHBOARD))
+
+        // Setting DASHBOARD for a Seller coerces safely to AUTO
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, KazitaSampleData.SUPERUSER_STORE_ID, "mem_sofia")
+        viewModel.setStartScreenOption(StartScreenOption.DASHBOARD)
+        assertEquals(StartScreenOption.AUTO, viewModel.startScreenOption.value)
+
+        // Owner sets CATALOG and DataStore persists it
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        viewModel.setStartScreenOption(StartScreenOption.CATALOG)
+        assertEquals(StartScreenOption.CATALOG, viewModel.startScreenOption.value)
     }
 }

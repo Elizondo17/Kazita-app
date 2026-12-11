@@ -11,27 +11,38 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -79,26 +90,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.KazitaProduct
@@ -121,8 +141,161 @@ import com.example.ui.theme.WhatsAppGreen
 import com.example.util.ProductColorDetector
 import com.example.util.SaleReceiptGenerator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+fun rememberImeSafeListBottomPadding(extraBottom: Dp = 24.dp): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return navBottom + extraBottom
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.bringIntoViewOnFocus(): Modifier = composed {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    this
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onFocusEvent { focusState ->
+            if (focusState.isFocused) {
+                scope.launch {
+                    bringIntoViewRequester.bringIntoView()
+                    delay(180L)
+                    bringIntoViewRequester.bringIntoView()
+                }
+            }
+        }
+}
+
+@Composable
+fun KazitaFormDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    properties: DialogProperties = DialogProperties(
+        usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false
+    ),
+    buttons: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = properties
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = brand.surface,
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, brand.border),
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp)
+                    ) {
+                        title()
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content
+                    )
+                    HorizontalDivider(
+                        color = brand.border,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = buttons
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun KazitaLogoutConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirmLogout: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        modifier = Modifier.testTag("logout_confirm_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.logout_confirm_title),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.logout_confirm_body),
+                color = brand.textSecondary,
+                fontSize = 13.5.sp
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmLogout,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_logout_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.logout_confirm_action),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_logout_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.logout_cancel_action),
+                    color = brand.textMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    )
+}
 
 @Composable
 fun StoreLogoAvatar(
@@ -193,12 +366,17 @@ fun StoreLogoAvatar(
 fun KazitaTopHeader(
     store: StoreSummary?,
     role: KazitaRole,
+    screenTitle: String = "",
     onOpenMenu: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     onBackToSuperuserPanel: (() -> Unit)? = null,
-    onLogout: () -> Unit
+    onLogout: (() -> Unit)? = null
 ) {
     val brand = LocalKazitaBrand.current
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    val resolvedTitle = screenTitle.trim().ifBlank { store?.name ?: "Kazita" }
+
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = brand.primary,
@@ -206,16 +384,30 @@ fun KazitaTopHeader(
             actionIconContentColor = brand.onPrimary
         ),
         navigationIcon = {
-            if (onOpenMenu != null) {
-                IconButton(
-                    onClick = onOpenMenu,
-                    modifier = Modifier.testTag("header_menu_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Menu,
-                        contentDescription = "Abrir menú lateral",
-                        tint = brand.onPrimary
-                    )
+            when {
+                onBack != null -> {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("header_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Volver",
+                            tint = brand.onPrimary
+                        )
+                    }
+                }
+                onOpenMenu != null -> {
+                    IconButton(
+                        onClick = onOpenMenu,
+                        modifier = Modifier.testTag("header_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = "Abrir menú lateral",
+                            tint = brand.onPrimary
+                        )
+                    }
                 }
             }
         },
@@ -230,85 +422,55 @@ fun KazitaTopHeader(
                         customLogoUri = store.customLogoUri,
                         primaryColor = brand.primary,
                         accentColor = brand.accent,
-                        size = 38.dp
+                        size = 30.dp
                     )
                 } else {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_kazita),
                         contentDescription = "Kazita",
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp)),
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp)),
                         contentScale = ContentScale.Crop
                     )
                 }
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = store?.name ?: "kazita",
-                        color = brand.onPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "kazita",
-                            color = brand.accent,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            text = "• ${role.label}",
-                            color = brand.onPrimary.copy(alpha = 0.82f),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Text(
+                    text = resolvedTitle,
+                    color = brand.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("header_screen_title")
+                )
             }
         },
         actions = {
-            if (onBackToSuperuserPanel != null) {
+            // Superuser Master Panel tiene su propia barra sin menú lateral, conserva el acceso directo con confirmación
+            if (onOpenMenu == null && onBack == null && onLogout != null) {
                 IconButton(
-                    onClick = onBackToSuperuserPanel,
-                    modifier = Modifier.testTag("back_to_superuser_button")
+                    onClick = { showLogoutConfirm = true },
+                    modifier = Modifier.testTag("header_logout_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Volver a Gestión de Plataforma",
+                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                        contentDescription = "Cerrar sesión",
                         tint = brand.onPrimary
                     )
                 }
-            }
-            if (onOpenSettings != null) {
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("header_settings_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Ajustes de Tienda",
-                        tint = brand.onPrimary
-                    )
-                }
-            }
-            IconButton(
-                onClick = onLogout,
-                modifier = Modifier.testTag("header_logout_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                    contentDescription = "Cambiar cuenta o rol",
-                    tint = brand.onPrimary.copy(alpha = 0.88f)
-                )
             }
         }
     )
+
+    if (showLogoutConfirm && onLogout != null) {
+        KazitaLogoutConfirmDialog(
+            onDismiss = { showLogoutConfirm = false },
+            onConfirmLogout = {
+                showLogoutConfirm = false
+                onLogout()
+            }
+        )
+    }
 }
 
 private data class StockBadgeStyle(
@@ -698,9 +860,8 @@ fun ShareReceiptDialog(
     val scope = rememberCoroutineScope()
     var isGeneratingPdf by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -715,123 +876,120 @@ fun ShareReceiptDialog(
                 )
             }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        SaleReceiptGenerator.shareReceiptWhatsappText(context, sale, storeName)
-                        onDismiss()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("receipt_share_whatsapp_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.receipt_share_whatsapp_option),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        Button(
+            onClick = {
+                SaleReceiptGenerator.shareReceiptWhatsappText(context, sale, storeName)
+                onDismiss()
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("receipt_share_whatsapp_button")
+        ) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.receipt_share_whatsapp_option),
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
-                OutlinedButton(
-                    onClick = {
-                        if (!isGeneratingPdf) {
-                            isGeneratingPdf = true
-                            scope.launch {
-                                val res = runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        SaleReceiptGenerator.generateReceiptPdf(context, sale, storeName)
-                                    }
-                                }
-                                isGeneratingPdf = false
-                                res.onSuccess { pdfFile ->
-                                    SaleReceiptGenerator.shareReceiptPdf(context, pdfFile, sale, storeName)
-                                    onDismiss()
-                                }.onFailure { err ->
-                                    Toast.makeText(
-                                        context,
-                                        err.message ?: "No se pudo generar el comprobante PDF.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
+        OutlinedButton(
+            onClick = {
+                if (!isGeneratingPdf) {
+                    isGeneratingPdf = true
+                    scope.launch {
+                        val res = runCatching {
+                            withContext(Dispatchers.IO) {
+                                SaleReceiptGenerator.generateReceiptPdf(context, sale, storeName)
                             }
                         }
-                    },
-                    enabled = !isGeneratingPdf,
-                    border = BorderStroke(1.2.dp, brand.primaryContent.copy(alpha = 0.7f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("receipt_share_pdf_button")
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isGeneratingPdf) "Generando PDF..." else stringResource(R.string.receipt_share_pdf_option),
-                        color = brand.primaryContent,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Surface(
-                    color = brand.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, brand.border)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "${storeName.ifBlank { "Kazita" }} • ${formatDateTimeShort(sale.createdAtMs)}",
-                            color = brand.textSecondary,
-                            fontSize = 11.5.sp
-                        )
-                        if (sale.clientName.isNotBlank()) {
-                            Text(
-                                text = "Cliente: ${sale.clientName}",
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Text(
-                            text = "Total: ${formatCurrency(sale.totalAmount)} (${sale.resolvedPaymentMethod().label})",
-                            color = brand.accent,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
-                        )
-                        val pending = sale.resolvedBalancePending()
-                        if (pending > 0.01) {
-                            Text(
-                                text = "Saldo pendiente: ${formatCurrency(pending)}",
-                                color = StockAmber,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
-                            )
+                        isGeneratingPdf = false
+                        res.onSuccess { pdfFile ->
+                            SaleReceiptGenerator.shareReceiptPdf(context, pdfFile, sale, storeName)
+                            onDismiss()
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.message ?: "No se pudo generar el comprobante PDF.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cerrar", color = brand.textMuted)
+            },
+            enabled = !isGeneratingPdf,
+            border = BorderStroke(1.2.dp, brand.primaryContent.copy(alpha = 0.7f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("receipt_share_pdf_button")
+        ) {
+            Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (isGeneratingPdf) "Generando PDF..." else stringResource(R.string.receipt_share_pdf_option),
+                color = brand.primaryContent,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Surface(
+            color = brand.surfaceVariant,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, brand.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "${storeName.ifBlank { "Kazita" }} • ${formatDateTimeShort(sale.createdAtMs)}",
+                    color = brand.textSecondary,
+                    fontSize = 11.5.sp
+                )
+                if (sale.clientName.isNotBlank()) {
+                    Text(
+                        text = "Cliente: ${sale.clientName}",
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = "Total: ${formatCurrency(sale.totalAmount)} (${sale.resolvedPaymentMethod().label})",
+                    color = brand.accent,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp
+                )
+                val pending = sale.resolvedBalancePending()
+                if (pending > 0.01) {
+                    Text(
+                        text = "Saldo pendiente: ${formatCurrency(pending)}",
+                        color = StockAmber,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -913,9 +1071,10 @@ fun ClientEditorDialog(
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var contact by remember { mutableStateOf(initial?.contact ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
+    val focusManager = LocalFocusManager.current
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var contact by rememberSaveable(initial?.id) { mutableStateOf(initial?.contact ?: "") }
+    var notes by rememberSaveable(initial?.id) { mutableStateOf(initial?.notes ?: "") }
 
     val contactPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickContact()
@@ -970,65 +1129,20 @@ fun ClientEditorDialog(
         }
     }
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = if (initial == null) "Nuevo Cliente" else "Editar Cliente",
                 fontWeight = FontWeight.Bold,
-                color = brand.textPrimary
+                color = brand.textPrimary,
+                fontSize = 18.sp
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { contactPickerLauncher.launch(null) },
-                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("pick_contact_button")
-                ) {
-                    Icon(Icons.Default.Contacts, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Elegir contacto del teléfono", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre del cliente *") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("client_name_input")
-                )
-                OutlinedTextField(
-                    value = contact,
-                    onValueChange = { contact = it },
-                    label = { Text("Teléfono / WhatsApp (opcional)") },
-                    placeholder = { Text("+5491155551234") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("client_contact_input")
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notas / historial (opcional)") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
                 onClick = { onSave(name, contact, notes) },
                 enabled = name.trim().length >= 2,
@@ -1037,17 +1151,85 @@ fun ClientEditorDialog(
                     .heightIn(min = 48.dp)
                     .testTag("save_client_button")
             ) {
-                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
-    )
+    ) {
+        OutlinedButton(
+            onClick = { contactPickerLauncher.launch(null) },
+            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("pick_contact_button")
+        ) {
+            Icon(Icons.Default.Contacts, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Elegir contacto del teléfono",
+                color = brand.primaryContent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Nombre del cliente *") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Next) }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("client_name_input")
+        )
+        OutlinedTextField(
+            value = contact,
+            onValueChange = { contact = it },
+            label = { Text("Teléfono / WhatsApp (opcional)") },
+            placeholder = { Text("+5491155551234") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Phone,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Next) }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("client_contact_input")
+        )
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Notas / historial (opcional)") },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecordSalePaymentDialog(
     sale: KazitaSale,
@@ -1055,102 +1237,38 @@ fun RecordSalePaymentDialog(
     onConfirm: (amount: Double, method: SalePaymentMethod, note: String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val maxPending = sale.resolvedBalancePending()
-    var amountText by remember(sale.id, maxPending) {
+    var amountText by rememberSaveable(sale.id, maxPending) {
         mutableStateOf(
             if (maxPending % 1.0 == 0.0) maxPending.toInt().toString() else maxPending.toString()
         )
     }
-    var selectedMethod by remember(sale.id) { mutableStateOf(sale.resolvedPaymentMethod()) }
-    var note by remember { mutableStateOf("") }
+    var selectedMethodName by rememberSaveable(sale.id) {
+        mutableStateOf(sale.resolvedPaymentMethod().name)
+    }
+    val selectedMethod = runCatching { SalePaymentMethod.valueOf(selectedMethodName) }
+        .getOrDefault(sale.resolvedPaymentMethod())
+    var note by rememberSaveable(sale.id) { mutableStateOf("") }
 
     val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
     val isValidAmount = parsedAmount > 0.01 && parsedAmount <= maxPending + 0.01
     val allocation = computePartialPaymentAllocation(maxPending, parsedAmount)
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = stringResource(R.string.collection_dialog_title),
                 fontWeight = FontWeight.Bold,
-                color = brand.textPrimary
+                color = brand.textPrimary,
+                fontSize = 18.sp
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = buildString {
-                        if (sale.clientName.isNotBlank()) append(sale.clientName).append(" • ")
-                        append(sale.shortReceiptCode())
-                        append(" • Pendiente: ")
-                        append(formatCurrency(maxPending))
-                    },
-                    color = brand.textSecondary,
-                    fontSize = 12.5.sp
-                )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text(stringResource(R.string.collection_amount_label)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    isError = amountText.isNotBlank() && !isValidAmount,
-                    supportingText = if (parsedAmount > maxPending + 0.01) {
-                        { Text("No podés cobrar más que el saldo (${formatCurrency(maxPending)}).", color = brand.errorRed) }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("collection_amount_input")
-                )
-                PartialPaymentAllocationBanner(
-                    allocation = allocation,
-                    paidLabel = "Abono actual",
-                    remainingLabel = "Saldo restante"
-                )
-                Text(
-                    text = stringResource(R.string.sale_payment_method_label),
-                    color = brand.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    SalePaymentMethod.entries.forEach { method ->
-                        FilterChip(
-                            selected = selectedMethod == method,
-                            onClick = { selectedMethod = method },
-                            label = { Text(method.label, fontSize = 11.5.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = brand.primary,
-                                selectedLabelColor = brand.onPrimary
-                            ),
-                            modifier = Modifier.testTag("collection_method_${method.name.lowercase()}")
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text(stringResource(R.string.collection_note_label)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("collection_note_input")
-                )
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
                 onClick = { onConfirm(parsedAmount.coerceAtMost(maxPending), selectedMethod, note) },
                 enabled = isValidAmount,
@@ -1162,16 +1280,91 @@ fun RecordSalePaymentDialog(
                 Text(
                     text = stringResource(R.string.collection_confirm_button),
                     color = brand.onAccent,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+        }
+    ) {
+        Text(
+            text = buildString {
+                if (sale.clientName.isNotBlank()) append(sale.clientName).append(" • ")
+                append(sale.shortReceiptCode())
+                append(" • Pendiente: ")
+                append(formatCurrency(maxPending))
+            },
+            color = brand.textSecondary,
+            fontSize = 12.5.sp
+        )
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = { Text(stringResource(R.string.collection_amount_label)) },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Next) }
+            ),
+            singleLine = true,
+            isError = amountText.isNotBlank() && !isValidAmount,
+            supportingText = if (parsedAmount > maxPending + 0.01) {
+                { Text("No podés cobrar más que el saldo (${formatCurrency(maxPending)}).", color = brand.errorRed) }
+            } else null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("collection_amount_input")
+        )
+        PartialPaymentAllocationBanner(
+            allocation = allocation,
+            paidLabel = "Abono actual",
+            remainingLabel = "Saldo restante"
+        )
+        Text(
+            text = stringResource(R.string.sale_payment_method_label),
+            color = brand.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.5.sp
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SalePaymentMethod.entries.forEach { method ->
+                FilterChip(
+                    selected = selectedMethod == method,
+                    onClick = { selectedMethodName = method.name },
+                    label = { Text(method.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier.testTag("collection_method_${method.name.lowercase()}")
+                )
             }
         }
-    )
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text(stringResource(R.string.collection_note_label)) },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("collection_note_input")
+        )
+    }
 }
 
 @Composable
@@ -1189,9 +1382,8 @@ fun SalePaymentsHistoryDialog(
             .map { it.voidedPaymentId }
             .toSet()
     }
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = "${stringResource(R.string.sale_payments_history_title)} • ${sale.shortReceiptCode()}",
@@ -1200,96 +1392,94 @@ fun SalePaymentsHistoryDialog(
                 fontSize = 16.sp
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Total: ${formatCurrency(sale.totalAmount)} • Pagado: ${formatCurrency(sale.resolvedAmountPaid())} • Saldo: ${formatCurrency(sale.resolvedBalancePending())}",
-                    color = brand.textSecondary,
-                    fontSize = 12.sp
-                )
-                if (payments.isEmpty()) {
-                    Text(
-                        text = "Sin cobros adicionales registrados todavía.",
-                        color = brand.textMuted,
-                        fontSize = 12.5.sp
-                    )
-                } else {
-                    payments.forEach { p ->
-                        val isVoided = p.id in voidedIds
-                        Surface(
-                            color = brand.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, brand.border)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = when {
-                                            p.isVoidEntry -> "Anulación (-${formatCurrency(p.amount)})"
-                                            isVoided -> "${formatCurrency(p.amount)} • Anulado"
-                                            else -> "${formatCurrency(p.amount)} • ${p.paymentMethod.label}"
-                                        },
-                                        color = if (p.isVoidEntry || isVoided) brand.errorRed else brand.positiveGreen,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text(
-                                        text = formatDateTimeShort(p.createdAtMs) +
-                                            if (p.note.isNotBlank()) " • ${p.note}" else "",
-                                        color = brand.textMuted,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                                if (canVoid && !p.isVoidEntry && !isVoided) {
-                                    TextButton(
-                                        onClick = { onVoidPayment(p) },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("void_payment_${p.id}")
-                                    ) {
-                                        Icon(Icons.Default.Undo, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = stringResource(R.string.sale_void_collection_button),
-                                            color = brand.errorRed,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             if (sale.resolvedBalancePending() > 0.01) {
                 Button(
                     onClick = onRecordNewPayment,
                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(stringResource(R.string.sale_record_collection_button), color = brand.onAccent, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = stringResource(R.string.sale_record_collection_button),
+                        color = brand.onAccent,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cerrar", color = brand.textMuted)
+        }
+    ) {
+        Text(
+            text = "Total: ${formatCurrency(sale.totalAmount)} • Pagado: ${formatCurrency(sale.resolvedAmountPaid())} • Saldo: ${formatCurrency(sale.resolvedBalancePending())}",
+            color = brand.textSecondary,
+            fontSize = 12.sp
+        )
+        if (payments.isEmpty()) {
+            Text(
+                text = "Sin cobros adicionales registrados todavía.",
+                color = brand.textMuted,
+                fontSize = 12.5.sp
+            )
+        } else {
+            payments.forEach { p ->
+                val isVoided = p.id in voidedIds
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, brand.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = when {
+                                    p.isVoidEntry -> "Anulación (-${formatCurrency(p.amount)})"
+                                    isVoided -> "${formatCurrency(p.amount)} • Anulado"
+                                    else -> "${formatCurrency(p.amount)} • ${p.paymentMethod.label}"
+                                },
+                                color = if (p.isVoidEntry || isVoided) brand.errorRed else brand.positiveGreen,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = formatDateTimeShort(p.createdAtMs) +
+                                    if (p.note.isNotBlank()) " • ${p.note}" else "",
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (canVoid && !p.isVoidEntry && !isVoided) {
+                            TextButton(
+                                onClick = { onVoidPayment(p) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("void_payment_${p.id}")
+                            ) {
+                                Icon(Icons.Default.Undo, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.sale_void_collection_button),
+                                    color = brand.errorRed,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
-    )
+    }
 }
 

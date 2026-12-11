@@ -22,14 +22,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -49,15 +48,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,8 +74,10 @@ import com.example.data.model.SellerCommission
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.resolveEffectivePriceForOffer
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.util.ProductColorDetector
 import kotlinx.coroutines.launch
@@ -101,42 +107,48 @@ fun ProductEditorDialog(
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "General") }
-    var stockText by remember { mutableStateOf((initial?.stock ?: 10).toString()) }
-    var minStockText by remember { mutableStateOf((initial?.minStock ?: 3).toString()) }
-    var salePriceText by remember { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
-    var unitCostText by remember { mutableStateOf(initial?.unitCost?.toInt()?.toString() ?: "") }
-    var commissionEnabled by remember { mutableStateOf(initial?.commission?.enabled ?: ((initial?.fixedSellerProfit ?: 0.0) > 0.0)) }
-    var commissionType by remember {
+    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var category by rememberSaveable(initial?.id) { mutableStateOf(initial?.category ?: "General") }
+    var stockText by rememberSaveable(initial?.id) { mutableStateOf((initial?.stock ?: 10).toString()) }
+    var minStockText by rememberSaveable(initial?.id) { mutableStateOf((initial?.minStock ?: 3).toString()) }
+    var salePriceText by rememberSaveable(initial?.id) { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
+    var unitCostText by rememberSaveable(initial?.id) { mutableStateOf(initial?.unitCost?.toInt()?.toString() ?: "") }
+    var commissionEnabled by rememberSaveable(initial?.id) {
+        mutableStateOf(initial?.commission?.enabled ?: ((initial?.fixedSellerProfit ?: 0.0) > 0.0))
+    }
+    var commissionType by rememberSaveable(initial?.id) {
         mutableStateOf(
             if (initial?.commission?.isPercent == true) CommissionType.PERCENT else CommissionType.FIXED
         )
     }
-    var commissionValueText by remember {
+    var commissionValueText by rememberSaveable(initial?.id) {
         val raw = initial?.commission?.value?.takeIf { it > 0.0 } ?: initial?.fixedSellerProfit ?: 0.0
         mutableStateOf(
             if (raw <= 0.0) "" else if (raw % 1.0 == 0.0) raw.toInt().toString() else raw.toString()
         )
     }
-    var photoUrl by remember { mutableStateOf(initial?.photoUrl ?: "") }
-    var detectedColors by remember { mutableStateOf(initial?.detectedColors ?: emptyList()) }
-    var customColorInput by remember { mutableStateOf("") }
-    var visible by remember { mutableStateOf(initial?.visible ?: true) }
-    var allowPreOrder by remember { mutableStateOf(initial?.allowPreOrderWithoutStock ?: false) }
-    var preOrderDepositText by remember { mutableStateOf(initial?.preOrderDepositAmount?.toString() ?: "") }
+    var photoUrl by rememberSaveable(initial?.id) { mutableStateOf(initial?.photoUrl ?: "") }
+    var detectedColors by rememberSaveable(initial?.id) { mutableStateOf(initial?.detectedColors ?: emptyList()) }
+    var customColorInput by rememberSaveable(initial?.id) { mutableStateOf("") }
+    var visible by rememberSaveable(initial?.id) { mutableStateOf(initial?.visible ?: true) }
+    var allowPreOrder by rememberSaveable(initial?.id) { mutableStateOf(initial?.allowPreOrderWithoutStock ?: false) }
+    var preOrderDepositText by rememberSaveable(initial?.id) { mutableStateOf(initial?.preOrderDepositAmount?.toString() ?: "") }
     var detectingColors by remember { mutableStateOf(false) }
 
-    var offerEnabled by remember { mutableStateOf(initial?.offer != null && initial.offer.value > 0.0) }
-    var offerType by remember { mutableStateOf(initial?.offer?.offerType() ?: ProductOfferType.PERCENT) }
-    var offerValueText by remember {
+    var offerEnabled by rememberSaveable(initial?.id) { mutableStateOf(initial?.offer != null && initial.offer.value > 0.0) }
+    var offerType by rememberSaveable(initial?.id) { mutableStateOf(initial?.offer?.offerType() ?: ProductOfferType.PERCENT) }
+    var offerValueText by rememberSaveable(initial?.id) {
         val raw = initial?.offer?.value ?: 0.0
         mutableStateOf(if (raw <= 0.0) "" else if (raw % 1.0 == 0.0) raw.toInt().toString() else raw.toString())
     }
-    var offerLabel by remember { mutableStateOf(initial?.offer?.label.orEmpty()) }
-    var offerEndsAtMs by remember { mutableStateOf(initial?.offer?.endsAtMs ?: 0L) }
+    var offerLabel by rememberSaveable(initial?.id) { mutableStateOf(initial?.offer?.label.orEmpty()) }
+    var offerEndsAtMs by rememberSaveable(initial?.id) { mutableStateOf(initial?.offer?.endsAtMs ?: 0L) }
+    var selectedDurationDays by rememberSaveable(initial?.id) {
+        mutableStateOf<Int?>(if ((initial?.offer?.endsAtMs ?: 0L) == 0L) 0 else null)
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -157,21 +169,73 @@ fun ProductEditorDialog(
         }
     }
 
-    AlertDialog(
+    val currentSalePrice = salePriceText.toDoubleOrNull() ?: 0.0
+    val currentOfferVal = offerValueText.toDoubleOrNull() ?: 0.0
+    val builtOfferCandidate = if (offerEnabled && currentOfferVal > 0.0) {
+        ProductOffer(
+            type = offerType.name,
+            value = currentOfferVal,
+            endsAtMs = offerEndsAtMs,
+            label = offerLabel.trim()
+        )
+    } else null
+    val isOfferValidOrDisabled = !offerEnabled || resolveEffectivePriceForOffer(currentSalePrice, builtOfferCandidate).hasActiveOffer
+
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Text(
                 text = if (initial == null) "Nuevo Producto" else "Editar Producto",
                 fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
                 color = brand.textPrimary
             )
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = {
+                    val safeUnitCost = unitCostText.toDoubleOrNull() ?: 0.0
+                    val safeCommValue = commissionValueText.toDoubleOrNull() ?: 0.0
+                    val builtCommission = SellerCommission(
+                        type = commissionType.name,
+                        value = if (commissionEnabled) safeCommValue.coerceAtLeast(0.0) else 0.0,
+                        enabled = commissionEnabled && safeCommValue > 0.0
+                    )
+                    val resolvedFixedProfit = if (!builtCommission.enabled) {
+                        0.0
+                    } else if (builtCommission.isPercent) {
+                        (safeUnitCost * builtCommission.value / 100.0).coerceAtLeast(0.0)
+                    } else {
+                        builtCommission.value.coerceAtLeast(0.0)
+                    }
+                    onSave(
+                        name,
+                        category,
+                        stockText.toIntOrNull() ?: 0,
+                        minStockText.toIntOrNull() ?: 3,
+                        currentSalePrice,
+                        safeUnitCost,
+                        resolvedFixedProfit,
+                        photoUrl,
+                        detectedColors,
+                        visible,
+                        allowPreOrder,
+                        preOrderDepositText.toDoubleOrNull() ?: 0.0,
+                        builtCommission,
+                        if (offerEnabled) builtOfferCandidate else null
+                    )
+                },
+                enabled = isOfferValidOrDisabled,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
+                Text("Guardar Cambios", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
                 val liveStock = stockText.toIntOrNull() ?: initial?.stock ?: 0
                 val liveMinStock = minStockText.toIntOrNull() ?: initial?.minStock ?: 3
                 Row(
@@ -248,8 +312,17 @@ fun ProductEditorDialog(
                     value = photoUrl,
                     onValueChange = { photoUrl = it },
                     label = { Text("URL o foto del producto (opcional)") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
 
                 Text(
@@ -294,8 +367,24 @@ fun ProductEditorDialog(
                         value = customColorInput,
                         onValueChange = { customColorInput = it.take(20) },
                         label = { Text("Agregar color (ej: Coral)") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val clean = customColorInput.trim()
+                                if (clean.isNotBlank() && detectedColors.size < 6 && detectedColors.none { it.equals(clean, ignoreCase = true) }) {
+                                    detectedColors = detectedColors + clean
+                                    customColorInput = ""
+                                }
+                                focusManager.clearFocus()
+                            }
+                        ),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
                     )
                     IconButton(
                         onClick = {
@@ -315,49 +404,99 @@ fun ProductEditorDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Nombre del producto") },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },
                     label = { Text("Categoría") },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = stockText,
                         onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
                         label = { Text("Stock actual") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Right) }
+                        ),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
                     )
                     OutlinedTextField(
                         value = minStockText,
                         onValueChange = { minStockText = it.filter { ch -> ch.isDigit() } },
                         label = { Text("Stock mín.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
                     )
                 }
                 OutlinedTextField(
                     value = salePriceText,
                     onValueChange = { salePriceText = it.filter { ch -> ch.isDigit() || ch == '.' } },
                     label = { Text("Precio de venta ($)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
                 OutlinedTextField(
                     value = unitCostText,
                     onValueChange = { unitCostText = it.filter { ch -> ch.isDigit() || ch == '.' } },
                     label = { Text("Costo base unitario ($) — privado dueño/admin") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                 )
 
                 Surface(
@@ -387,12 +526,15 @@ fun ProductEditorDialog(
                             )
                         }
                         if (commissionEnabled) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 CommissionType.entries.forEach { cType ->
                                     FilterChip(
                                         selected = commissionType == cType,
                                         onClick = { commissionType = cType },
-                                        label = { Text(cType.label, fontSize = 12.sp) },
+                                        label = { Text(cType.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = brand.primary,
                                             selectedLabelColor = brand.onPrimary
@@ -409,10 +551,17 @@ fun ProductEditorDialog(
                                         if (commissionType == CommissionType.PERCENT) "Porcentaje (%)" else "Monto fijo ($)"
                                     )
                                 },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { focusManager.clearFocus() }
+                                ),
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
                                     .testTag("product_commission_value_input")
                             )
                             val unitCostVal = unitCostText.toDoubleOrNull() ?: 0.0
@@ -485,9 +634,17 @@ fun ProductEditorDialog(
                                     value = preOrderDepositText,
                                     onValueChange = { preOrderDepositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
                                     label = { Text("Seña para encargo ($) — opcional") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { focusManager.clearFocus() }
+                                    ),
                                     singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .bringIntoViewOnFocus()
                                 )
                             }
                         } else {
@@ -535,7 +692,7 @@ fun ProductEditorDialog(
                                     FilterChip(
                                         selected = offerType == oType,
                                         onClick = { offerType = oType },
-                                        label = { Text(oType.label, fontSize = 11.5.sp) },
+                                        label = { Text(oType.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = brand.primary,
                                             selectedLabelColor = brand.onPrimary
@@ -548,19 +705,34 @@ fun ProductEditorDialog(
                                 value = offerValueText,
                                 onValueChange = { offerValueText = it.filter { ch -> ch.isDigit() || ch == '.' } },
                                 label = { Text(stringResource(R.string.offer_value_label)) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                ),
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
                                     .testTag("product_offer_value_input")
                             )
                             OutlinedTextField(
                                 value = offerLabel,
                                 onValueChange = { offerLabel = it.take(36) },
                                 label = { Text(stringResource(R.string.offer_label_hint)) },
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { focusManager.clearFocus() }
+                                ),
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
                                     .testTag("product_offer_label_input")
                             )
                             Text(
@@ -581,12 +753,18 @@ fun ProductEditorDialog(
                                     7 to "7 días",
                                     15 to "15 días"
                                 ).forEach { (days, label) ->
+                                    val isChipSelected = if (days == 0) {
+                                        offerEndsAtMs == 0L
+                                    } else {
+                                        selectedDurationDays == days && offerEndsAtMs > 0L
+                                    }
                                     FilterChip(
-                                        selected = (days == 0 && offerEndsAtMs == 0L) || (days > 0 && offerEndsAtMs > 0L),
+                                        selected = isChipSelected,
                                         onClick = {
+                                            selectedDurationDays = days
                                             offerEndsAtMs = if (days == 0) 0L else System.currentTimeMillis() + days.toLong() * 86_400_000L
                                         },
-                                        label = { Text(label, fontSize = 11.sp) }
+                                        label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) }
                                     )
                                 }
                             }
@@ -623,65 +801,5 @@ fun ProductEditorDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            val currentSalePrice = salePriceText.toDoubleOrNull() ?: 0.0
-            val currentOfferVal = offerValueText.toDoubleOrNull() ?: 0.0
-            val builtOfferCandidate = if (offerEnabled && currentOfferVal > 0.0) {
-                ProductOffer(
-                    type = offerType.name,
-                    value = currentOfferVal,
-                    endsAtMs = offerEndsAtMs,
-                    label = offerLabel.trim()
-                )
-            } else null
-            val isOfferValidOrDisabled = !offerEnabled || resolveEffectivePriceForOffer(currentSalePrice, builtOfferCandidate).hasActiveOffer
-
-            Button(
-                onClick = {
-                    val safeUnitCost = unitCostText.toDoubleOrNull() ?: 0.0
-                    val safeCommValue = commissionValueText.toDoubleOrNull() ?: 0.0
-                    val builtCommission = SellerCommission(
-                        type = commissionType.name,
-                        value = if (commissionEnabled) safeCommValue.coerceAtLeast(0.0) else 0.0,
-                        enabled = commissionEnabled && safeCommValue > 0.0
-                    )
-                    val resolvedFixedProfit = if (!builtCommission.enabled) {
-                        0.0
-                    } else if (builtCommission.isPercent) {
-                        (safeUnitCost * builtCommission.value / 100.0).coerceAtLeast(0.0)
-                    } else {
-                        builtCommission.value.coerceAtLeast(0.0)
-                    }
-                    onSave(
-                        name,
-                        category,
-                        stockText.toIntOrNull() ?: 0,
-                        minStockText.toIntOrNull() ?: 3,
-                        currentSalePrice,
-                        safeUnitCost,
-                        resolvedFixedProfit,
-                        photoUrl,
-                        detectedColors,
-                        visible,
-                        allowPreOrder,
-                        preOrderDepositText.toDoubleOrNull() ?: 0.0,
-                        builtCommission,
-                        if (offerEnabled) builtOfferCandidate else null
-                    )
-                },
-                enabled = isOfferValidOrDisabled,
-                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Guardar Cambios", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
-            }
-        }
-    )
+    }
 }

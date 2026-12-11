@@ -7,24 +7,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -69,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,9 +80,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,6 +93,7 @@ import com.example.R
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
 import com.example.data.model.SolicitudActionRetryState
+import com.example.data.model.StartScreenOption
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
@@ -94,11 +102,15 @@ import com.example.data.model.buildTeamInviteWhatsappMessage
 import com.example.data.model.buildTeamInviteWhatsappUrl
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.isValidEditableMemberName
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openBatteryOptimizationSettings
 import com.example.ui.components.openSafeExternalUrl
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.sharePlainText
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.LocalKazitaBrand
@@ -107,6 +119,7 @@ import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StoreSettingsScreen(
     viewModel: KazitaViewModel
@@ -119,6 +132,7 @@ fun StoreSettingsScreen(
     val pendingStoreSolicitudes by viewModel.pendingStoreSolicitudes.collectAsState()
     val fontScaleLevel by viewModel.fontScaleLevel.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
+    val startScreenOption by viewModel.startScreenOption.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingMemberInvite by viewModel.pendingMemberInvite.collectAsState()
@@ -134,25 +148,35 @@ fun StoreSettingsScreen(
         it.email.equals(session?.email, ignoreCase = true) || it.id == session?.activeMemberId
     }
 
-    var myWhatsapp by remember(myMemberProfile?.id, myMemberProfile?.whatsappPhone) {
+    val focusManager = LocalFocusManager.current
+    val myDisplayNameInitial = remember(myMemberProfile?.id, myMemberProfile?.name, session?.displayName, session?.email) {
+        sanitizeMemberDisplayName(
+            rawName = myMemberProfile?.name?.takeIf { it.isNotBlank() } ?: session?.displayName.orEmpty(),
+            fallback = session?.email.orEmpty()
+        )
+    }
+    var myNameInput by rememberSaveable(myMemberProfile?.id, myDisplayNameInitial) {
+        mutableStateOf(myDisplayNameInitial)
+    }
+    var myWhatsapp by rememberSaveable(myMemberProfile?.id, myMemberProfile?.whatsappPhone) {
         mutableStateOf(myMemberProfile?.whatsappPhone.orEmpty())
     }
-    var superuserWaInput by remember(superuserWhatsapp) {
+    var superuserWaInput by rememberSaveable(superuserWhatsapp) {
         mutableStateOf(superuserWhatsapp)
     }
-    var myShowContactInCatalog by remember(myMemberProfile?.id, myMemberProfile?.showContactInCatalog) {
+    var myShowContactInCatalog by rememberSaveable(myMemberProfile?.id, myMemberProfile?.showContactInCatalog) {
         mutableStateOf(myMemberProfile?.showContactInCatalog ?: false)
     }
-    var myHideProfitInUi by remember(myMemberProfile?.id, myMemberProfile?.hideProfitInUi) {
+    var myHideProfitInUi by rememberSaveable(myMemberProfile?.id, myMemberProfile?.hideProfitInUi) {
         mutableStateOf(myMemberProfile?.hideProfitInUi ?: false)
     }
-    var storeName by remember(currentStore.id) { mutableStateOf(currentStore.name) }
-    var logoPresetId by remember(currentStore.id) { mutableStateOf(currentStore.logoPresetId) }
-    var customLogoUri by remember(currentStore.id) { mutableStateOf(currentStore.customLogoUri) }
-    var paletteId by remember(currentStore.id) { mutableStateOf(currentStore.paletteId) }
-    var primaryHex by remember(currentStore.id) { mutableLongStateOf(currentStore.primaryColorHex) }
-    var accentHex by remember(currentStore.id) { mutableLongStateOf(currentStore.accentColorHex) }
-    var useLogoColors by remember(currentStore.id) { mutableStateOf(currentStore.useLogoColors) }
+    var storeName by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.name) }
+    var logoPresetId by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.logoPresetId) }
+    var customLogoUri by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.customLogoUri) }
+    var paletteId by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.paletteId) }
+    var primaryHex by rememberSaveable(currentStore.id) { mutableLongStateOf(currentStore.primaryColorHex) }
+    var accentHex by rememberSaveable(currentStore.id) { mutableLongStateOf(currentStore.accentColorHex) }
+    var useLogoColors by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.useLogoColors) }
 
     var showMemberDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<StoreMember?>(null) }
@@ -188,8 +212,14 @@ fun StoreSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
+            .imePadding()
             .testTag("settings_lazy_column"),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Light / Dark Appearance Mode (All roles)
@@ -221,11 +251,10 @@ fun StoreSettingsScreen(
                             fontSize = 15.5.sp
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ThemeMode.entries.forEach { mode ->
                             val selected = themeMode == mode
@@ -249,13 +278,116 @@ fun StoreSettingsScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
-                                label = { Text(mode.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = brand.primary,
                                     selectedLabelColor = brand.onPrimary,
                                     selectedLeadingIconColor = brand.onPrimary
                                 ),
                                 modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1b. Mi cuenta: Nombre editable visible en el catálogo, menú y comprobantes (sin roles ni paréntesis)
+        if (session != null) {
+            item {
+                val cleanedPreview = sanitizeMemberDisplayName(myNameInput)
+                val isValidName = isValidEditableMemberName(myNameInput)
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("my_account_name_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonOutline,
+                                contentDescription = null,
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.my_name_section_title),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.my_name_field_hint),
+                            color = brand.textMuted,
+                            fontSize = 12.sp
+                        )
+                        OutlinedTextField(
+                            value = myNameInput,
+                            onValueChange = { myNameInput = it },
+                            label = { Text(stringResource(R.string.my_name_field_label)) },
+                            isError = myNameInput.isNotBlank() && !isValidName,
+                            supportingText = if (myNameInput.isNotBlank() && !isValidName) {
+                                { Text(stringResource(R.string.my_name_invalid_error), color = brand.errorRed, fontSize = 11.sp) }
+                            } else null,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    if (viewModel.updateOwnMemberName(myNameInput)) {
+                                        myNameInput = sanitizeMemberDisplayName(myNameInput)
+                                    }
+                                }
+                            ),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewOnFocus()
+                                .testTag("my_name_input")
+                        )
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                if (viewModel.updateOwnMemberName(myNameInput)) {
+                                    myNameInput = cleanedPreview
+                                }
+                            },
+                            enabled = isValidName,
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_my_name_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.my_name_save_button),
+                                color = brand.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -336,10 +468,17 @@ fun StoreSettingsScreen(
                             supportingText = phoneErrorMsg?.let { msg ->
                                 { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
                             },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { focusManager.clearFocus() }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewOnFocus()
                                 .testTag("my_whatsapp_input")
                         )
                         Surface(
@@ -426,6 +565,7 @@ fun StoreSettingsScreen(
                         }
                         Button(
                             onClick = {
+                                focusManager.clearFocus()
                                 viewModel.updateOwnWhatsappPhone(myWhatsapp)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
@@ -437,7 +577,7 @@ fun StoreSettingsScreen(
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Guardar WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("Guardar WhatsApp", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -519,14 +659,24 @@ fun StoreSettingsScreen(
                             supportingText = superWaError?.let { msg ->
                                 { Text(msg, color = brand.errorRed, fontSize = 11.sp) }
                             },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { focusManager.clearFocus() }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewOnFocus()
                                 .testTag("superuser_whatsapp_input")
                         )
                         Button(
-                            onClick = { viewModel.saveSuperuserWhatsapp(superuserWaInput) },
+                            onClick = {
+                                focusManager.clearFocus()
+                                viewModel.saveSuperuserWhatsapp(superuserWaInput)
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -536,7 +686,13 @@ fun StoreSettingsScreen(
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Guardar WhatsApp de Soporte", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Guardar WhatsApp de Soporte",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -672,13 +828,27 @@ fun StoreSettingsScreen(
                             value = storeName,
                             onValueChange = { storeName = it },
                             label = { Text("Nombre editable del comercio") },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    viewModel.updateStoreName(storeName)
+                                }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewOnFocus()
                                 .testTag("settings_store_name_input")
                         )
                         Button(
-                            onClick = { viewModel.updateStoreName(storeName) },
+                            onClick = {
+                                focusManager.clearFocus()
+                                viewModel.updateStoreName(storeName)
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = previewPrimary),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -696,7 +866,9 @@ fun StoreSettingsScreen(
                             Text(
                                 text = "Guardar Nombre",
                                 color = LogoColorExtractor.contrastingContentColor(previewPrimary),
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -762,11 +934,10 @@ fun StoreSettingsScreen(
                         }
 
                         Text("Logos de ejemplo:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             StoreLogoPreset.entries.forEach { preset ->
                                 val selected = customLogoUri.isBlank() && logoPresetId == preset.id
@@ -780,7 +951,7 @@ fun StoreSettingsScreen(
                                             accentHex = preset.defaultAccentHex
                                         }
                                     },
-                                    label = { Text(preset.label, fontSize = 11.5.sp) },
+                                    label = { Text(preset.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = previewPrimary,
                                         selectedLabelColor = LogoColorExtractor.contrastingContentColor(previewPrimary)
@@ -1008,22 +1179,102 @@ fun StoreSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.5.sp
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FontScaleLevel.entries.forEach { level ->
                             FilterChip(
                                 selected = fontScaleLevel == level,
                                 onClick = { viewModel.setFontScaleLevel(level) },
-                                label = { Text(level.label, fontSize = 12.sp) },
+                                label = { Text(level.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = brand.primary,
                                     selectedLabelColor = brand.onPrimary
                                 )
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7b. Pantalla de inicio (DataStore, respetando rol)
+        if (session != null) {
+            item {
+                val allowedOptions = StartScreenOption.allowedForRole(session!!.role)
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("start_screen_settings_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Home,
+                                contentDescription = null,
+                                tint = brand.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.start_screen_section_title),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.5.sp
+                            )
+                        }
+                        Text(
+                            text = if (isAdmin) {
+                                stringResource(R.string.start_screen_hint_manager)
+                            } else {
+                                stringResource(R.string.start_screen_hint_seller)
+                            },
+                            color = brand.textMuted,
+                            fontSize = 12.sp
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            allowedOptions.forEach { option ->
+                                val chipLabel = when (option) {
+                                    StartScreenOption.AUTO -> if (isAdmin) {
+                                        stringResource(R.string.start_screen_auto_manager)
+                                    } else {
+                                        stringResource(R.string.start_screen_auto_seller)
+                                    }
+                                    else -> option.label
+                                }
+                                FilterChip(
+                                    selected = startScreenOption == option,
+                                    onClick = { viewModel.setStartScreenOption(option) },
+                                    label = {
+                                        Text(
+                                            text = chipLabel,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("start_screen_chip_${option.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -1264,12 +1515,27 @@ fun StoreSettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(member.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                val cleanMemberName = sanitizeMemberDisplayName(member.name, member.email)
+                                Text(cleanMemberName, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                                Surface(
+                                    color = brand.primary.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = member.role.label,
+                                        color = brand.primaryContent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Surface(
                                     color = if (member.active) brand.positiveGreen.copy(alpha = 0.14f) else brand.errorRed.copy(alpha = 0.14f),
                                     shape = RoundedCornerShape(6.dp)
@@ -1279,12 +1545,14 @@ fun StoreSettingsScreen(
                                         color = if (member.active) brand.positiveGreen else brand.errorRed,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                                 if (isPrimaryOwner) {
                                     Surface(
-                                        color = brand.primary.copy(alpha = 0.14f),
+                                        color = brand.accent.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(6.dp),
                                         modifier = Modifier.testTag("primary_owner_badge_${member.id}")
                                     ) {
@@ -1296,21 +1564,23 @@ fun StoreSettingsScreen(
                                             Icon(
                                                 imageVector = Icons.Default.Star,
                                                 contentDescription = null,
-                                                tint = brand.primaryContent,
+                                                tint = brand.accent,
                                                 modifier = Modifier.size(11.dp)
                                             )
                                             Text(
                                                 text = stringResource(R.string.team_primary_owner_badge),
-                                                color = brand.primaryContent,
+                                                color = brand.accent,
                                                 fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
                                 }
                             }
                             Text(
-                                text = "${member.role.label} • WhatsApp: ${member.whatsappPhone.ifBlank { "Sin definir" }}",
+                                text = "WhatsApp: ${member.whatsappPhone.ifBlank { "Sin definir" }}",
                                 color = brand.textSecondary,
                                 fontSize = 12.sp
                             )
@@ -1348,14 +1618,22 @@ fun StoreSettingsScreen(
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Regenerar código personal", color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Regenerar código personal",
+                                color = brand.primaryContent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
 
                     if (canToggleThisMember || canRemoveThisMember) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (canToggleThisMember) {
                                 OutlinedButton(
@@ -1366,7 +1644,6 @@ fun StoreSettingsScreen(
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("toggle_member_${member.id}")
                                 ) {
@@ -1381,7 +1658,9 @@ fun StoreSettingsScreen(
                                         text = if (member.active) "Desactivar" else "Reactivar",
                                         color = if (member.active) brand.accent else brand.positiveGreen,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -1391,7 +1670,6 @@ fun StoreSettingsScreen(
                                     border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("remove_member_${member.id}")
                                 ) {
@@ -1406,7 +1684,9 @@ fun StoreSettingsScreen(
                                         text = if (member.role == StoreMemberRole.OWNER) "Quitar dueño" else "Quitar",
                                         color = brand.errorRed,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

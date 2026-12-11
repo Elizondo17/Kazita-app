@@ -2,16 +2,19 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,7 +35,6 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -52,17 +55,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -74,14 +81,19 @@ import com.example.data.model.SalePaymentStatus
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.formatCurrency
 import com.example.data.model.normalizeDiscountCode
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.ClientEditorDialog
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.StockBadgeChip
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.viewmodel.KazitaViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NewSaleScreen(
     viewModel: KazitaViewModel,
@@ -100,24 +112,25 @@ fun NewSaleScreen(
     val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
     val pendingEditCart by viewModel.pendingEditSaleCart.collectAsState()
 
+    val focusManager = LocalFocusManager.current
     val isAdmin = session?.role?.isStoreManager == true
     val showProfit = if (isAdmin) !isSensitiveHidden else !isSellerProfitHidden
 
-    var selectedSellerId by remember(activeSeller, members) {
+    var selectedSellerId by rememberSaveable(activeSeller?.id, members.size) {
         mutableStateOf(activeSeller?.id ?: members.firstOrNull()?.id ?: "")
     }
-    var search by remember { mutableStateOf("") }
+    var search by rememberSaveable { mutableStateOf("") }
     val cartQtyMap = remember { mutableStateMapOf<String, Int>() }
 
     val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
 
-    var selectedPaymentMethod by remember { mutableStateOf(SalePaymentMethod.EFECTIVO) }
-    var selectedPaymentStatus by remember { mutableStateOf(SalePaymentStatus.PAGADA) }
-    var partialAmountText by remember { mutableStateOf("") }
-    var selectedClientId by remember { mutableStateOf<String?>(null) }
-    var discountInputText by remember { mutableStateOf("") }
-    var appliedDiscountCodeStr by remember { mutableStateOf("") }
-    var discountFeedbackError by remember { mutableStateOf<String?>(null) }
+    var selectedPaymentMethod by rememberSaveable { mutableStateOf(SalePaymentMethod.EFECTIVO) }
+    var selectedPaymentStatus by rememberSaveable { mutableStateOf(SalePaymentStatus.PAGADA) }
+    var partialAmountText by rememberSaveable { mutableStateOf("") }
+    var selectedClientId by rememberSaveable { mutableStateOf<String?>(null) }
+    var discountInputText by rememberSaveable { mutableStateOf("") }
+    var appliedDiscountCodeStr by rememberSaveable { mutableStateOf("") }
+    var discountFeedbackError by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showClientPickerDialog by remember { mutableStateOf(false) }
     var showInlineClientEditor by remember { mutableStateOf(false) }
@@ -194,6 +207,7 @@ fun NewSaleScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
+            .imePadding()
     ) {
         val maxCheckoutHeight = (maxHeight * 0.52f).coerceIn(200.dp, 360.dp)
         Column(modifier = Modifier.fillMaxSize()) {
@@ -202,9 +216,14 @@ fun NewSaleScreen(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("sale_products_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 16.dp,
+                    bottom = if (cartLines.isEmpty()) rememberImeSafeListBottomPadding(16.dp) else 16.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Failed offline sales recovery cards
             if (failedOfflineSales.isNotEmpty()) {
                 items(failedOfflineSales, key = { "failed_${it.localId}" }) { failed ->
@@ -243,20 +262,27 @@ fun NewSaleScreen(
                                 color = brand.textSecondary,
                                 fontSize = 12.sp
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = { viewModel.retryFailedOfflineSale(failed.localId) },
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("failed_sale_retry_${failed.localId}")
                                 ) {
-                                    Text(stringResource(R.string.offline_failed_retry_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(
+                                        text = stringResource(R.string.offline_failed_retry_button),
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.prepareEditFailedOfflineSale(failed.localId) },
@@ -266,7 +292,14 @@ fun NewSaleScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("failed_sale_edit_${failed.localId}")
                                 ) {
-                                    Text(stringResource(R.string.offline_failed_edit_button), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(
+                                        text = stringResource(R.string.offline_failed_edit_button),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 TextButton(
                                     onClick = { viewModel.dismissFailedOfflineSale(failed.localId) },
@@ -274,7 +307,13 @@ fun NewSaleScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("failed_sale_dismiss_${failed.localId}")
                                 ) {
-                                    Text(stringResource(R.string.offline_failed_dismiss_button), color = brand.errorRed, fontSize = 12.sp)
+                                    Text(
+                                        text = stringResource(R.string.offline_failed_dismiss_button),
+                                        color = brand.errorRed,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
@@ -328,35 +367,51 @@ fun NewSaleScreen(
                                 color = brand.textSecondary,
                                 fontSize = 12.5.sp
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = { receiptDialogSale = completed },
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("share_last_sale_receipt_button")
                                 ) {
                                     Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.receipt_share_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    Text(
+                                        text = stringResource(R.string.receipt_share_button),
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.clearLastCompletedSale()
-                                        onSaleCompleted()
-                                    },
-                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("sale_go_dashboard_button")
-                                ) {
-                                    Text("Ir al Resumen", color = brand.primaryContent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                if (isAdmin) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.clearLastCompletedSale()
+                                            onSaleCompleted()
+                                        },
+                                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("sale_go_dashboard_button")
+                                    ) {
+                                        Text(
+                                            text = "Ir al Resumen",
+                                            color = brand.primaryContent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -372,11 +427,10 @@ fun NewSaleScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         members.forEach { member ->
                             val selected = member.id == selectedSellerId
@@ -385,9 +439,11 @@ fun NewSaleScreen(
                                 onClick = { selectedSellerId = member.id },
                                 label = {
                                     Text(
-                                        text = member.name,
+                                        text = sanitizeMemberDisplayName(member.name, member.email),
                                         fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -406,11 +462,14 @@ fun NewSaleScreen(
                     onValueChange = { search = it },
                     placeholder = { Text("Buscar producto en stock...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(brand.surface, RoundedCornerShape(14.dp))
+                        .bringIntoViewOnFocus()
                 )
             }
 
@@ -535,7 +594,9 @@ fun NewSaleScreen(
             color = brand.surface,
             shadowElevation = 8.dp,
             border = BorderStroke(1.dp, brand.border),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
             Column(
                 modifier = Modifier
@@ -551,17 +612,16 @@ fun NewSaleScreen(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         SalePaymentMethod.entries.forEach { method ->
                             FilterChip(
                                 selected = selectedPaymentMethod == method,
                                 onClick = { selectedPaymentMethod = method },
-                                label = { Text(method.label, fontSize = 11.5.sp) },
+                                label = { Text(method.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = brand.primary,
                                     selectedLabelColor = brand.onPrimary
@@ -577,17 +637,16 @@ fun NewSaleScreen(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         SalePaymentStatus.entries.forEach { status ->
                             FilterChip(
                                 selected = selectedPaymentStatus == status,
                                 onClick = { selectedPaymentStatus = status },
-                                label = { Text(status.label, fontSize = 11.5.sp) },
+                                label = { Text(status.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = brand.accent,
                                     selectedLabelColor = brand.onAccent
@@ -602,20 +661,27 @@ fun NewSaleScreen(
                             value = partialAmountText,
                             onValueChange = { partialAmountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
                             label = { Text(stringResource(R.string.sale_partial_amount_label)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { focusManager.clearFocus() }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewOnFocus()
                                 .testTag("sale_partial_amount_input")
                         )
                         PartialPaymentAllocationBanner(allocation = partialAllocation)
                     }
 
                     val clientMandatory = selectedPaymentStatus != SalePaymentStatus.PAGADA
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = { showClientPickerDialog = true },
@@ -625,7 +691,6 @@ fun NewSaleScreen(
                             ),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("sale_client_selector")
                         ) {
@@ -634,7 +699,9 @@ fun NewSaleScreen(
                                     ?: if (clientMandatory) "Elegir cliente *" else "Cliente (opcional)",
                                 color = if (clientMandatory && selectedClient == null) brand.errorRed else brand.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
@@ -651,7 +718,9 @@ fun NewSaleScreen(
                                 text = stringResource(R.string.sale_add_inline_client_button),
                                 color = brand.primaryContent,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -676,10 +745,17 @@ fun NewSaleScreen(
                             },
                             label = { Text(stringResource(R.string.discount_code_sale_label)) },
                             placeholder = { Text(stringResource(R.string.discount_code_sale_hint)) },
-                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { focusManager.clearFocus() }
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
+                                .bringIntoViewOnFocus()
                                 .testTag("sale_discount_code_input")
                         )
                         if (appliedDiscountCodeStr.isNotBlank()) {
@@ -694,11 +770,12 @@ fun NewSaleScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("sale_clear_discount_button")
                             ) {
-                                Text("Quitar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Quitar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         } else {
                             Button(
                                 onClick = {
+                                    focusManager.clearFocus()
                                     when (val eval = viewModel.evaluateDiscountCode(discountInputText, cartLines)) {
                                         is DiscountEvaluationResult.Applied -> {
                                             appliedDiscountCodeStr = eval.discountCode.code
@@ -717,7 +794,7 @@ fun NewSaleScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("sale_apply_discount_button")
                             ) {
-                                Text("Aplicar", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Aplicar", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -819,7 +896,9 @@ fun NewSaleScreen(
                         text = "Confirmar Venta ${if (totalAmount > 0) formatCurrency(totalAmount) else ""}",
                         color = brand.onAccent,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -828,67 +907,13 @@ fun NewSaleScreen(
     }
 
     if (showClientPickerDialog) {
-        AlertDialog(
+        KazitaFormDialog(
             onDismissRequest = { showClientPickerDialog = false },
-            containerColor = brand.surface,
-            title = { Text("Elegir cliente", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (selectedPaymentStatus == SalePaymentStatus.PAGADA) {
-                        OutlinedButton(
-                            onClick = {
-                                selectedClientId = null
-                                showClientPickerDialog = false
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Sin cliente", color = brand.textSecondary, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (clients.isEmpty()) {
-                        Text(
-                            text = "Todavía no hay clientes cargados. Tocá '+ Nuevo cliente' para crear uno.",
-                            color = brand.textMuted,
-                            fontSize = 12.5.sp
-                        )
-                    } else {
-                        clients.forEach { cli ->
-                            OutlinedButton(
-                                onClick = {
-                                    selectedClientId = cli.id
-                                    showClientPickerDialog = false
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (cli.id == selectedClientId) brand.accent else brand.border
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("pick_sale_client_${cli.id}")
-                            ) {
-                                Text(
-                                    text = if (cli.contact.isNotBlank()) "${cli.name} • ${cli.contact}" else cli.name,
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
+            title = { Text("Elegir cliente", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = brand.textPrimary) },
+            buttons = {
+                TextButton(onClick = { showClientPickerDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cerrar", color = brand.textMuted, maxLines = 1, softWrap = false)
                 }
-            },
-            confirmButton = {
                 Button(
                     onClick = {
                         showClientPickerDialog = false
@@ -897,15 +922,65 @@ fun NewSaleScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(stringResource(R.string.sale_add_inline_client_button), color = brand.onAccent, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClientPickerDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cerrar", color = brand.textMuted)
+                    Text(
+                        text = stringResource(R.string.sale_add_inline_client_button),
+                        color = brand.onAccent,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
-        )
+        ) {
+            if (selectedPaymentStatus == SalePaymentStatus.PAGADA) {
+                OutlinedButton(
+                    onClick = {
+                        selectedClientId = null
+                        showClientPickerDialog = false
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Sin cliente", color = brand.textSecondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+            if (clients.isEmpty()) {
+                Text(
+                    text = "Todavía no hay clientes cargados. Tocá '+ Nuevo cliente' para crear uno.",
+                    color = brand.textMuted,
+                    fontSize = 12.5.sp
+                )
+            } else {
+                clients.forEach { cli ->
+                    OutlinedButton(
+                        onClick = {
+                            selectedClientId = cli.id
+                            showClientPickerDialog = false
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (cli.id == selectedClientId) brand.accent else brand.border
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pick_sale_client_${cli.id}")
+                    ) {
+                        Text(
+                            text = if (cli.contact.isNotBlank()) "${cli.name} • ${cli.contact}" else cli.name,
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showInlineClientEditor) {

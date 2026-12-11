@@ -303,6 +303,9 @@ service cloud.firestore {
       return (
                (changed.hasOnly(['name', 'updatedAtMs', 'updatedAt']) &&
                 'name' in changed && next.name is string && next.name.size() >= 2 && next.name.size() <= 60) ||
+               (changed.hasOnly(['ownerName', 'updatedAtMs', 'updatedAt']) &&
+                'ownerName' in changed && next.ownerName is string && next.ownerName.size() >= 2 && next.ownerName.size() <= 60 &&
+                isPrimaryStoreOwnerInData(resource.data, authEmail())) ||
                (changed.hasOnly(['logoPresetId', 'customLogoUri', 'updatedAtMs', 'updatedAt']) &&
                 (!('logoPresetId' in changed) || (next.logoPresetId is string && next.logoPresetId.size() <= 40)) &&
                 (!('customLogoUri' in changed) || (next.customLogoUri is string && next.customLogoUri.size() <= 500))) ||
@@ -611,7 +614,7 @@ service cloud.firestore {
 
     function canMemberSelfUpdate(storeId, memberId, changed) {
       return changed.hasOnly([
-               'uid', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
+               'uid', 'name', 'whatsappPhone', 'showContactInCatalog', 'hideProfitInUi',
                'todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt'
              ]) &&
              isSelfMemberDoc(resource.data, memberId, authEmail()) &&
@@ -1227,7 +1230,7 @@ service cloud.firestore {
                        canSuperUpdateStore();
       allow update: if isSignedIn() && isValidId(storeId) &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                         'name', 'logoPresetId', 'customLogoUri', 'paletteId',
+                         'name', 'ownerName', 'logoPresetId', 'customLogoUri', 'paletteId',
                          'primaryColorHex', 'accentColorHex', 'useLogoColors',
                          'pinCode', 'showStockQuantityInCatalog',
                          'updatedAtMs', 'updatedAt'

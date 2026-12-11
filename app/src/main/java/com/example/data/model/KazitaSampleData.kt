@@ -160,7 +160,7 @@ object KazitaSampleData {
             id = "mem_leo",
             storeId = SUPERUSER_STORE_ID,
             uid = "demo_uid_super",
-            name = "Leo Elizondo (Dueño)",
+            name = "Leo Elizondo",
             email = SUPERUSER_EMAIL,
             roleRaw = StoreMemberRole.OWNER.name,
             whatsappPhone = "5491155550001",

@@ -64,6 +64,7 @@ import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -467,6 +468,7 @@ class KazitaFirestoreRepository(context: Context) {
             }
             val list = query.get().await()
                 .toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .map { s -> s.copy(ownerName = sanitizeMemberDisplayName(s.ownerName)) }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
@@ -492,6 +494,7 @@ class KazitaFirestoreRepository(context: Context) {
             query.snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(StoreSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { s -> s.copy(ownerName = sanitizeMemberDisplayName(s.ownerName)) }
                 }
                 .catch { error ->
                     logFlowError(error, OperationType.LIST, path, uid)
@@ -695,7 +698,13 @@ class KazitaFirestoreRepository(context: Context) {
         val path = "stores/$storeId/members"
         emitAll(
             query.snapshots()
-                .map { it.toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .map { snap ->
+                    snap.toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { m ->
+                            val clean = sanitizeMemberDisplayName(m.name, fallback = m.email.substringBefore("@"))
+                            if (clean == m.name) m else m.copy(name = clean)
+                        }
+                }
                 .catch { error ->
                     logFlowError(error, OperationType.LIST, path, uid)
                     throw error
@@ -2410,7 +2419,10 @@ class KazitaFirestoreRepository(context: Context) {
                 .await()
             val owners = docs.toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .map { member ->
-                    val normalized = member.copy(email = normalizeGoogleEmail(member.email))
+                    val normalized = member.copy(
+                        email = normalizeGoogleEmail(member.email),
+                        name = sanitizeMemberDisplayName(member.name, fallback = member.email.substringBefore("@"))
+                    )
                     if (normalized.id.isNotBlank()) normalized else member
                 }
             Result.success(owners)
@@ -3033,6 +3045,7 @@ class KazitaFirestoreRepository(context: Context) {
                 runCatching {
                     storeRef.collection("members").get().await()
                         .toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { m -> m.copy(name = sanitizeMemberDisplayName(m.name, fallback = m.email.substringBefore("@"))) }
                 }.getOrDefault(emptyList())
             }
             val nowMs = System.currentTimeMillis()
@@ -3302,7 +3315,7 @@ class KazitaFirestoreRepository(context: Context) {
                     mapOf(
                         "storeId" to updatedStore.id,
                         "uid" to member.uid.take(128),
-                        "name" to member.name.trim().take(60),
+                        "name" to sanitizeMemberDisplayName(member.name, fallback = cleanEmail.substringBefore("@")).take(60),
                         "email" to cleanEmail.take(120),
                         "roleRaw" to member.role.name,
                         "whatsappPhone" to sanitizeWhatsappNumber(member.whatsappPhone).take(20),
@@ -3322,7 +3335,7 @@ class KazitaFirestoreRepository(context: Context) {
                     memberRef,
                     mapOf(
                         "uid" to member.uid.take(128),
-                        "name" to member.name.trim().take(60),
+                        "name" to sanitizeMemberDisplayName(member.name, fallback = cleanEmail.substringBefore("@")).take(60),
                         "roleRaw" to member.role.name,
                         "whatsappPhone" to sanitizeWhatsappNumber(member.whatsappPhone).take(20),
                         "showContactInCatalog" to member.showContactInCatalog,
@@ -3489,7 +3502,7 @@ class KazitaFirestoreRepository(context: Context) {
                     id = memberId,
                     storeId = storeId,
                     email = cleanEmail.take(120),
-                    name = member.name.trim().ifBlank { cleanEmail.substringBefore("@") }.take(60),
+                    name = sanitizeMemberDisplayName(member.name, fallback = cleanEmail.substringBefore("@")).take(60),
                     roleRaw = StoreMemberRole.OWNER.name,
                     whatsappPhone = sanitizeWhatsappNumber(member.whatsappPhone).take(20),
                     sellerCode = effectiveSellerCode,
@@ -3771,7 +3784,7 @@ class KazitaFirestoreRepository(context: Context) {
         if (!isValidGoogleEmail(cleanEmail)) {
             return Result.failure(IllegalArgumentException("Correo inválido para dueño principal: $cleanEmail"))
         }
-        val cleanName = newPrimaryName.trim().ifBlank { cleanEmail.substringBefore("@") }.take(60)
+        val cleanName = sanitizeMemberDisplayName(newPrimaryName, fallback = cleanEmail.substringBefore("@")).take(60)
         return try {
             requireUserId()
             storeRef.update(
@@ -3864,7 +3877,7 @@ class KazitaFirestoreRepository(context: Context) {
                     id = memberId,
                     storeId = storeId,
                     email = cleanEmail.take(120),
-                    name = member.name.trim().take(60),
+                    name = sanitizeMemberDisplayName(member.name, fallback = cleanEmail.substringBefore("@")).take(60),
                     roleRaw = expectedRole.name,
                     whatsappPhone = sanitizeWhatsappNumber(member.whatsappPhone).take(20),
                     sellerCode = effectiveSellerCode,
@@ -4025,12 +4038,13 @@ class KazitaFirestoreRepository(context: Context) {
         val effectiveSellerCode = member.effectiveSellerCode().ifBlank { generateRandomCode(7) }.take(16)
         return try {
             requireUserId()
+            val cleanMemberName = sanitizeMemberDisplayName(member.name, fallback = member.email.substringBefore("@")).take(60)
             if (isNew) {
                 docRef.set(
                     mapOf(
                         "storeId" to storeId,
                         "uid" to member.uid.take(128),
-                        "name" to member.name.trim().take(60),
+                        "name" to cleanMemberName,
                         "email" to normalizeGoogleEmail(member.email).take(120),
                         "roleRaw" to member.role.name,
                         "whatsappPhone" to sanitizeWhatsappNumber(member.whatsappPhone).take(20),
@@ -4050,7 +4064,7 @@ class KazitaFirestoreRepository(context: Context) {
                 docRef.update(
                     mapOf(
                         "uid" to member.uid.take(128),
-                        "name" to member.name.trim().take(60),
+                        "name" to cleanMemberName,
                         "roleRaw" to member.role.name,
                         "whatsappPhone" to sanitizeWhatsappNumber(member.whatsappPhone).take(20),
                         "showContactInCatalog" to member.showContactInCatalog,
@@ -4138,6 +4152,45 @@ class KazitaFirestoreRepository(context: Context) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    suspend fun updateOwnMemberName(
+        storeId: String,
+        memberId: String,
+        newName: String,
+        syncPrimaryOwnerName: Boolean = false
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("members").document(memberId)
+        val docPath = docRef.path
+        val cleanName = sanitizeMemberDisplayName(newName).take(60)
+        return try {
+            val uid = requireUserId()
+            val nowMs = System.currentTimeMillis()
+            docRef.update(
+                mapOf(
+                    "uid" to uid,
+                    "name" to cleanName,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            if (syncPrimaryOwnerName) {
+                runCatching {
+                    db.collection("stores").document(storeId).update(
+                        mapOf(
+                            "ownerName" to cleanName,
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -1,30 +1,34 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -52,13 +56,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +77,8 @@ import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.ProductColorChipsRow
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.viewmodel.KazitaViewModel
 
@@ -80,13 +89,15 @@ private enum class StockFilter(val label: String) {
     HIDDEN("Ocultos")
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun StockManagementScreen(
     viewModel: KazitaViewModel,
-    onCreateSocialPost: (List<String>) -> Unit = {}
+    onCreateSocialPost: (List<String>) -> Unit = {},
+    onSelectionModeChanged: (Boolean) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
@@ -98,12 +109,16 @@ fun StockManagementScreen(
     val showSensitive = !isSensitiveHidden
     val showProfit = if (isAdmin) !isSensitiveHidden else !isSellerProfitHidden
 
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(StockFilter.ALL) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(StockFilter.ALL) }
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
-    var selectedPostIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedPostIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+
+    androidx.compose.runtime.LaunchedEffect(selectedPostIds.isNotEmpty()) {
+        onSelectionModeChanged(selectedPostIds.isNotEmpty())
+    }
 
     val availableFilters = remember(isAdmin) {
         if (isAdmin) StockFilter.entries else StockFilter.entries.filterNot { it == StockFilter.HIDDEN }
@@ -140,6 +155,7 @@ fun StockManagementScreen(
 
     Scaffold(
         containerColor = brand.background,
+        contentWindowInsets = WindowInsets(0.dp),
         floatingActionButton = {
             if (isAdmin && selectedPostIds.isEmpty()) {
                 FloatingActionButton(
@@ -149,7 +165,9 @@ fun StockManagementScreen(
                     },
                     containerColor = brand.accent,
                     contentColor = brand.onAccent,
-                    modifier = Modifier.testTag("add_product_fab")
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("add_product_fab")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Agregar producto")
                 }
@@ -163,6 +181,8 @@ fun StockManagementScreen(
                     border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .testTag("stock_social_selection_bar")
                 ) {
                     Row(
@@ -181,7 +201,7 @@ fun StockManagementScreen(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.social_post_selection_cancel))
+                            Text(stringResource(R.string.social_post_selection_cancel), maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = {
@@ -201,7 +221,9 @@ fun StockManagementScreen(
                             Text(
                                 text = stringResource(R.string.social_post_selection_bar_cta, selectedPostIds.size),
                                 color = brand.onAccent,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -213,8 +235,14 @@ fun StockManagementScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .testTag("stock_lazy_column"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 14.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 104.dp)
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
@@ -223,29 +251,38 @@ fun StockManagementScreen(
                     onValueChange = { query = it },
                     placeholder = { Text("Buscar por producto, categoría o color...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(brand.surface, RoundedCornerShape(14.dp))
+                        .bringIntoViewOnFocus()
                         .testTag("stock_search_input")
                 )
             }
 
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     availableFilters.forEach { option ->
                         val selected = filter == option
                         FilterChip(
                             selected = selected,
                             onClick = { filter = option },
-                            label = { Text(option.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            label = {
+                                Text(
+                                    text = option.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
                                 selectedLabelColor = brand.onPrimary

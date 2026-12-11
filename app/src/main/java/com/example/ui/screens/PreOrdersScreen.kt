@@ -2,22 +2,24 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -46,18 +48,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,24 +79,33 @@ import com.example.data.model.buildDebtReminderWhatsappUrl
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.ClientEditorDialog
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentsHistoryDialog
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.openWhatsAppChat
+import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
-private enum class PreOrderSectionTab {
+enum class PreOrderSectionTab {
     PREORDERS,
     CLIENTS
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PreOrdersScreen(viewModel: KazitaViewModel) {
+fun PreOrdersScreen(
+    viewModel: KazitaViewModel,
+    activeSection: PreOrderSectionTab = PreOrderSectionTab.PREORDERS,
+    onSelectSection: ((PreOrderSectionTab) -> Unit)? = null
+) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -111,9 +126,17 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
         publicCatalogOrders.filter { "po_pub_${it.id}" !in importedIds }
     }
 
-    var activeTab by remember { mutableStateOf(PreOrderSectionTab.PREORDERS) }
-    var selectedStatus by remember { mutableStateOf<PreOrderStatus?>(null) }
-    var onlyGeneralPool by remember { mutableStateOf(false) }
+    var localTab by rememberSaveable { mutableStateOf(activeSection) }
+    LaunchedEffect(activeSection) {
+        localTab = activeSection
+    }
+    val activeTab = if (onSelectSection != null) activeSection else localTab
+    val setActiveTab: (PreOrderSectionTab) -> Unit = { next ->
+        localTab = next
+        onSelectSection?.invoke(next)
+    }
+    var selectedStatus by rememberSaveable { mutableStateOf<PreOrderStatus?>(null) }
+    var onlyGeneralPool by rememberSaveable { mutableStateOf(false) }
 
     var depositDialogPreOrder by remember { mutableStateOf<KazitaPreOrder?>(null) }
     var reassignPreOrderTarget by remember { mutableStateOf<KazitaPreOrder?>(null) }
@@ -141,8 +164,14 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(brand.background),
-        contentPadding = PaddingValues(16.dp),
+            .background(brand.background)
+            .imePadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Section switcher: Encargos vs Clientes
@@ -153,7 +182,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
             ) {
                 FilterChip(
                     selected = activeTab == PreOrderSectionTab.PREORDERS,
-                    onClick = { activeTab = PreOrderSectionTab.PREORDERS },
+                    onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
                     label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = brand.primary,
@@ -165,7 +194,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                 )
                 FilterChip(
                     selected = activeTab == PreOrderSectionTab.CLIENTS,
-                    onClick = { activeTab = PreOrderSectionTab.CLIENTS },
+                    onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
                     label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = brand.primary,
@@ -247,11 +276,10 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
             }
 
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
                         selected = selectedStatus == null && !onlyGeneralPool,
@@ -259,7 +287,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                             selectedStatus = null
                             onlyGeneralPool = false
                         },
-                        label = { Text("Todos (${preOrders.size})", fontSize = 12.sp) },
+                        label = { Text("Todos (${preOrders.size})", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = brand.primary,
                             selectedLabelColor = brand.onPrimary
@@ -269,7 +297,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                         FilterChip(
                             selected = onlyGeneralPool,
                             onClick = { onlyGeneralPool = !onlyGeneralPool },
-                            label = { Text("Grupo General ($generalPoolCount)", fontSize = 12.sp) },
+                            label = { Text("Grupo General ($generalPoolCount)", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = StockAmber,
                                 selectedLabelColor = Color.White
@@ -282,7 +310,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                         FilterChip(
                             selected = selectedStatus == st,
                             onClick = { selectedStatus = if (selectedStatus == st) null else st },
-                            label = { Text("${st.label.substringBefore(" /")} ($count)", fontSize = 11.5.sp) },
+                            label = { Text("${st.label.substringBefore(" /")} ($count)", fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Color(st.badgeColorHex),
                                 selectedLabelColor = Color.White
@@ -391,7 +419,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                     fontSize = 12.5.sp
                                 )
                                 Text(
-                                    text = "Vendedor: ${po.sellerName}" + if (po.sourceRaw == "PUBLIC_WEB") " • Web" else "",
+                                    text = "Vendedor: ${sanitizeMemberDisplayName(po.sellerName)}" + if (po.sourceRaw == "PUBLIC_WEB") " • Web" else "",
                                     color = brand.textMuted,
                                     fontSize = 11.5.sp
                                 )
@@ -521,35 +549,34 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                 }
                             }
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = { depositDialogPreOrder = po },
                                     border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("update_deposit_${po.id}")
                                 ) {
                                     Icon(Icons.Default.Payments, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Registrar Seña", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Registrar Seña", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                                 Button(
                                     onClick = { viewModel.completePreOrderDelivery(po.id) },
                                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("deliver_preorder_${po.id}")
                                 ) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Entregar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Entregar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                             }
 
@@ -706,7 +733,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                 }
                             }
                             Text(
-                                text = "Vendedor: ${cli.sellerName} • ${cli.preOrderCount} encargo(s)" +
+                                text = "Vendedor: ${sanitizeMemberDisplayName(cli.sellerName)} • ${cli.preOrderCount} encargo(s)" +
                                     if (receivableRow != null) " • ${receivableRow.unpaidSales.size} venta(s) con saldo (desde ${formatShortDate(receivableRow.oldestUnpaidAtMs)})" else "",
                                 color = brand.textMuted,
                                 fontSize = 11.5.sp
@@ -722,22 +749,29 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                 )
                             }
                             if (pendingBalance > 0.01 && firstUnpaidSale != null) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
                                         onClick = { collectionTargetSale = firstUnpaidSale },
                                         colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .testTag("client_collect_${cli.id}")
                                     ) {
                                         Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text(stringResource(R.string.sale_record_collection_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(
+                                            text = stringResource(R.string.sale_record_collection_button),
+                                            color = brand.onAccent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -752,7 +786,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
                                     ) {
                                         Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                     }
                                 }
                             } else if (latestClientSale != null && (latestClientSale.resolvedBalancePending() > 0.01 || latestClientSale.resolvedAmountPaid() > 0.01)) {
@@ -975,6 +1009,7 @@ fun PreOrdersScreen(viewModel: KazitaViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DepositUpdateDialog(
     preOrder: KazitaPreOrder,
@@ -982,8 +1017,9 @@ private fun DepositUpdateDialog(
     onSave: (Double, PreOrderStatus) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    var amountText by remember { mutableStateOf(preOrder.depositAmount.toInt().toString()) }
-    var selectedStatus by remember {
+    val focusManager = LocalFocusManager.current
+    var amountText by rememberSaveable(preOrder.id) { mutableStateOf(preOrder.depositAmount.toInt().toString()) }
+    var selectedStatus by rememberSaveable(preOrder.id) {
         mutableStateOf(
             if (preOrder.status == PreOrderStatus.PENDIENTE_SENA) PreOrderStatus.SENADO_EN_CONSULTA
             else preOrder.status
@@ -994,51 +1030,13 @@ private fun DepositUpdateDialog(
         paidAmount = amountText.toDoubleOrNull() ?: 0.0
     )
 
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
-        title = { Text("Registrar Seña ($)", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "${preOrder.customerName} • Total pedido ${formatCurrency(preOrder.totalOrderAmount)}",
-                    color = brand.textSecondary,
-                    fontSize = 12.5.sp
-                )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Monto de seña ($)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                PartialPaymentAllocationBanner(
-                    allocation = allocation,
-                    paidLabel = "Seña registrada",
-                    remainingLabel = "Saldo pendiente"
-                )
-                Text("Estado del encargo:", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(
-                        PreOrderStatus.PENDIENTE_SENA,
-                        PreOrderStatus.SENADO_EN_CONSULTA,
-                        PreOrderStatus.STOCK_DISPONIBLE_AVISAR
-                    ).forEach { st ->
-                        FilterChip(
-                            selected = selectedStatus == st,
-                            onClick = { selectedStatus = st },
-                            label = { Text(st.label, fontSize = 11.5.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(st.badgeColorHex),
-                                selectedLabelColor = Color.White
-                            )
-                        )
-                    }
-                }
+        title = { Text("Registrar Seña ($)", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = brand.textPrimary) },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
-        },
-        confirmButton = {
             Button(
                 onClick = {
                     onSave(amountText.toDoubleOrNull() ?: preOrder.depositAmount, selectedStatus)
@@ -1046,15 +1044,59 @@ private fun DepositUpdateDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Guardar Seña", color = brand.onAccent, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
+                Text("Guardar Seña", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
-    )
+    ) {
+        Text(
+            text = "${preOrder.customerName} • Total pedido ${formatCurrency(preOrder.totalOrderAmount)}",
+            color = brand.textSecondary,
+            fontSize = 12.5.sp
+        )
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = { Text("Monto de seña ($)") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+        PartialPaymentAllocationBanner(
+            allocation = allocation,
+            paidLabel = "Seña registrada",
+            remainingLabel = "Saldo pendiente"
+        )
+        Text("Estado del encargo:", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                PreOrderStatus.PENDIENTE_SENA,
+                PreOrderStatus.SENADO_EN_CONSULTA,
+                PreOrderStatus.STOCK_DISPONIBLE_AVISAR
+            ).forEach { st ->
+                FilterChip(
+                    selected = selectedStatus == st,
+                    onClick = { selectedStatus = st },
+                    label = { Text(st.label, fontSize = 11.5.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Color(st.badgeColorHex),
+                        selectedLabelColor = Color.White
+                    )
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1067,56 +1109,51 @@ private fun ReassignSellerDialog(
     onSelect: (String?) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    AlertDialog(
+    KazitaFormDialog(
         onDismissRequest = onDismiss,
-        containerColor = brand.surface,
         title = {
             Column {
-                Text(title, fontWeight = FontWeight.Bold, color = brand.textPrimary)
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = brand.textPrimary)
                 Text(subtitle, color = brand.textSecondary, fontSize = 12.sp)
             }
         },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (includeGeneralPool) {
-                    OutlinedButton(
-                        onClick = { onSelect(GENERAL_POOL_SELLER_ID) },
-                        border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.7f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("assign_to_general_pool_option")
-                    ) {
-                        Text("Grupo General (Sin asignar)", color = StockAmber, fontWeight = FontWeight.Bold)
-                    }
-                }
-                members.forEach { member ->
-                    OutlinedButton(
-                        onClick = { onSelect(member.id) },
-                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("assign_to_member_${member.id}")
-                    ) {
-                        Text(
-                            text = "${member.name} (${member.role.label} • ${member.effectiveSellerCode()})",
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.5.sp
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
+        buttons = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cerrar", color = brand.textMuted)
+                Text("Cerrar", color = brand.textMuted, maxLines = 1, softWrap = false)
             }
         }
-    )
+    ) {
+        if (includeGeneralPool) {
+            OutlinedButton(
+                onClick = { onSelect(GENERAL_POOL_SELLER_ID) },
+                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("assign_to_general_pool_option")
+            ) {
+                Text("Grupo General (Sin asignar)", color = StockAmber, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+        members.forEach { member ->
+            OutlinedButton(
+                onClick = { onSelect(member.id) },
+                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("assign_to_member_${member.id}")
+            ) {
+                Text(
+                    text = "${sanitizeMemberDisplayName(member.name, member.email)} (${member.role.label} • ${member.effectiveSellerCode()})",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+    }
 }
 

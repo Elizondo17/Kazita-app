@@ -35,6 +35,7 @@ import com.example.data.model.SocialPostFormat
 import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SocialPostTemplate
 import com.example.data.model.SocialStockDisplay
+import com.example.data.model.StartScreenOption
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
@@ -710,7 +711,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 name = o.getString("name"),
                 storeCode = o.optString("storeCode", ""),
                 ownerEmail = ownerEmail,
-                ownerName = o.optString("ownerName", ""),
+                ownerName = com.example.data.model.sanitizeMemberDisplayName(o.optString("ownerName", "")),
                 ownerUid = o.optString("ownerUid", ""),
                 active = o.optBoolean("active", true),
                 publicCatalogEnabled = o.optBoolean("publicCatalogEnabled", true),
@@ -750,7 +751,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 id = o.getString("id"),
                 storeId = o.getString("storeId"),
                 uid = o.optString("uid", ""),
-                name = o.getString("name"),
+                name = com.example.data.model.sanitizeMemberDisplayName(o.getString("name")),
                 email = o.optString("email", ""),
                 roleRaw = o.optString("roleRaw", "SELLER"),
                 whatsappPhone = o.optString("whatsappPhone", ""),
@@ -839,7 +840,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 storeId = o.getString("storeId"),
                 sellerId = o.optString("sellerId", ""),
                 sellerEmail = o.optString("sellerEmail", ""),
-                sellerName = o.optString("sellerName", ""),
+                sellerName = com.example.data.model.sanitizeMemberDisplayName(o.optString("sellerName", "")),
                 itemsSummary = o.optString("itemsSummary", ""),
                 lineItems = lines,
                 totalAmount = totalAmt,
@@ -1189,6 +1190,20 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }.toString()
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[socialPostPrefsKey] = encoded
+        }
+    }
+
+    private fun startScreenKey(uidOrEmail: String): Preferences.Key<String> =
+        stringPreferencesKey("start_screen_${sanitizeKeyPart(uidOrEmail)}")
+
+    suspend fun loadStartScreenOption(uidOrEmail: String): StartScreenOption {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return StartScreenOption.fromRaw(prefs[startScreenKey(uidOrEmail)])
+    }
+
+    suspend fun saveStartScreenOption(uidOrEmail: String, option: StartScreenOption) {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[startScreenKey(uidOrEmail)] = option.name
         }
     }
 

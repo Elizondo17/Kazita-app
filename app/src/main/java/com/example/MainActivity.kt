@@ -36,7 +36,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -62,6 +61,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,9 +106,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
+import com.example.data.model.StartScreenOption
 import com.example.data.model.hasValidWhatsappNumber
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.ui.components.AnnouncementGateDialogOverlay
+import com.example.ui.components.KazitaLogoutConfirmDialog
 import com.example.ui.components.KazitaTopHeader
 import com.example.ui.components.MandatoryUpdateBlockingScreen
 import com.example.ui.components.RemoteUpdateBannerCard
@@ -122,6 +125,7 @@ import com.example.ui.screens.LiveCatalogScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.PendingReviewScreen
 import com.example.ui.screens.PlanBlockedScreen
+import com.example.ui.screens.PreOrderSectionTab
 import com.example.ui.screens.PreOrdersScreen
 import com.example.ui.screens.SocialPostScreen
 import com.example.ui.screens.StockManagementScreen
@@ -230,6 +234,7 @@ fun KazitaAppRoot(
     val feedback by viewModel.actionFeedback.collectAsState()
     val isOffline by viewModel.isOffline.collectAsState()
     val isShowingCachedData by viewModel.isShowingCachedData.collectAsState()
+    val startScreenOption by viewModel.startScreenOption.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val brand = LocalKazitaBrand.current
 
@@ -239,6 +244,11 @@ fun KazitaAppRoot(
 
     var currentTabName by rememberSaveable { mutableStateOf(KazitaNavTab.DASHBOARD.name) }
     val currentTab = runCatching { KazitaNavTab.valueOf(currentTabName) }.getOrDefault(KazitaNavTab.DASHBOARD)
+    var preOrderSectionName by rememberSaveable { mutableStateOf(PreOrderSectionTab.PREORDERS.name) }
+    val preOrderSection = runCatching { PreOrderSectionTab.valueOf(preOrderSectionName) }.getOrDefault(PreOrderSectionTab.PREORDERS)
+    var stockInSelectionMode by remember { mutableStateOf(false) }
+    var userHasManuallyNavigated by rememberSaveable { mutableStateOf(false) }
+
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showHelpScreen by rememberSaveable { mutableStateOf(false) }
     var showDailyClosingScreen by rememberSaveable { mutableStateOf(false) }
@@ -246,6 +256,7 @@ fun KazitaAppRoot(
     var showSocialPostScreen by rememberSaveable { mutableStateOf(false) }
     var socialPostPreselectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var showDiscountCodesScreen by rememberSaveable { mutableStateOf(false) }
+    var showLogoutConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     fun clearSubScreens() {
         showSettingsScreen = false
@@ -311,15 +322,30 @@ fun KazitaAppRoot(
         }
     }
 
+    val resolvedStartTabName = session?.let {
+        StartScreenOption.resolveTargetTabName(it.role, startScreenOption)
+    } ?: KazitaNavTab.DASHBOARD.name
+
     LaunchedEffect(sessionRouteKey) {
         if (lastSessionRouteKey != sessionRouteKey) {
             lastSessionRouteKey = sessionRouteKey
+            userHasManuallyNavigated = false
             clearSubScreens()
             socialPostPreselectedIds = emptyList()
-            currentTabName = KazitaNavTab.DASHBOARD.name
+            preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+            stockInSelectionMode = false
+            currentTabName = resolvedStartTabName
             if (drawerState.isOpen) {
                 drawerState.close()
             }
+        }
+    }
+
+    LaunchedEffect(sessionRouteKey, startScreenOption) {
+        val hasSubScreen = showSettingsScreen || showHelpScreen || showDailyClosingScreen ||
+            showAccountsReceivableScreen || showSocialPostScreen || showDiscountCodesScreen
+        if (session != null && !userHasManuallyNavigated && !hasSubScreen) {
+            currentTabName = resolvedStartTabName
         }
     }
 
@@ -394,6 +420,8 @@ fun KazitaAppRoot(
         return
     }
 
+    val resolvedStartTab = runCatching { KazitaNavTab.valueOf(resolvedStartTabName) }.getOrDefault(KazitaNavTab.DASHBOARD)
+
     BackHandler(enabled = drawerState.isOpen) {
         coroutineScope.launch { drawerState.close() }
     }
@@ -402,7 +430,8 @@ fun KazitaAppRoot(
         enabled = !drawerState.isOpen && (
             showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
                 showAccountsReceivableScreen || showSocialPostScreen || showDiscountCodesScreen ||
-                currentTab != KazitaNavTab.DASHBOARD
+                currentTab != resolvedStartTab ||
+                (currentTab == KazitaNavTab.PRE_ORDERS && preOrderSection != PreOrderSectionTab.PREORDERS)
             )
     ) {
         when {
@@ -415,7 +444,10 @@ fun KazitaAppRoot(
             showSettingsScreen -> showSettingsScreen = false
             showDailyClosingScreen -> showDailyClosingScreen = false
             showAccountsReceivableScreen -> showAccountsReceivableScreen = false
-            else -> currentTabName = KazitaNavTab.DASHBOARD.name
+            else -> {
+                preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+                currentTabName = resolvedStartTab.name
+            }
         }
     }
 
@@ -424,7 +456,7 @@ fun KazitaAppRoot(
             !showMasterPanel && !showSettingsScreen && !showHelpScreen &&
             !showDailyClosingScreen && !showAccountsReceivableScreen &&
             !showSocialPostScreen && !showDiscountCodesScreen &&
-            currentTab == KazitaNavTab.DASHBOARD
+            currentTab == resolvedStartTab
     ) {
         viewModel.backToSuperuserMasterPanel()
     }
@@ -445,6 +477,7 @@ fun KazitaAppRoot(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
                         .testTag("drawer_scroll_column")
                 ) {
@@ -478,8 +511,10 @@ fun KazitaAppRoot(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.testTag("drawer_store_name")
                                     )
+                                    val drawerDisplayName = sanitizeMemberDisplayName(currentUser.displayName)
+                                        .ifBlank { currentUser.email }
                                     Text(
-                                        text = currentUser.displayName.ifBlank { currentUser.email },
+                                        text = drawerDisplayName,
                                         color = brand.onPrimary.copy(alpha = 0.88f),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -518,35 +553,62 @@ fun KazitaAppRoot(
                         unselectedTextColor = brand.textPrimary
                     )
 
-                    KazitaNavTab.entries.forEach { tab ->
-                        val selected = !showSettingsScreen && !showHelpScreen &&
-                            !showDailyClosingScreen && !showAccountsReceivableScreen &&
-                            !showSocialPostScreen && !showDiscountCodesScreen &&
-                            currentTab == tab
-                        NavigationDrawerItem(
-                            selected = selected,
-                            onClick = {
-                                clearSubScreens()
-                                currentTabName = tab.name
-                                coroutineScope.launch { drawerState.close() }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = null) },
-                            label = {
-                                Text(
-                                    text = tab.label,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = drawerItemColors,
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                                .testTag("nav_tab_${tab.name.lowercase()}")
-                        )
+                    val isSubScreenSelected = showSettingsScreen || showHelpScreen ||
+                        showDailyClosingScreen || showAccountsReceivableScreen ||
+                        showSocialPostScreen || showDiscountCodesScreen
+
+                    fun selectRootTab(tab: KazitaNavTab, preSection: PreOrderSectionTab = PreOrderSectionTab.PREORDERS) {
+                        userHasManuallyNavigated = true
+                        clearSubScreens()
+                        preOrderSectionName = preSection.name
+                        currentTabName = tab.name
+                        coroutineScope.launch { drawerState.close() }
                     }
+
+                    // Grupo 1: Vender (Vender, Catálogo 2da, Crear publicación, Stock, Encargos)
+                    DrawerGroupHeader(
+                        title = stringResource(R.string.drawer_section_vender),
+                        modifier = Modifier.testTag("drawer_section_vender")
+                    )
+
+                    val venderSelected = !isSubScreenSelected && currentTab == KazitaNavTab.NEW_SALE
+                    NavigationDrawerItem(
+                        selected = venderSelected,
+                        onClick = { selectRootTab(KazitaNavTab.NEW_SALE) },
+                        icon = { Icon(KazitaNavTab.NEW_SALE.icon, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = KazitaNavTab.NEW_SALE.label,
+                                fontWeight = if (venderSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_new_sale")
+                    )
+
+                    val catalogSelected = !isSubScreenSelected && currentTab == KazitaNavTab.CATALOG
+                    NavigationDrawerItem(
+                        selected = catalogSelected,
+                        onClick = { selectRootTab(KazitaNavTab.CATALOG) },
+                        icon = { Icon(KazitaNavTab.CATALOG.icon, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = KazitaNavTab.CATALOG.label,
+                                fontWeight = if (catalogSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_catalog")
+                    )
 
                     NavigationDrawerItem(
                         selected = showSocialPostScreen,
                         onClick = {
+                            userHasManuallyNavigated = true
                             clearSubScreens()
                             socialPostPreselectedIds = emptyList()
                             showSocialPostScreen = true
@@ -565,51 +627,76 @@ fun KazitaAppRoot(
                             .testTag("nav_tab_social_post")
                     )
 
-                    if (isManager) {
-                        NavigationDrawerItem(
-                            selected = showDiscountCodesScreen,
-                            onClick = {
-                                clearSubScreens()
-                                showDiscountCodesScreen = true
-                                coroutineScope.launch { drawerState.close() }
-                            },
-                            icon = { Icon(Icons.Default.ConfirmationNumber, contentDescription = null) },
-                            label = {
-                                Text(
-                                    text = stringResource(R.string.nav_discount_codes),
-                                    fontWeight = if (showDiscountCodesScreen) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = drawerItemColors,
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                                .testTag("nav_tab_discount_codes")
-                        )
-                    }
-
+                    val stockSelected = !isSubScreenSelected && currentTab == KazitaNavTab.STOCK
                     NavigationDrawerItem(
-                        selected = showDailyClosingScreen,
-                        onClick = {
-                            clearSubScreens()
-                            showDailyClosingScreen = true
-                            coroutineScope.launch { drawerState.close() }
-                        },
-                        icon = { Icon(Icons.Default.Assessment, contentDescription = null) },
+                        selected = stockSelected,
+                        onClick = { selectRootTab(KazitaNavTab.STOCK) },
+                        icon = { Icon(KazitaNavTab.STOCK.icon, contentDescription = null) },
                         label = {
                             Text(
-                                text = stringResource(R.string.nav_daily_closing),
-                                fontWeight = if (showDailyClosingScreen) FontWeight.Bold else FontWeight.Medium
+                                text = KazitaNavTab.STOCK.label,
+                                fontWeight = if (stockSelected) FontWeight.Bold else FontWeight.Medium
                             )
                         },
                         colors = drawerItemColors,
                         modifier = Modifier
                             .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .testTag("nav_tab_daily_closing")
+                            .testTag("nav_tab_stock")
+                    )
+
+                    val preOrdersSelected = !isSubScreenSelected &&
+                        currentTab == KazitaNavTab.PRE_ORDERS &&
+                        preOrderSection == PreOrderSectionTab.PREORDERS
+                    NavigationDrawerItem(
+                        selected = preOrdersSelected,
+                        onClick = { selectRootTab(KazitaNavTab.PRE_ORDERS, PreOrderSectionTab.PREORDERS) },
+                        icon = { Icon(KazitaNavTab.PRE_ORDERS.icon, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = KazitaNavTab.PRE_ORDERS.label,
+                                fontWeight = if (preOrdersSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_pre_orders")
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        color = brand.border
+                    )
+
+                    // Grupo 2: Clientes (Clientes, Cuentas por cobrar)
+                    DrawerGroupHeader(
+                        title = stringResource(R.string.drawer_section_clientes),
+                        modifier = Modifier.testTag("drawer_section_clientes")
+                    )
+
+                    val clientsSelected = !isSubScreenSelected &&
+                        currentTab == KazitaNavTab.PRE_ORDERS &&
+                        preOrderSection == PreOrderSectionTab.CLIENTS
+                    NavigationDrawerItem(
+                        selected = clientsSelected,
+                        onClick = { selectRootTab(KazitaNavTab.PRE_ORDERS, PreOrderSectionTab.CLIENTS) },
+                        icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_clients),
+                                fontWeight = if (clientsSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = drawerItemColors,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("nav_tab_clients")
                     )
 
                     NavigationDrawerItem(
                         selected = showAccountsReceivableScreen,
                         onClick = {
+                            userHasManuallyNavigated = true
                             clearSubScreens()
                             showAccountsReceivableScreen = true
                             coroutineScope.launch { drawerState.close() }
@@ -642,9 +729,87 @@ fun KazitaAppRoot(
                             .testTag("nav_tab_accounts_receivable")
                     )
 
+                    // Grupo 3: Mi negocio (Solo dueño y admin / superusuario)
+                    if (isManager) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            color = brand.border
+                        )
+
+                        DrawerGroupHeader(
+                            title = stringResource(R.string.drawer_section_mi_negocio),
+                            modifier = Modifier.testTag("drawer_section_mi_negocio")
+                        )
+
+                        NavigationDrawerItem(
+                            selected = showDailyClosingScreen,
+                            onClick = {
+                                userHasManuallyNavigated = true
+                                clearSubScreens()
+                                showDailyClosingScreen = true
+                                coroutineScope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(Icons.Default.Assessment, contentDescription = null) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_daily_closing),
+                                    fontWeight = if (showDailyClosingScreen) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = drawerItemColors,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("nav_tab_daily_closing")
+                        )
+
+                        val dashboardSelected = !isSubScreenSelected && currentTab == KazitaNavTab.DASHBOARD
+                        NavigationDrawerItem(
+                            selected = dashboardSelected,
+                            onClick = { selectRootTab(KazitaNavTab.DASHBOARD) },
+                            icon = { Icon(KazitaNavTab.DASHBOARD.icon, contentDescription = null) },
+                            label = {
+                                Text(
+                                    text = KazitaNavTab.DASHBOARD.label,
+                                    fontWeight = if (dashboardSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = drawerItemColors,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("nav_tab_dashboard")
+                        )
+
+                        NavigationDrawerItem(
+                            selected = showDiscountCodesScreen,
+                            onClick = {
+                                userHasManuallyNavigated = true
+                                clearSubScreens()
+                                showDiscountCodesScreen = true
+                                coroutineScope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(Icons.Default.ConfirmationNumber, contentDescription = null) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.nav_discount_codes),
+                                    fontWeight = if (showDiscountCodesScreen) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = drawerItemColors,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("nav_tab_discount_codes")
+                        )
+                    }
+
                     HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         color = brand.border
+                    )
+
+                    // Grupo 4: Cuenta
+                    DrawerGroupHeader(
+                        title = stringResource(R.string.drawer_section_cuenta),
+                        modifier = Modifier.testTag("drawer_section_cuenta")
                     )
 
                     val settingsLabel = if (isManager) "Ajustes de Tienda" else "Mi Perfil y Preferencias"
@@ -653,6 +818,7 @@ fun KazitaAppRoot(
                         selected = showSettingsScreen && !showHelpScreen && !showDailyClosingScreen &&
                             !showAccountsReceivableScreen && !showSocialPostScreen && !showDiscountCodesScreen,
                         onClick = {
+                            userHasManuallyNavigated = true
                             clearSubScreens()
                             showSettingsScreen = true
                             coroutineScope.launch { drawerState.close() }
@@ -673,6 +839,7 @@ fun KazitaAppRoot(
                     NavigationDrawerItem(
                         selected = showHelpScreen,
                         onClick = {
+                            userHasManuallyNavigated = true
                             clearSubScreens()
                             showHelpScreen = true
                             coroutineScope.launch { drawerState.close() }
@@ -721,17 +888,12 @@ fun KazitaAppRoot(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                        color = brand.border
-                    )
-
+                    Spacer(modifier = Modifier.height(6.dp))
                     NavigationDrawerItem(
                         selected = false,
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
-                            viewModel.logout()
+                            showLogoutConfirmDialog = true
                         },
                         icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = brand.errorRed) },
                         label = {
@@ -750,6 +912,45 @@ fun KazitaAppRoot(
             }
         }
     ) {
+        val isSubScreenActive = showSocialPostScreen || showDiscountCodesScreen || showHelpScreen ||
+            showDailyClosingScreen || showAccountsReceivableScreen || showSettingsScreen
+        val activeScreenTitle = when {
+            showSocialPostScreen -> stringResource(R.string.social_post_screen_title)
+            showDiscountCodesScreen -> stringResource(R.string.discount_codes_screen_title)
+            showHelpScreen -> stringResource(R.string.help_screen_title)
+            showDailyClosingScreen -> stringResource(R.string.closing_screen_title)
+            showAccountsReceivableScreen -> stringResource(R.string.receivables_screen_title)
+            showSettingsScreen -> if (isManager) {
+                stringResource(R.string.settings_screen_owner_title)
+            } else {
+                stringResource(R.string.settings_screen_seller_title)
+            }
+            else -> when (currentTab) {
+                KazitaNavTab.DASHBOARD -> stringResource(R.string.dashboard_screen_title)
+                KazitaNavTab.STOCK -> stringResource(R.string.stock_screen_title)
+                KazitaNavTab.NEW_SALE -> stringResource(R.string.new_sale_screen_title)
+                KazitaNavTab.CATALOG -> stringResource(R.string.catalog_screen_title)
+                KazitaNavTab.PRE_ORDERS -> if (preOrderSection == PreOrderSectionTab.CLIENTS) {
+                    stringResource(R.string.clients_screen_title)
+                } else {
+                    stringResource(R.string.pre_orders_screen_title)
+                }
+            }
+        }
+        val handleHeaderBack: () -> Unit = {
+            when {
+                showSocialPostScreen -> {
+                    showSocialPostScreen = false
+                    socialPostPreselectedIds = emptyList()
+                }
+                showDiscountCodesScreen -> showDiscountCodesScreen = false
+                showHelpScreen -> showHelpScreen = false
+                showSettingsScreen -> showSettingsScreen = false
+                showDailyClosingScreen -> showDailyClosingScreen = false
+                showAccountsReceivableScreen -> showAccountsReceivableScreen = false
+            }
+        }
+
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -757,18 +958,45 @@ fun KazitaAppRoot(
             containerColor = brand.background,
             contentWindowInsets = WindowInsets(0.dp),
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                val showSellFab = !isSubScreenActive &&
+                    currentTab != KazitaNavTab.NEW_SALE &&
+                    !(currentTab == KazitaNavTab.STOCK && stockInSelectionMode)
+                if (showSellFab) {
+                    val horizontalOffset = if (currentTab == KazitaNavTab.STOCK && isManager) 72.dp else 0.dp
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            userHasManuallyNavigated = true
+                            clearSubScreens()
+                            currentTabName = KazitaNavTab.NEW_SALE.name
+                        },
+                        containerColor = brand.accent,
+                        contentColor = brand.onAccent,
+                        icon = { Icon(Icons.Default.AddShoppingCart, contentDescription = null) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.global_sell_fab_label),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(end = horizontalOffset)
+                            .testTag("global_sell_fab")
+                    )
+                }
+            },
             topBar = {
                 KazitaTopHeader(
                     store = activeStore,
                     role = currentUser.role,
-                    onOpenMenu = {
-                        coroutineScope.launch { drawerState.open() }
+                    screenTitle = activeScreenTitle,
+                    onOpenMenu = if (isSubScreenActive) null else {
+                        { coroutineScope.launch { drawerState.open() } }
                     },
-                    onOpenSettings = null,
-                    onBackToSuperuserPanel = if (currentUser.role == KazitaRole.SUPERUSER) {
-                        { viewModel.backToSuperuserMasterPanel() }
-                    } else null,
-                    onLogout = { viewModel.logout() }
+                    onBack = if (isSubScreenActive) handleHeaderBack else null
                 )
             }
         ) { innerPadding ->
@@ -872,41 +1100,84 @@ fun KazitaAppRoot(
                         when (currentTab) {
                             KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
                                 viewModel = viewModel,
-                                onNavigateNewSale = { currentTabName = KazitaNavTab.NEW_SALE.name },
-                                onNavigateLiveCatalog = { currentTabName = KazitaNavTab.CATALOG.name },
-                                onNavigateStock = { currentTabName = KazitaNavTab.STOCK.name },
-                                onNavigatePreOrders = { currentTabName = KazitaNavTab.PRE_ORDERS.name },
+                                onNavigateNewSale = {
+                                    userHasManuallyNavigated = true
+                                    currentTabName = KazitaNavTab.NEW_SALE.name
+                                },
+                                onNavigateLiveCatalog = {
+                                    userHasManuallyNavigated = true
+                                    currentTabName = KazitaNavTab.CATALOG.name
+                                },
+                                onNavigateStock = {
+                                    userHasManuallyNavigated = true
+                                    currentTabName = KazitaNavTab.STOCK.name
+                                },
+                                onNavigatePreOrders = {
+                                    userHasManuallyNavigated = true
+                                    preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+                                    currentTabName = KazitaNavTab.PRE_ORDERS.name
+                                },
                                 onNavigateSettings = {
+                                    userHasManuallyNavigated = true
                                     clearSubScreens()
                                     showSettingsScreen = true
                                 },
                                 onNavigateAccountsReceivable = {
+                                    userHasManuallyNavigated = true
                                     clearSubScreens()
                                     showAccountsReceivableScreen = true
+                                },
+                                onNavigateSocialPost = {
+                                    userHasManuallyNavigated = true
+                                    clearSubScreens()
+                                    socialPostPreselectedIds = emptyList()
+                                    showSocialPostScreen = true
                                 }
                             )
                             KazitaNavTab.STOCK -> StockManagementScreen(
                                 viewModel = viewModel,
                                 onCreateSocialPost = { ids ->
+                                    userHasManuallyNavigated = true
                                     clearSubScreens()
                                     socialPostPreselectedIds = ids
                                     showSocialPostScreen = true
-                                }
+                                },
+                                onSelectionModeChanged = { stockInSelectionMode = it }
                             )
                             KazitaNavTab.NEW_SALE -> NewSaleScreen(
                                 viewModel = viewModel,
-                                onSaleCompleted = { currentTabName = KazitaNavTab.DASHBOARD.name }
+                                onSaleCompleted = {
+                                    userHasManuallyNavigated = true
+                                    currentTabName = resolvedStartTab.name
+                                }
                             )
                             KazitaNavTab.CATALOG -> LiveCatalogScreen(
                                 viewModel = viewModel,
-                                onOpenSettings = { showSettingsScreen = true }
+                                onOpenSettings = {
+                                    userHasManuallyNavigated = true
+                                    showSettingsScreen = true
+                                }
                             )
-                            KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(viewModel = viewModel)
+                            KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(
+                                viewModel = viewModel,
+                                activeSection = preOrderSection,
+                                onSelectSection = { preOrderSectionName = it.name }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showLogoutConfirmDialog) {
+        KazitaLogoutConfirmDialog(
+            onDismiss = { showLogoutConfirmDialog = false },
+            onConfirmLogout = {
+                showLogoutConfirmDialog = false
+                viewModel.logout()
+            }
+        )
     }
 
     if (showOnboardingTour) {
@@ -1127,41 +1398,18 @@ private fun KazitaHelpScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
+            .navigationBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
             .testTag("help_screen"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("help_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Volver",
-                    tint = brand.textPrimary
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.help_screen_title),
-                    color = brand.textPrimary,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp
-                )
-                Text(
-                    text = stringResource(R.string.help_screen_subtitle),
-                    color = brand.textMuted,
-                    fontSize = 12.5.sp
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.help_screen_subtitle),
+            color = brand.textMuted,
+            fontSize = 12.5.sp
+        )
 
         faqs.forEachIndexed { idx, (question, answer) ->
             val isExpanded = expandedIndex == idx
@@ -1240,5 +1488,25 @@ private fun KazitaHelpScreen(
             }
         }
     }
+}
+
+@Composable
+private fun DrawerGroupHeader(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    val brand = LocalKazitaBrand.current
+    Text(
+        text = title.uppercase(),
+        color = brand.textMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+    )
 }
 
