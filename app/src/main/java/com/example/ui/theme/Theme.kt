@@ -30,6 +30,12 @@ enum class FontScaleLevel(
     ULTRA_GRANDE("Máximo", 1.50f, "150% • Visibilidad máxima")
 }
 
+enum class KazitaWindowWidthClass {
+    COMPACT,
+    MEDIUM,
+    EXPANDED
+}
+
 data class KazitaBrandTokens(
     val isDark: Boolean = false,
     val primary: Color = EmeraldDeep,
@@ -47,12 +53,14 @@ data class KazitaBrandTokens(
     val textSecondary: Color = TextSecondaryDark,
     val textMuted: Color = TextMutedLight,
     val positiveGreen: Color = StockGreen,
+    val warningAmber: Color = StockAmberTextLight,
     val errorRed: Color = StockRed
 )
 
 val LocalFontScaleLevel = staticCompositionLocalOf { FontScaleLevel.NORMAL }
 val LocalIsLargeFontMode = staticCompositionLocalOf { false }
 val LocalKazitaBrand = staticCompositionLocalOf { KazitaBrandTokens() }
+val LocalKazitaWindowWidthClass = staticCompositionLocalOf { KazitaWindowWidthClass.COMPACT }
 
 @Composable
 fun resolveIsDarkTheme(themeMode: ThemeMode): Boolean = when (themeMode) {
@@ -94,6 +102,7 @@ fun KazitaTheme(
             textSecondary = TextLightSecondary,
             textMuted = TextLightMuted,
             positiveGreen = StockGreenDark,
+            warningAmber = StockAmberTextDark,
             errorRed = StockRedDark
         )
     } else {
@@ -114,6 +123,7 @@ fun KazitaTheme(
             textSecondary = TextSecondaryDark,
             textMuted = TextMutedLight,
             positiveGreen = StockGreen,
+            warningAmber = StockAmberTextLight,
             errorRed = StockRed
         )
     }

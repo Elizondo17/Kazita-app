@@ -1356,7 +1356,7 @@ class KazitaAppTest {
         val htmlFile = candidates.firstOrNull { it.exists() }
         assertNotNull("Expected public/catalogo.html to exist", htmlFile)
         val html = htmlFile!!.readText()
-        assertTrue(html.contains("storeInactive: \"Catálogo no disponible\""))
+        assertTrue(html.contains("storeInactive: \"Catálogo no disponible."))
         assertTrue(html.contains("if (activeStore.active === false)"))
     }
 
@@ -1621,8 +1621,8 @@ class KazitaAppTest {
         )
         val htmlFile = candidates.first { it.exists() }
         val html = htmlFile.readText()
-        assertTrue(html.contains("storeInactive: \"Catálogo no disponible\""))
-        assertTrue(html.contains("storeBlockedPayment: \"Catálogo no disponible por el momento\""))
+        assertTrue(html.contains("storeInactive: \"Catálogo no disponible."))
+        assertTrue(html.contains("storeBlockedPayment: \"Catálogo no disponible por el momento."))
         assertTrue(html.contains("blockedReason === \"PAYMENT\""))
     }
 
@@ -2483,7 +2483,388 @@ class KazitaAppTest {
 
         // Owner sets CATALOG and DataStore persists it
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
-        viewModel.setStartScreenOption(StartScreenOption.CATALOG)
-        assertEquals(StartScreenOption.CATALOG, viewModel.startScreenOption.value)
+        viewModel.setStartScreenOption(com.example.data.model.StartScreenOption.CATALOG)
+        assertEquals(com.example.data.model.StartScreenOption.CATALOG, viewModel.startScreenOption.value)
+    }
+
+    @Test
+    fun fase3_stockFiltersSortsPosRecentlySoldDashboardCountAndUnassignedReceivables() {
+        val nowMs = System.currentTimeMillis()
+        val p1 = KazitaProduct(
+            id = "p_alpha",
+            storeId = "s1",
+            name = "Alpargatas",
+            category = "Calzado",
+            stock = 0,
+            minStock = 3,
+            salePrice = 12000.0,
+            visible = true,
+            updatedAtMs = nowMs - 10_000L
+        )
+        val p2 = KazitaProduct(
+            id = "p_buzo",
+            storeId = "s1",
+            name = "Buzo Fleece",
+            category = "Indumentaria",
+            stock = 2,
+            minStock = 3,
+            salePrice = 34000.0,
+            visible = true,
+            updatedAtMs = nowMs - 2_000L
+        )
+        val p3 = KazitaProduct(
+            id = "p_hidden",
+            storeId = "s1",
+            name = "Campera Oculta",
+            category = "Indumentaria",
+            stock = 10,
+            minStock = 2,
+            salePrice = 52000.0,
+            visible = false,
+            updatedAtMs = nowMs - 5_000L
+        )
+        val all = listOf(p1, p2, p3)
+
+        assertEquals(
+            listOf("p_buzo"),
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.LOW_STOCK
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("p_alpha"),
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.OUT_OF_STOCK
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("p_hidden"),
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.HIDDEN,
+                includeHiddenFilter = true
+            ).map { it.id }
+        )
+        // Sellers cannot view hidden filter results
+        assertEquals(
+            3,
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.HIDDEN,
+                includeHiddenFilter = false
+            ).size
+        )
+        assertEquals(
+            listOf("p_hidden", "p_buzo", "p_alpha"),
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.ALL,
+                sort = com.example.data.model.StockSortOption.PRICE
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("p_buzo", "p_hidden", "p_alpha"),
+            com.example.data.model.filterAndSortStockProducts(
+                all,
+                query = "",
+                filter = com.example.data.model.StockFilterOption.ALL,
+                sort = com.example.data.model.StockSortOption.RECENT
+            ).map { it.id }
+        )
+
+        // POS recently-sold-first (in-stock first, most recent sale on top)
+        val recentSale = KazitaSale(
+            id = "sale_recent",
+            storeId = "s1",
+            lineItems = listOf(SaleReceiptLine("p_hidden", "Campera Oculta", 1, 52000.0, 52000.0)),
+            totalAmount = 52000.0,
+            createdAtMs = nowMs - 1_000L
+        )
+        val olderSale = KazitaSale(
+            id = "sale_older",
+            storeId = "s1",
+            lineItems = listOf(SaleReceiptLine("p_buzo", "Buzo Fleece", 1, 34000.0, 34000.0)),
+            totalAmount = 34000.0,
+            createdAtMs = nowMs - 60_000L
+        )
+        val posOrdered = com.example.data.model.sortProductsRecentlySoldFirst(
+            products = all,
+            sales = listOf(olderSale, recentSale)
+        )
+        assertEquals(listOf("p_hidden", "p_buzo", "p_alpha"), posOrdered.map { it.id })
+
+        // Unpublished catalog change counter counts modified, new & hidden removals
+        val publishedSnapshot = com.example.data.model.PublicCatalogSnapshot(
+            storeId = "s1",
+            updatedAtMs = nowMs - 8_000L,
+            items = listOf(
+                com.example.data.model.PublicCatalogSnapshotItem(id = "p_alpha", name = "Alpargatas", salePrice = 10000.0, stock = 0),
+                com.example.data.model.PublicCatalogSnapshotItem(id = "p_removed", name = "Quitado", salePrice = 1000.0, stock = 1)
+            )
+        )
+        assertEquals(3, com.example.data.model.countUnpublishedCatalogChanges(all, publishedSnapshot, nowMs))
+
+        // Unassigned / orphan receivables row + attaching phone + assigning real client
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        val prod = viewModel.activeStoreProducts.value.first { it.stock >= 2 }
+        val sellerId = viewModel.activeStoreMembers.value.first().id
+        val tempClientId = viewModel.saveClientAndReturnId(null, "Venta sin cliente", "", "")!!
+        val realClientId = viewModel.saveClientAndReturnId(null, "Lucía Real", "+5491144440000", "")!!
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(prod, 1)),
+                sellerId = sellerId,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                paymentStatus = SalePaymentStatus.PENDIENTE,
+                amountPaidInput = 0.0,
+                clientId = tempClientId
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.deleteClient(tempClientId))
+        ShadowLooper.idleMainLooper()
+
+        val orphanRow = viewModel.activeReceivableRows.value.firstOrNull {
+            it.client.id == tempClientId
+        }
+        assertNotNull(orphanRow)
+        assertEquals("Venta sin cliente", orphanRow!!.client.name)
+
+        // Attach phone directly updates receivable sale phone without requiring persisted client
+        assertTrue(viewModel.attachPhoneToReceivableSales(orphanRow, "+5491155551234"))
+        ShadowLooper.idleMainLooper()
+        val updatedRow = viewModel.activeReceivableRows.value.first {
+            it.unpaidSales.any { s -> s.id == orphanRow.unpaidSales.first().id }
+        }
+        assertEquals("+5491155551234", updatedRow.client.contact)
+
+        // Assign real client moves debt under realClientId and removes orphan row
+        assertTrue(viewModel.assignClientToReceivableSales(updatedRow.unpaidSales.map { it.id }, realClientId))
+        ShadowLooper.idleMainLooper()
+        assertFalse(
+            viewModel.activeReceivableRows.value.any { row ->
+                row.client.id == tempClientId
+            }
+        )
+        assertTrue(
+            viewModel.activeReceivableRows.value.any { row ->
+                row.client.id == realClientId && row.unpaidSales.any { it.id == updatedRow.unpaidSales.first().id }
+            }
+        )
+    }
+
+    @Test
+    fun fase6_cashRegisterExpensesClosingComparisonAndClientReactivation() {
+        val nowMs = 1_735_000_000_000L
+        val sessionOpenMs = nowMs - 4 * 3_600_000L
+
+        // 1) Cash register expected cash breakdown & difference
+        val cashSales = listOf(
+            KazitaSale(
+                id = "s_cash",
+                storeId = "st1",
+                totalAmount = 20000.0,
+                paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+                paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+                amountPaid = 20000.0,
+                balancePending = 0.0,
+                createdAtMs = sessionOpenMs + 10_000L
+            ),
+            KazitaSale(
+                id = "s_transf",
+                storeId = "st1",
+                totalAmount = 15000.0,
+                paymentMethodRaw = SalePaymentMethod.TRANSFERENCIA.name,
+                paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+                amountPaid = 15000.0,
+                balancePending = 0.0,
+                createdAtMs = sessionOpenMs + 20_000L
+            )
+        )
+        val collections = listOf(
+            com.example.data.model.SalePaymentRecord(
+                id = "col_cash",
+                storeId = "st1",
+                saleId = "s_prev",
+                amount = 5000.0,
+                paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+                createdAtMs = sessionOpenMs + 30_000L
+            ),
+            com.example.data.model.SalePaymentRecord(
+                id = "col_void",
+                storeId = "st1",
+                saleId = "s_prev",
+                entryType = com.example.data.model.SALE_PAYMENT_ENTRY_VOID,
+                amount = 5000.0,
+                paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+                createdAtMs = sessionOpenMs + 40_000L
+            )
+        )
+        val movements = listOf(
+            com.example.data.model.CashMovement(
+                id = "mov_in",
+                storeId = "st1",
+                sessionId = "sess_1",
+                typeRaw = com.example.data.model.CashMovementType.INGRESO.name,
+                amount = 3000.0,
+                createdAtMs = sessionOpenMs + 50_000L
+            ),
+            com.example.data.model.CashMovement(
+                id = "mov_out",
+                storeId = "st1",
+                sessionId = "sess_1",
+                typeRaw = com.example.data.model.CashMovementType.RETIRO.name,
+                amount = 2000.0,
+                createdAtMs = sessionOpenMs + 60_000L
+            )
+        )
+        val expenses = listOf(
+            com.example.data.model.KazitaExpense(
+                id = "exp_cash",
+                storeId = "st1",
+                amount = 4000.0,
+                categoryRaw = com.example.data.model.ExpenseCategory.TRANSPORTE.name,
+                paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+                expenseDateMs = sessionOpenMs + 70_000L,
+                note = "Flete"
+            ),
+            com.example.data.model.KazitaExpense(
+                id = "exp_transf",
+                storeId = "st1",
+                amount = 10000.0,
+                categoryRaw = com.example.data.model.ExpenseCategory.ALQUILER.name,
+                paymentMethodRaw = SalePaymentMethod.TRANSFERENCIA.name,
+                expenseDateMs = sessionOpenMs + 80_000L,
+                note = "Alquiler"
+            )
+        )
+        // Expected cash = opening(10000) + cashSales(20000) + cashCollections(5000) + cashInflows(3000) - cashExpenses(4000) - cashWithdrawals(2000) = 32000
+        val breakdown = com.example.data.model.computeCashRegisterBreakdown(
+            openingCash = 10000.0,
+            sales = cashSales,
+            collections = collections,
+            movements = movements,
+            expenses = expenses,
+            sessionOpenedAtMs = sessionOpenMs,
+            nowMs = nowMs
+        )
+        assertEquals(20000.0, breakdown.cashSales, 0.01)
+        assertEquals(5000.0, breakdown.cashCollections, 0.01)
+        assertEquals(3000.0, breakdown.cashInflows, 0.01)
+        assertEquals(4000.0, breakdown.cashExpenses, 0.01)
+        assertEquals(2000.0, breakdown.cashWithdrawals, 0.01)
+        assertEquals(32000.0, breakdown.expectedCash, 0.01)
+        assertEquals(-500.0, com.example.data.model.computeCashDifference(31500.0, breakdown.expectedCash), 0.01)
+
+        // 2) DailyClosingSummary with expenses, net profit & WhatsApp role/hidden privacy
+        val prodWithCost = KazitaProduct(id = "p1", name = "Remera", salePrice = 10000.0, unitCost = 4000.0, stock = 10)
+        val closingSales = listOf(
+            KazitaSale(
+                id = "s_today",
+                storeId = "st1",
+                sellerId = "mem_1",
+                sellerEmail = "vendedor@gmail.com",
+                sellerName = "Camila",
+                itemsSummary = "2 x Remera",
+                lineItems = listOf(SaleReceiptLine("p1", "Remera", 2, 10000.0, 20000.0)),
+                totalAmount = 20000.0,
+                paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+                paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+                amountPaid = 20000.0,
+                balancePending = 0.0,
+                sellerProfitEarned = 2000.0,
+                createdAtMs = nowMs - 1_000L
+            )
+        )
+        val todayExpense = com.example.data.model.KazitaExpense(
+            id = "e_today",
+            storeId = "st1",
+            amount = 3500.0,
+            categoryRaw = com.example.data.model.ExpenseCategory.SERVICIOS.name,
+            paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+            expenseDateMs = nowMs - 500L
+        )
+        val summary = com.example.data.model.computeDailyClosingSummary(
+            period = ClosingPeriod.TODAY,
+            allStoreSales = closingSales,
+            allStoreProducts = listOf(prodWithCost),
+            isSellerOnly = false,
+            currentUserEmail = "owner@gmail.com",
+            allStoreExpenses = listOf(todayExpense),
+            nowMs = nowMs
+        )
+        assertEquals(20000.0, summary.totalSold, 0.01)
+        assertEquals(3500.0, summary.totalExpenses, 0.01)
+        // Gross = 20000 - (4000*2) - sellerProfit(2000) = 10000; Net = 10000 - 3500 = 6500
+        assertEquals(10000.0, summary.grossProfitBeforeExpenses, 0.01)
+        assertEquals(6500.0, summary.netProfit, 0.01)
+        assertTrue(summary.chartBuckets.isNotEmpty())
+        assertEquals(3500.0, summary.expensesByCategory[com.example.data.model.ExpenseCategory.SERVICIOS] ?: 0.0, 0.01)
+
+        val hiddenWa = buildDailyClosingWhatsappText(summary, "Moda Sur", isSellerOnly = false, hideSensitiveValues = true)
+        assertFalse(hiddenWa.contains("6.500"))
+        assertFalse(hiddenWa.contains("Ganancia", ignoreCase = true))
+        val sellerWa = buildDailyClosingWhatsappText(summary, "Moda Sur", isSellerOnly = true, hideSensitiveValues = false)
+        assertFalse(sellerWa.contains("Gastos", ignoreCase = true))
+        assertFalse(sellerWa.contains("3.500"))
+
+        // 3) Client reactivation candidates & 7-day cooldown & privacy in WA message
+        val oldBuyer = com.example.data.model.StoreClient(
+            id = "c_old",
+            name = "Lucía (Cliente)",
+            contact = "+5491144445555",
+            lastPurchaseAtMs = nowMs - 40L * MILLIS_PER_DAY,
+            purchaseCount = 3,
+            totalSpent = 75000.0,
+            lastProductName = "Campera Denim"
+        )
+        val recentlyContacted = oldBuyer.copy(
+            id = "c_cooldown",
+            name = "Sofía Cooldown",
+            lastContactedAtMs = nowMs - 2L * MILLIS_PER_DAY
+        )
+        val neverBuyer = com.example.data.model.StoreClient(
+            id = "c_never",
+            name = "Pedro Nuevo",
+            contact = "+5491177778888",
+            createdAtMs = nowMs - 20L * MILLIS_PER_DAY
+        )
+        val candidates30 = com.example.data.model.computeReactivationCandidates(
+            clients = listOf(oldBuyer, recentlyContacted, neverBuyer),
+            range = com.example.data.model.ClientReactivationRange.DAYS_30,
+            nowMs = nowMs
+        )
+        assertEquals(listOf("c_old"), candidates30.map { it.client.id })
+        assertEquals(40, candidates30.first().daysSinceLastPurchase)
+
+        val candidatesNever = com.example.data.model.computeReactivationCandidates(
+            clients = listOf(oldBuyer, recentlyContacted, neverBuyer),
+            range = com.example.data.model.ClientReactivationRange.NEVER,
+            nowMs = nowMs
+        )
+        assertEquals(listOf("c_never"), candidatesNever.map { it.client.id })
+
+        val reactMsg = com.example.data.model.buildClientReactivationWhatsappMessage(
+            clientName = "Lucía (Vendedor)",
+            storeName = "Moda Sur",
+            catalogUrl = "https://example.com/catalogo.html?tienda=MS4K9R",
+            activeOfferSummary = "Buzo: 20% OFF",
+            discountCode = "VOLVE10"
+        )
+        assertTrue(reactMsg.contains("¡Hola Lucía!"))
+        assertTrue(reactMsg.contains("VOLVE10"))
+        assertFalse(reactMsg.contains("Vendedor", ignoreCase = true))
+        assertFalse(reactMsg.contains("costo", ignoreCase = true))
     }
 }
+

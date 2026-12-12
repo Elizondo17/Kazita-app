@@ -1,15 +1,19 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -30,29 +34,36 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,34 +86,61 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.CartLineItem
 import com.example.data.model.DiscountEvaluationResult
+import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaSale
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentStatus
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.formatCompactSaleStockLabel
 import com.example.data.model.formatCurrency
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.sanitizeMemberDisplayName
+import com.example.data.model.sortProductsRecentlySoldFirst
 import com.example.ui.components.ClientEditorDialog
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.ShareReceiptDialog
-import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.rememberImeSafeListBottomPadding
+import com.example.ui.components.rememberPhoneContactPickerLauncher
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun encodeCartQtyMap(map: Map<String, Int>): String =
+    map.entries
+        .filter { it.key.isNotBlank() && it.value > 0 }
+        .joinToString(";") { "${it.key}=${it.value}" }
+
+private fun decodeCartQtyMap(raw: String): Map<String, Int> {
+    if (raw.isBlank()) return emptyMap()
+    val result = LinkedHashMap<String, Int>()
+    raw.split(";").forEach { entry ->
+        val idx = entry.indexOf('=')
+        if (idx > 0) {
+            val k = entry.substring(0, idx)
+            val v = entry.substring(idx + 1).toIntOrNull() ?: 0
+            if (k.isNotBlank() && v > 0) {
+                result[k] = v
+            }
+        }
+    }
+    return result
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun NewSaleScreen(
     viewModel: KazitaViewModel,
-    onSaleCompleted: () -> Unit
+    onSaleCompleted: () -> Unit,
+    isExpandedCounterMode: Boolean = false
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
+    val sales by viewModel.activeStoreSales.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val clients by viewModel.activeStoreClients.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
@@ -111,6 +149,7 @@ fun NewSaleScreen(
     val lastCompletedSale by viewModel.lastCompletedSale.collectAsState()
     val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
     val pendingEditCart by viewModel.pendingEditSaleCart.collectAsState()
+    val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val isAdmin = session?.role?.isStoreManager == true
@@ -120,9 +159,23 @@ fun NewSaleScreen(
         mutableStateOf(activeSeller?.id ?: members.firstOrNull()?.id ?: "")
     }
     var search by rememberSaveable { mutableStateOf("") }
-    val cartQtyMap = remember { mutableStateMapOf<String, Int>() }
+    var selectedCategory by rememberSaveable { mutableStateOf("") }
+    var cartQtyEncoded by rememberSaveable { mutableStateOf("") }
+    val cartQtyMap = remember(cartQtyEncoded) { decodeCartQtyMap(cartQtyEncoded) }
 
-    val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+    fun setCartQty(productId: String, qty: Int) {
+        val next = cartQtyMap.toMutableMap()
+        if (qty <= 0) {
+            next.remove(productId)
+        } else {
+            next[productId] = qty
+        }
+        cartQtyEncoded = encodeCartQtyMap(next)
+    }
+
+    fun clearCart() {
+        cartQtyEncoded = ""
+    }
 
     var selectedPaymentMethod by rememberSaveable { mutableStateOf(SalePaymentMethod.EFECTIVO) }
     var selectedPaymentStatus by rememberSaveable { mutableStateOf(SalePaymentStatus.PAGADA) }
@@ -132,10 +185,27 @@ fun NewSaleScreen(
     var appliedDiscountCodeStr by rememberSaveable { mutableStateOf("") }
     var discountFeedbackError by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var showCheckoutSheet by rememberSaveable { mutableStateOf(false) }
     var showClientPickerDialog by remember { mutableStateOf(false) }
     var showInlineClientEditor by remember { mutableStateOf(false) }
+    var qtyDialogProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
     val listState = rememberLazyListState()
+
+    val launchQuickPhoneContact = rememberPhoneContactPickerLauncher { pickedName, pickedPhone ->
+        val safeName = pickedName.ifBlank { pickedPhone }.trim()
+        if (safeName.length >= 2) {
+            val newClientId = viewModel.saveClientAndReturnId(
+                existingId = null,
+                name = safeName,
+                contact = pickedPhone,
+                notes = ""
+            )
+            if (!newClientId.isNullOrBlank()) {
+                selectedClientId = newClientId
+            }
+        }
+    }
 
     LaunchedEffect(lastCompletedSale?.id, failedOfflineSales.firstOrNull()?.localId) {
         if (lastCompletedSale != null || failedOfflineSales.isNotEmpty()) {
@@ -146,13 +216,14 @@ fun NewSaleScreen(
     LaunchedEffect(pendingEditCart) {
         val pending = pendingEditCart ?: return@LaunchedEffect
         val consumed = viewModel.consumePendingEditSaleCart() ?: return@LaunchedEffect
-        cartQtyMap.clear()
+        val restored = LinkedHashMap<String, Int>()
         consumed.lines.forEach { line ->
             val maxStock = products.firstOrNull { it.id == line.productId }?.stock ?: line.quantity
             if (maxStock > 0) {
-                cartQtyMap[line.productId] = line.quantity.coerceAtMost(maxStock)
+                restored[line.productId] = line.quantity.coerceAtMost(maxStock)
             }
         }
+        cartQtyEncoded = encodeCartQtyMap(restored)
         if (consumed.sellerId.isNotBlank()) selectedSellerId = consumed.sellerId
         selectedPaymentMethod = SalePaymentMethod.fromRaw(consumed.paymentMethodRaw)
         selectedPaymentStatus = SalePaymentStatus.fromRaw(consumed.paymentStatusRaw)
@@ -163,16 +234,26 @@ fun NewSaleScreen(
         discountInputText = consumed.discountCode
         appliedDiscountCodeStr = consumed.discountCode
         discountFeedbackError = null
+        if (restored.isNotEmpty() && !isExpandedCounterMode) {
+            showCheckoutSheet = true
+        }
     }
 
     val selectedClient = remember(clients, selectedClientId) {
         selectedClientId?.let { id -> clients.firstOrNull { it.id == id } }
     }
 
-    val availableProducts = remember(products, search) {
-        products
-            .filter { search.isBlank() || it.name.contains(search, ignoreCase = true) }
-            .sortedWith(compareBy<com.example.data.model.KazitaProduct> { it.isOutOfStock }.thenBy { it.name.lowercase() })
+    val categories = remember(products) {
+        products.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase() }
+    }
+
+    val availableProducts = remember(products, sales, search, selectedCategory) {
+        sortProductsRecentlySoldFirst(
+            products = products,
+            sales = sales,
+            query = search,
+            categoryFilter = selectedCategory
+        )
     }
 
     val cartLines = products.mapNotNull { prod ->
@@ -182,6 +263,7 @@ fun NewSaleScreen(
             CartLineItem(prod, qty.coerceAtMost(maxQty))
         } else null
     }
+    val cartTotalUnits = cartLines.sumOf { it.quantity }
     val cartSubtotal = cartLines.sumOf { it.subtotal }
     val appliedDiscountEval = remember(appliedDiscountCodeStr, cartLines, discountCodes) {
         if (appliedDiscountCodeStr.isBlank() || cartLines.isEmpty()) {
@@ -203,28 +285,45 @@ fun NewSaleScreen(
         paidAmount = partialAmountText.toDoubleOrNull() ?: 0.0
     )
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(brand.background)
-            .imePadding()
-    ) {
-        val maxCheckoutHeight = (maxHeight * 0.52f).coerceIn(200.dp, 360.dp)
-        Column(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("sale_products_lazy_column"),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 16.dp,
-                    bottom = if (cartLines.isEmpty()) rememberImeSafeListBottomPadding(16.dp) else 16.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-            // Failed offline sales recovery cards
+    fun performConfirmSale() {
+        val paidInput = if (selectedPaymentStatus == SalePaymentStatus.PARCIAL) {
+            partialAmountText.toDoubleOrNull() ?: 0.0
+        } else null
+        val codeToApply = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountCode?.code.orEmpty()
+        if (viewModel.completeSale(
+                cartLines = cartLines,
+                sellerId = selectedSellerId,
+                paymentMethod = selectedPaymentMethod,
+                paymentStatus = selectedPaymentStatus,
+                amountPaidInput = paidInput,
+                clientId = selectedClient?.id,
+                discountCodeInput = codeToApply
+            )
+        ) {
+            clearCart()
+            selectedPaymentMethod = SalePaymentMethod.EFECTIVO
+            selectedPaymentStatus = SalePaymentStatus.PAGADA
+            partialAmountText = ""
+            selectedClientId = null
+            discountInputText = ""
+            appliedDiscountCodeStr = ""
+            discountFeedbackError = null
+            showCheckoutSheet = false
+        }
+    }
+
+    val productListContent: @Composable (Modifier) -> Unit = { listModifier ->
+        LazyColumn(
+            state = listState,
+            modifier = listModifier.testTag("sale_products_lazy_column"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = if (isExpandedCounterMode) 24.dp else 96.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             if (failedOfflineSales.isNotEmpty()) {
                 items(failedOfflineSales, key = { "failed_${it.localId}" }) { failed ->
                     Card(
@@ -321,7 +420,6 @@ fun NewSaleScreen(
                 }
             }
 
-            // Receipt share banner after completing a sale
             lastCompletedSale?.let { completed ->
                 item {
                     Card(
@@ -419,29 +517,105 @@ fun NewSaleScreen(
                 }
             }
 
+            if (isAdmin && members.size > 1) {
+                item {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("sale_seller_selector_section")
+                    ) {
+                        Text(
+                            text = "Vendedor que registra la venta:",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            members.forEach { member ->
+                                val selected = member.id == selectedSellerId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedSellerId = member.id },
+                                    label = {
+                                        Text(
+                                            text = sanitizeMemberDisplayName(member.name, member.email),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Vendedor que registra la venta:",
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp
-                    )
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text(stringResource(R.string.sale_search_placeholder)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
+                    trailingIcon = if (search.isNotBlank()) {
+                        {
+                            IconButton(onClick = { search = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = brand.textMuted)
+                            }
+                        }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(brand.surface, RoundedCornerShape(12.dp))
+                        .bringIntoViewOnFocus()
+                        .testTag("sale_search_input")
+                )
+            }
+
+            if (categories.size > 1) {
+                item {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        members.forEach { member ->
-                            val selected = member.id == selectedSellerId
+                        FilterChip(
+                            selected = selectedCategory.isBlank(),
+                            onClick = { selectedCategory = "" },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.sale_category_all),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            )
+                        )
+                        categories.forEach { cat ->
+                            val selected = selectedCategory.equals(cat, ignoreCase = true)
                             FilterChip(
                                 selected = selected,
-                                onClick = { selectedSellerId = member.id },
+                                onClick = { selectedCategory = if (selected) "" else cat },
                                 label = {
                                     Text(
-                                        text = sanitizeMemberDisplayName(member.name, member.email),
+                                        text = cat,
                                         fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -456,44 +630,47 @@ fun NewSaleScreen(
                 }
             }
 
-            item {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    placeholder = { Text("Buscar producto en stock...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(brand.surface, RoundedCornerShape(14.dp))
-                        .bringIntoViewOnFocus()
-                )
-            }
-
             items(availableProducts, key = { it.id }) { prod ->
                 val qty = cartQtyMap[prod.id] ?: 0
                 val maxQty = prod.stock.coerceAtLeast(0)
                 val outOfStock = prod.isOutOfStock
                 val unitProfit = prod.effectiveSellerProfitPerUnit()
+                val priceInfo = prod.resolveEffectivePrice()
+                val stockBadge = formatCompactSaleStockLabel(prod.stock, prod.minStock, prod.allowPreOrderWithoutStock)
+                val amberText = brand.warningAmber
+
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (qty > 0) brand.accent.copy(alpha = 0.08f) else brand.surface
+                    ),
                     border = BorderStroke(
-                        width = if (qty > 0) 1.5.dp else 1.dp,
+                        width = if (qty > 0) 1.6.dp else 1.dp,
                         color = if (qty > 0) brand.accent else brand.border
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(if (outOfStock) 0.72f else 1f)
+                        .alpha(if (outOfStock) 0.68f else 1f)
+                        .combinedClickable(
+                            onClick = {
+                                if (!outOfStock && qty < maxQty) {
+                                    setCartQty(prod.id, qty + 1)
+                                } else if (outOfStock) {
+                                    viewModel.notifyFeedbackMessage("Sin stock disponible para '${prod.name}'.")
+                                } else {
+                                    viewModel.notifyFeedbackMessage("Ya agregaste todo el stock disponible (${maxQty} u.).")
+                                }
+                            },
+                            onLongClick = {
+                                if (!outOfStock) qtyDialogProduct = prod
+                            }
+                        )
                         .testTag("sale_product_card_${prod.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -504,23 +681,24 @@ fun NewSaleScreen(
                             size = 48.dp,
                             dimmed = outOfStock
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = prod.name,
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            val priceInfo = prod.resolveEffectivePrice()
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 if (priceInfo.hasActiveOffer) {
                                     Text(
                                         text = formatCurrency(priceInfo.basePrice),
                                         color = brand.textMuted,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         textDecoration = TextDecoration.LineThrough
                                     )
                                 }
@@ -528,293 +706,422 @@ fun NewSaleScreen(
                                     text = formatCurrency(priceInfo.effectivePrice),
                                     color = brand.accent,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp
+                                    fontSize = 14.5.sp
                                 )
-                                StockBadgeChip(
-                                    stock = prod.stock,
-                                    minStock = prod.minStock,
-                                    isOutOfStock = outOfStock,
-                                    allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
-                                )
+                                Surface(
+                                    color = when {
+                                        outOfStock -> MaterialTheme.colorScheme.errorContainer
+                                        prod.stock <= prod.minStock -> StockAmber.copy(alpha = if (brand.isDark) 0.22f else 0.15f)
+                                        else -> brand.positiveGreen.copy(alpha = 0.14f)
+                                    },
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = stockBadge,
+                                        color = when {
+                                            outOfStock -> MaterialTheme.colorScheme.onErrorContainer
+                                            prod.stock <= prod.minStock -> amberText
+                                            else -> brand.positiveGreen
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                             if (showProfit && !outOfStock) {
                                 Text(
-                                    text = "Ganancia vend.: ${formatCurrency(unitProfit)} c/u",
+                                    text = "Gan. vend.: ${formatCurrency(unitProfit)} c/u",
                                     color = if (unitProfit > 0.0) brand.positiveGreen else brand.textMuted,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    if (qty > 0) {
-                                        if (qty == 1) cartQtyMap.remove(prod.id) else cartQtyMap[prod.id] = qty - 1
-                                    }
-                                },
-                                enabled = qty > 0,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("sale_minus_${prod.id}")
+                        if (!outOfStock) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(Icons.Default.Remove, contentDescription = "Restar unidad", tint = brand.secondaryContent)
-                            }
-                            Text(
-                                text = qty.toString(),
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp
-                            )
-                            IconButton(
-                                onClick = {
-                                    if (qty < maxQty) {
-                                        cartQtyMap[prod.id] = qty + 1
+                                if (qty > 0) {
+                                    IconButton(
+                                        onClick = { setCartQty(prod.id, qty - 1) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("sale_minus_${prod.id}")
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Restar unidad", tint = brand.secondaryContent)
                                     }
-                                },
-                                enabled = qty < maxQty,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("sale_plus_${prod.id}")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Sumar unidad", tint = brand.accent)
+                                    Surface(
+                                        color = brand.accent,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .clickable { qtyDialogProduct = prod }
+                                            .testTag("sale_qty_badge_${prod.id}")
+                                    ) {
+                                        Text(
+                                            text = qty.toString(),
+                                            color = brand.onAccent,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.5.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (qty < maxQty) {
+                                            setCartQty(prod.id, qty + 1)
+                                        }
+                                    },
+                                    enabled = qty < maxQty,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("sale_plus_${prod.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Sumar unidad",
+                                        tint = if (qty < maxQty) brand.accent else brand.textMuted.copy(alpha = 0.4f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
 
-        // Bottom Checkout Summary Bar
-        Surface(
-            color = brand.surface,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, brand.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
+    val checkoutFormContent: @Composable (Modifier) -> Unit = { panelModifier ->
+        Column(
+            modifier = panelModifier
+                .imePadding()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(14.dp)
-                    .heightIn(max = maxCheckoutHeight)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (cartLines.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.sale_payment_method_label),
-                        color = brand.textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+            if (cartLines.isEmpty()) {
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        SalePaymentMethod.entries.forEach { method ->
-                            FilterChip(
-                                selected = selectedPaymentMethod == method,
-                                onClick = { selectedPaymentMethod = method },
-                                label = { Text(method.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = brand.primary,
-                                    selectedLabelColor = brand.onPrimary
-                                ),
-                                modifier = Modifier.testTag("sale_payment_method_${method.name.lowercase()}")
-                            )
-                        }
+                        Icon(Icons.Default.ShoppingCart, contentDescription = null, tint = brand.textMuted, modifier = Modifier.size(28.dp))
+                        Text(
+                            text = stringResource(R.string.sale_empty_cart_hint),
+                            color = brand.textMuted,
+                            fontSize = 13.sp
+                        )
                     }
-
-                    Text(
-                        text = stringResource(R.string.sale_payment_status_label),
-                        color = brand.textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                }
+            } else {
+                Text(
+                    text = "Productos (${cartTotalUnits} u.)",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp
+                )
+                cartLines.forEach { line ->
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.border)
                     ) {
-                        SalePaymentStatus.entries.forEach { status ->
-                            FilterChip(
-                                selected = selectedPaymentStatus == status,
-                                onClick = { selectedPaymentStatus = status },
-                                label = { Text(status.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = brand.accent,
-                                    selectedLabelColor = brand.onAccent
-                                ),
-                                modifier = Modifier.testTag("sale_payment_status_${status.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    if (selectedPaymentStatus == SalePaymentStatus.PARCIAL) {
-                        OutlinedTextField(
-                            value = partialAmountText,
-                            onValueChange = { partialAmountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                            label = { Text(stringResource(R.string.sale_partial_amount_label)) },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = { focusManager.clearFocus() }
-                            ),
-                            singleLine = true,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .bringIntoViewOnFocus()
-                                .testTag("sale_partial_amount_input")
-                        )
-                        PartialPaymentAllocationBanner(allocation = partialAllocation)
-                    }
-
-                    val clientMandatory = selectedPaymentStatus != SalePaymentStatus.PAGADA
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showClientPickerDialog = true },
-                            border = BorderStroke(
-                                1.dp,
-                                if (clientMandatory && selectedClient == null) brand.errorRed else brand.border
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("sale_client_selector")
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = selectedClient?.name?.let { "Cliente: $it" }
-                                    ?: if (clientMandatory) "Elegir cliente *" else "Cliente (opcional)",
-                                color = if (clientMandatory && selectedClient == null) brand.errorRed else brand.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { showInlineClientEditor = true },
-                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("sale_add_inline_client_button")
-                        ) {
-                            Icon(Icons.Default.PersonAdd, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = stringResource(R.string.sale_add_inline_client_button),
-                                color = brand.primaryContent,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    if (clientMandatory && selectedClient == null) {
-                        Text(
-                            text = stringResource(R.string.sale_client_required_hint),
-                            color = brand.errorRed,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = discountInputText,
-                            onValueChange = {
-                                discountInputText = normalizeDiscountCode(it)
-                                discountFeedbackError = null
-                            },
-                            label = { Text(stringResource(R.string.discount_code_sale_label)) },
-                            placeholder = { Text(stringResource(R.string.discount_code_sale_hint)) },
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Characters,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = { focusManager.clearFocus() }
-                            ),
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .bringIntoViewOnFocus()
-                                .testTag("sale_discount_code_input")
-                        )
-                        if (appliedDiscountCodeStr.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    appliedDiscountCodeStr = ""
-                                    discountInputText = ""
-                                    discountFeedbackError = null
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("sale_clear_discount_button")
-                            ) {
-                                Text("Quitar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = line.product.name,
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${formatCurrency(line.effectiveUnitPrice())} c/u • ${formatCurrency(line.subtotal)}",
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
+                                )
                             }
-                        } else {
-                            Button(
+                            IconButton(
+                                onClick = { setCartQty(line.product.id, line.quantity - 1) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(Icons.Default.Remove, contentDescription = "Restar", tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = line.quantity.toString(),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.clickable { qtyDialogProduct = line.product }
+                            )
+                            IconButton(
                                 onClick = {
-                                    focusManager.clearFocus()
-                                    when (val eval = viewModel.evaluateDiscountCode(discountInputText, cartLines)) {
-                                        is DiscountEvaluationResult.Applied -> {
-                                            appliedDiscountCodeStr = eval.discountCode.code
-                                            discountFeedbackError = null
-                                        }
-                                        is DiscountEvaluationResult.Invalid -> {
-                                            appliedDiscountCodeStr = ""
-                                            discountFeedbackError = eval.reason
-                                        }
+                                    if (line.quantity < line.product.stock) {
+                                        setCartQty(line.product.id, line.quantity + 1)
                                     }
                                 },
-                                enabled = discountInputText.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("sale_apply_discount_button")
+                                enabled = line.quantity < line.product.stock,
+                                modifier = Modifier.size(40.dp)
                             ) {
-                                Text("Aplicar", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                Icon(Icons.Default.Add, contentDescription = "Sumar", tint = brand.accent, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
-                    val discountMessage = discountFeedbackError ?: (appliedDiscountEval as? DiscountEvaluationResult.Invalid)?.reason
-                    if (!discountMessage.isNullOrBlank()) {
-                        Text(
-                            text = discountMessage,
-                            color = brand.errorRed,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.testTag("sale_discount_error_text")
-                        )
-                    } else if (appliedDiscountAmount > 0.01) {
-                        Text(
-                            text = "Código $appliedDiscountCodeStr aplicado: -${formatCurrency(appliedDiscountAmount)}",
-                            color = brand.positiveGreen,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("sale_discount_applied_text")
+                }
+
+                HorizontalDivider(color = brand.border)
+
+                Text(
+                    text = stringResource(R.string.sale_payment_method_label),
+                    color = brand.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SalePaymentMethod.entries.forEach { method ->
+                        FilterChip(
+                            selected = selectedPaymentMethod == method,
+                            onClick = { selectedPaymentMethod = method },
+                            label = { Text(method.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            ),
+                            modifier = Modifier.testTag("sale_payment_method_${method.name.lowercase()}")
                         )
                     }
+                }
+
+                Text(
+                    text = stringResource(R.string.sale_payment_status_label),
+                    color = brand.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SalePaymentStatus.entries.forEach { status ->
+                        FilterChip(
+                            selected = selectedPaymentStatus == status,
+                            onClick = { selectedPaymentStatus = status },
+                            label = {
+                                Text(
+                                    text = if (status == SalePaymentStatus.PARCIAL) "Seña / Parcial" else status.label,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.accent,
+                                selectedLabelColor = brand.onAccent
+                            ),
+                            modifier = Modifier.testTag("sale_payment_status_${status.name.lowercase()}")
+                        )
+                    }
+                }
+
+                if (selectedPaymentStatus == SalePaymentStatus.PARCIAL) {
+                    OutlinedTextField(
+                        value = partialAmountText,
+                        onValueChange = { partialAmountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text(stringResource(R.string.sale_partial_amount_label)) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.clearFocus() }
+                        ),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("sale_partial_amount_input")
+                    )
+                    PartialPaymentAllocationBanner(allocation = partialAllocation)
+                }
+
+                val clientMandatory = selectedPaymentStatus != SalePaymentStatus.PAGADA
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showClientPickerDialog = true },
+                        border = BorderStroke(
+                            1.dp,
+                            if (clientMandatory && selectedClient == null) brand.errorRed else brand.border
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sale_client_selector")
+                    ) {
+                        Text(
+                            text = selectedClient?.name?.let { "Cliente: $it" }
+                                ?: if (clientMandatory) "Elegir cliente *" else "Cliente (opcional)",
+                            color = if (clientMandatory && selectedClient == null) brand.errorRed else brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showInlineClientEditor = true },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sale_add_inline_client_button")
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.sale_add_inline_client_button),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = launchQuickPhoneContact,
+                        border = BorderStroke(1.dp, brand.border),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sale_pick_contact_button")
+                    ) {
+                        Icon(Icons.Default.Contacts, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Contactos",
+                            color = brand.secondaryContent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                if (clientMandatory && selectedClient == null) {
+                    Text(
+                        text = stringResource(R.string.sale_client_required_hint),
+                        color = brand.errorRed,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = discountInputText,
+                        onValueChange = {
+                            discountInputText = normalizeDiscountCode(it)
+                            discountFeedbackError = null
+                        },
+                        label = { Text(stringResource(R.string.discount_code_sale_label)) },
+                        placeholder = { Text(stringResource(R.string.discount_code_sale_hint)) },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.clearFocus() }
+                        ),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
+                            .testTag("sale_discount_code_input")
+                    )
+                    if (appliedDiscountCodeStr.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                appliedDiscountCodeStr = ""
+                                discountInputText = ""
+                                discountFeedbackError = null
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sale_clear_discount_button")
+                        ) {
+                            Text("Quitar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                when (val eval = viewModel.evaluateDiscountCode(discountInputText, cartLines)) {
+                                    is DiscountEvaluationResult.Applied -> {
+                                        appliedDiscountCodeStr = eval.discountCode.code
+                                        discountFeedbackError = null
+                                    }
+                                    is DiscountEvaluationResult.Invalid -> {
+                                        appliedDiscountCodeStr = ""
+                                        discountFeedbackError = eval.reason
+                                    }
+                                }
+                            },
+                            enabled = discountInputText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sale_apply_discount_button")
+                        ) {
+                            Text("Aplicar", color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+                val discountMessage = discountFeedbackError ?: (appliedDiscountEval as? DiscountEvaluationResult.Invalid)?.reason
+                if (!discountMessage.isNullOrBlank()) {
+                    Text(
+                        text = discountMessage,
+                        color = brand.errorRed,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.testTag("sale_discount_error_text")
+                    )
+                } else if (appliedDiscountAmount > 0.01) {
+                    Text(
+                        text = "Código $appliedDiscountCodeStr aplicado: -${formatCurrency(appliedDiscountAmount)}",
+                        color = brand.positiveGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("sale_discount_applied_text")
+                    )
                 }
 
                 Row(
@@ -827,7 +1134,7 @@ fun NewSaleScreen(
                             text = if (appliedDiscountAmount > 0.01) {
                                 "Subtotal ${formatCurrency(cartSubtotal)} • Desc. -${formatCurrency(appliedDiscountAmount)}"
                             } else {
-                                "Total de la venta (${cartLines.sumOf { it.quantity }} u.)"
+                                "Total ($cartTotalUnits u.)"
                             },
                             color = brand.textSecondary,
                             fontSize = 12.sp
@@ -857,31 +1164,7 @@ fun NewSaleScreen(
                 }
 
                 Button(
-                    onClick = {
-                        val paidInput = if (selectedPaymentStatus == SalePaymentStatus.PARCIAL) {
-                            partialAmountText.toDoubleOrNull() ?: 0.0
-                        } else null
-                        val codeToApply = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountCode?.code.orEmpty()
-                        if (viewModel.completeSale(
-                                cartLines = cartLines,
-                                sellerId = selectedSellerId,
-                                paymentMethod = selectedPaymentMethod,
-                                paymentStatus = selectedPaymentStatus,
-                                amountPaidInput = paidInput,
-                                clientId = selectedClient?.id,
-                                discountCodeInput = codeToApply
-                            )
-                        ) {
-                            cartQtyMap.clear()
-                            selectedPaymentMethod = SalePaymentMethod.EFECTIVO
-                            selectedPaymentStatus = SalePaymentStatus.PAGADA
-                            partialAmountText = ""
-                            selectedClientId = null
-                            discountInputText = ""
-                            appliedDiscountCodeStr = ""
-                            discountFeedbackError = null
-                        }
-                    },
+                    onClick = { performConfirmSale() },
                     enabled = cartLines.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
                     shape = RoundedCornerShape(14.dp),
@@ -903,6 +1186,188 @@ fun NewSaleScreen(
                 }
             }
         }
+    }
+
+    if (isExpandedCounterMode) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(brand.background)
+                .imePadding()
+                .testTag("sale_counter_mode_row")
+        ) {
+            productListContent(
+                Modifier
+                    .weight(1.35f)
+                    .fillMaxHeight()
+            )
+            VerticalDivider(color = brand.border)
+            Surface(
+                color = brand.surface,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("sale_counter_mode_pane")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sale_counter_mode_title),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp
+                    )
+                    checkoutFormContent(Modifier.weight(1f))
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(brand.background)
+                .imePadding()
+        ) {
+            productListContent(Modifier.weight(1f))
+
+            if (cartLines.isNotEmpty()) {
+                Surface(
+                    color = brand.surface,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .testTag("sale_bottom_checkout_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$cartTotalUnits u. seleccionadas",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = formatCurrency(totalAmount),
+                                color = brand.accent,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 19.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = { showCheckoutSheet = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .heightIn(min = 50.dp)
+                                .testTag("sale_review_checkout_button")
+                        ) {
+                            Icon(Icons.Default.ShoppingCart, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.sale_review_checkout_cta),
+                                color = brand.onAccent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!isExpandedCounterMode && showCheckoutSheet && cartLines.isNotEmpty()) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCheckoutSheet = false },
+            sheetState = sheetState,
+            containerColor = brand.surface,
+            modifier = Modifier.testTag("sale_checkout_sheet")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+            ) {
+                checkoutFormContent(Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    val targetQtyProd = qtyDialogProduct
+    if (targetQtyProd != null) {
+        val maxStock = targetQtyProd.stock.coerceAtLeast(0)
+        var exactQtyText by rememberSaveable(targetQtyProd.id) {
+            mutableStateOf((cartQtyMap[targetQtyProd.id] ?: 1).coerceIn(0, maxStock).toString())
+        }
+        val parsed = exactQtyText.toIntOrNull()
+        val isValid = parsed != null && parsed in 0..maxStock
+        KazitaFormDialog(
+            onDismissRequest = { qtyDialogProduct = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.sale_qty_dialog_title, targetQtyProd.name),
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary,
+                    fontSize = 17.sp
+                )
+            },
+            buttons = {
+                TextButton(onClick = { qtyDialogProduct = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        if (parsed != null) {
+                            setCartQty(targetQtyProd.id, parsed.coerceIn(0, maxStock))
+                            qtyDialogProduct = null
+                        }
+                    },
+                    enabled = isValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_sale_qty_button")
+                ) {
+                    Text("Aplicar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        ) {
+            Text(
+                text = stringResource(R.string.sale_qty_dialog_max, maxStock),
+                color = brand.textSecondary,
+                fontSize = 12.5.sp
+            )
+            OutlinedTextField(
+                value = exactQtyText,
+                onValueChange = { exactQtyText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Cantidad (0 para quitar)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                isError = exactQtyText.isNotBlank() && !isValid,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("sale_qty_dialog_input")
+            )
         }
     }
 
@@ -1007,3 +1472,36 @@ fun NewSaleScreen(
         )
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(name = "POS Card Dark 600dp", showBackground = true, widthDp = 600)
+@Composable
+private fun NewSaleSummaryBarPreview() {
+    com.example.ui.theme.KazitaTheme(themeMode = com.example.ui.theme.ThemeMode.DARK) {
+        Surface(
+            color = LocalKazitaBrand.current.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("3 unidades", color = LocalKazitaBrand.current.textMuted, fontSize = 12.sp)
+                    Text("$42.500", color = LocalKazitaBrand.current.accent, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                }
+                Button(
+                    onClick = {},
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalKazitaBrand.current.accent)
+                ) {
+                    Text("Revisar y cobrar", color = LocalKazitaBrand.current.onAccent, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+

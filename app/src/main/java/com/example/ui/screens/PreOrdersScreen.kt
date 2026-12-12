@@ -1,52 +1,74 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +79,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -65,9 +88,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.ClientReactivationRange
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaRole
@@ -75,8 +100,10 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
+import com.example.data.model.buildClientReactivationWhatsappUrl
 import com.example.data.model.buildDebtReminderWhatsappUrl
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.computeReactivationCandidates
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.sanitizeMemberDisplayName
@@ -89,7 +116,9 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.openWhatsAppChat
 import com.example.ui.components.rememberImeSafeListBottomPadding
+import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.LocalKazitaWindowWidthClass
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
@@ -99,15 +128,17 @@ enum class PreOrderSectionTab {
     CLIENTS
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PreOrdersScreen(
     viewModel: KazitaViewModel,
     activeSection: PreOrderSectionTab = PreOrderSectionTab.PREORDERS,
+    standaloneClientsMode: Boolean = false,
     onSelectSection: ((PreOrderSectionTab) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
+    val widthClass = LocalKazitaWindowWidthClass.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
@@ -130,16 +161,19 @@ fun PreOrdersScreen(
     LaunchedEffect(activeSection) {
         localTab = activeSection
     }
-    val activeTab = if (onSelectSection != null) activeSection else localTab
+    val activeTab = if (standaloneClientsMode) PreOrderSectionTab.CLIENTS else if (onSelectSection != null) activeSection else localTab
     val setActiveTab: (PreOrderSectionTab) -> Unit = { next ->
         localTab = next
         onSelectSection?.invoke(next)
     }
     var selectedStatus by rememberSaveable { mutableStateOf<PreOrderStatus?>(null) }
     var onlyGeneralPool by rememberSaveable { mutableStateOf(false) }
+    var policyExpanded by rememberSaveable { mutableStateOf(false) }
+    var clientSearchQuery by rememberSaveable { mutableStateOf("") }
 
     var depositDialogPreOrder by remember { mutableStateOf<KazitaPreOrder?>(null) }
     var reassignPreOrderTarget by remember { mutableStateOf<KazitaPreOrder?>(null) }
+    var selectedClientDetailId by remember { mutableStateOf<String?>(null) }
     var showClientDialog by remember { mutableStateOf(false) }
     var editingClient by remember { mutableStateOf<StoreClient?>(null) }
     var reassignClientTarget by remember { mutableStateOf<StoreClient?>(null) }
@@ -160,70 +194,105 @@ fun PreOrdersScreen(
             matchesStatus && matchesPool
         }
     }
+    val filteredClients = remember(clients, clientSearchQuery) {
+        val q = clientSearchQuery.trim().lowercase()
+        if (q.isBlank()) clients
+        else clients.filter { cli ->
+            cli.name.lowercase().contains(q) || cli.contact.lowercase().contains(q)
+        }
+    }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(brand.background)
-            .imePadding(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 16.dp,
-            bottom = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Section switcher: Encargos vs Clientes
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = activeTab == PreOrderSectionTab.PREORDERS,
-                    onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
-                    label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = brand.primary,
-                        selectedLabelColor = brand.onPrimary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tab_preorders_list")
-                )
-                FilterChip(
-                    selected = activeTab == PreOrderSectionTab.CLIENTS,
-                    onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
-                    label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = brand.primary,
-                        selectedLabelColor = brand.onPrimary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tab_clients_list")
-                )
+    val isSplitClientsMode = widthClass != KazitaWindowWidthClass.COMPACT && activeTab == PreOrderSectionTab.CLIENTS
+
+    val mainListContent: @Composable (Modifier) -> Unit = { listModifier ->
+        LazyColumn(
+            modifier = listModifier.imePadding(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+        // Section switcher: Encargos vs Clientes (oculto si se entró directo a Clientes desde el menú)
+        if (!standaloneClientsMode) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = activeTab == PreOrderSectionTab.PREORDERS,
+                        onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
+                        label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = brand.primary,
+                            selectedLabelColor = brand.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tab_preorders_list")
+                    )
+                    FilterChip(
+                        selected = activeTab == PreOrderSectionTab.CLIENTS,
+                        onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
+                        label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = brand.primary,
+                            selectedLabelColor = brand.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tab_clients_list")
+                    )
+                }
             }
         }
 
         if (activeTab == PreOrderSectionTab.PREORDERS) {
             item {
                 Surface(
-                    color = StockAmber.copy(alpha = 0.14f),
+                    color = StockAmber.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("preorders_deposit_policy_banner")
+                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Política de Encargos: todos los encargos requieren previa seña para confirmar reserva o reposición.",
-                        color = brand.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { policyExpanded = !policyExpanded }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("preorders_policy_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.preorders_policy_toggle),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Icon(
+                                imageVector = if (policyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (policyExpanded) "Ocultar política de encargos" else "Ver política de encargos",
+                                tint = brand.textSecondary
+                            )
+                        }
+                        if (policyExpanded) {
+                            Text(
+                                text = "Política de Encargos: todos los encargos requieren previa seña para confirmar reserva o reposición.",
+                                color = brand.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                    .testTag("preorders_deposit_policy_banner")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -602,7 +671,7 @@ fun PreOrdersScreen(
                 }
             }
         } else {
-            // CLIENTS TAB (Fase 6B: Seller-isolated vs Store-wide for Managers)
+            // CLIENTS TAB (Fase 3.5b: buscador + filas compactas + hoja de detalle)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -617,7 +686,7 @@ fun PreOrdersScreen(
                             fontSize = 16.sp
                         )
                         Text(
-                            text = if (isSeller) "Solo ves y gestionas tus propios clientes." else "Puedes reasignar clientes entre vendedores.",
+                            text = if (isSeller) "Solo ves y gestionas tus propios clientes." else "Tocá un cliente para ver sus ventas, cobros o reasignarlo.",
                             color = brand.textMuted,
                             fontSize = 11.5.sp
                         )
@@ -640,7 +709,37 @@ fun PreOrdersScreen(
                 }
             }
 
-            if (clients.isEmpty()) {
+            item {
+                val focusManager = LocalFocusManager.current
+                OutlinedTextField(
+                    value = clientSearchQuery,
+                    onValueChange = { clientSearchQuery = it },
+                    placeholder = { Text(stringResource(R.string.clients_search_placeholder), fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = brand.textMuted)
+                    },
+                    trailingIcon = {
+                        if (clientSearchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { clientSearchQuery = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = brand.textMuted)
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                        .testTag("clients_search_input")
+                )
+            }
+
+            if (filteredClients.isEmpty()) {
                 item {
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -649,7 +748,11 @@ fun PreOrdersScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No hay clientes registrados todavía. Se crean automáticamente al registrar encargos o con 'Nuevo'.",
+                            text = if (clients.isEmpty()) {
+                                "No hay clientes registrados todavía. Se crean automáticamente al registrar encargos o con 'Nuevo'."
+                            } else {
+                                "No encontramos clientes con '$clientSearchQuery'."
+                            },
                             color = brand.textMuted,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(16.dp)
@@ -657,229 +760,377 @@ fun PreOrdersScreen(
                     }
                 }
             } else {
-                items(clients, key = { it.id }) { cli ->
+                items(filteredClients, key = { it.id }) { cli ->
                     val receivableRow = receivableRows.firstOrNull { it.client.id == cli.id }
                     val pendingBalance = receivableRow?.totalPendingBalance ?: cli.creditBalance.coerceAtLeast(0.0)
-                    val firstUnpaidSale = receivableRow?.unpaidSales?.firstOrNull()
-                    val latestClientSale = sales.firstOrNull { it.clientId == cli.id }
+                    val initialLetter = cli.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
 
                     Card(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = brand.surface),
                         border = BorderStroke(
-                            width = if (pendingBalance > 0.01) 1.3.dp else 1.dp,
-                            color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.7f) else brand.border
+                            width = if (pendingBalance > 0.01) 1.2.dp else 1.dp,
+                            color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.65f) else brand.border
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { selectedClientDetailId = cli.id }
                             .testTag("client_card_${cli.id}")
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 68.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(brand.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Person, contentDescription = null, tint = brand.accent, modifier = Modifier.size(20.dp))
-                                    Column {
-                                        Text(cli.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                        if (cli.contact.isNotBlank()) {
-                                            Text(cli.contact, color = brand.textSecondary, fontSize = 12.5.sp)
-                                        }
-                                    }
-                                }
-                                Surface(
-                                    color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.16f) else brand.positiveGreen.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        text = if (pendingBalance > 0.01) {
-                                            stringResource(R.string.client_pending_balance_pill, formatCurrency(pendingBalance))
-                                        } else {
-                                            stringResource(R.string.client_paid_up_pill)
-                                        },
-                                        color = if (pendingBalance > 0.01) StockAmber else brand.positiveGreen,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        editingClient = cli
-                                        showClientDialog = true
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("edit_client_${cli.id}")
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Editar cliente", tint = brand.secondaryContent)
-                                }
-                                IconButton(
-                                    onClick = { clientPendingDelete = cli },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("delete_client_${cli.id}")
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar cliente", tint = brand.errorRed)
-                                }
-                            }
-                            Text(
-                                text = "Vendedor: ${sanitizeMemberDisplayName(cli.sellerName)} • ${cli.preOrderCount} encargo(s)" +
-                                    if (receivableRow != null) " • ${receivableRow.unpaidSales.size} venta(s) con saldo (desde ${formatShortDate(receivableRow.oldestUnpaidAtMs)})" else "",
-                                color = brand.textMuted,
-                                fontSize = 11.5.sp
-                            )
-                            if (cli.notes.isNotBlank()) {
-                                Text(cli.notes, color = brand.textSecondary, fontSize = 12.sp)
-                            }
-                            if (cli.reassignedBy.isNotBlank()) {
                                 Text(
-                                    text = "Reasignado por ${cli.reassignedBy}",
-                                    color = brand.textMuted,
-                                    fontSize = 10.5.sp
+                                    text = initialLetter,
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp
                                 )
                             }
-                            if (pendingBalance > 0.01 && firstUnpaidSale != null) {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = { collectionTargetSale = firstUnpaidSale },
-                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("client_collect_${cli.id}")
-                                    ) {
-                                        Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = stringResource(R.string.sale_record_collection_button),
-                                            color = brand.onAccent,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            viewModel.loadPaymentsForSale(firstUnpaidSale.id)
-                                            paymentsHistorySale = firstUnpaidSale
-                                        },
-                                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("client_payments_history_${cli.id}")
-                                    ) {
-                                        Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                                    }
-                                }
-                            } else if (latestClientSale != null && (latestClientSale.resolvedBalancePending() > 0.01 || latestClientSale.resolvedAmountPaid() > 0.01)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.loadPaymentsForSale(latestClientSale.id)
-                                        paymentsHistorySale = latestClientSale
-                                    },
-                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.4f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("client_payments_history_${cli.id}")
-                                ) {
-                                    Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.sale_payments_history_title), color = brand.primaryContent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = cli.name,
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = cli.contact.ifBlank { "Sin teléfono" },
+                                    color = brand.textMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Surface(
+                                color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.16f) else brand.positiveGreen.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (pendingBalance > 0.01 && receivableRow != null) {
-                                            val url = buildDebtReminderWhatsappUrl(
-                                                storeName = store?.name.orEmpty(),
-                                                clientName = cli.name,
-                                                rawPhone = cli.contact,
-                                                pendingBalance = pendingBalance
-                                            )
-                                            if (!url.isNullOrBlank()) {
-                                                openSafeExternalUrl(context, url)
-                                            }
-                                        } else {
-                                            openWhatsAppChat(
-                                                context,
-                                                cli.contact,
-                                                "Hola ${cli.name}, ¡te escribimos de ${store?.name ?: "Kazita"}!"
-                                            )
-                                        }
+                                Text(
+                                    text = if (pendingBalance > 0.01) {
+                                        formatCurrency(pendingBalance)
+                                    } else {
+                                        stringResource(R.string.client_paid_up_pill)
                                     },
-                                    enabled = cli.contact.isNotBlank(),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (cli.contact.isNotBlank()) WhatsAppGreen.copy(alpha = 0.7f) else brand.border
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("client_whatsapp_${cli.id}")
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = null,
-                                        tint = if (cli.contact.isNotBlank()) WhatsAppGreen else brand.textMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = when {
-                                            cli.contact.isBlank() -> "Sin teléfono"
-                                            pendingBalance > 0.01 -> "Recordar"
-                                            else -> "WhatsApp"
-                                        },
-                                        color = if (cli.contact.isNotBlank()) WhatsAppGreen else brand.textMuted,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                                if (isManager) {
-                                    OutlinedButton(
-                                        onClick = { reassignClientTarget = cli },
-                                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("reassign_client_${cli.id}")
-                                    ) {
-                                        Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Reasignar", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                }
+                                    color = if (pendingBalance > 0.01) brand.warningAmber else brand.positiveGreen,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+    }
+
+    val renderClientDetailBody: @Composable (StoreClient, Modifier, () -> Unit) -> Unit = { targetClient, detailModifier, onCloseDetail ->
+        val receivableRow = receivableRows.firstOrNull { it.client.id == targetClient.id }
+        val pendingBalance = receivableRow?.totalPendingBalance ?: targetClient.creditBalance.coerceAtLeast(0.0)
+        val firstUnpaidSale = receivableRow?.unpaidSales?.firstOrNull()
+        val latestClientSale = sales.firstOrNull { it.clientId == targetClient.id }
+        Column(
+            modifier = detailModifier
+                .verticalScroll(rememberScrollState())
+                .testTag("client_detail_sheet_${targetClient.id}"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = targetClient.name,
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = targetClient.contact.ifBlank { "Sin teléfono registrado" },
+                        color = brand.textSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+                Surface(
+                    color = if (pendingBalance > 0.01) StockAmber.copy(alpha = 0.16f) else brand.positiveGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = if (pendingBalance > 0.01) {
+                            stringResource(R.string.client_pending_balance_pill, formatCurrency(pendingBalance))
+                        } else {
+                            stringResource(R.string.client_paid_up_pill)
+                        },
+                        color = if (pendingBalance > 0.01) brand.warningAmber else brand.positiveGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            Text(
+                text = "Vendedor: ${sanitizeMemberDisplayName(targetClient.sellerName)} • ${targetClient.preOrderCount} encargo(s)" +
+                    if (receivableRow != null) " • ${receivableRow.unpaidSales.size} venta(s) con saldo (desde ${formatShortDate(receivableRow.oldestUnpaidAtMs)})" else "",
+                color = brand.textMuted,
+                fontSize = 12.sp
+            )
+            if (targetClient.notes.isNotBlank()) {
+                Text(targetClient.notes, color = brand.textSecondary, fontSize = 13.sp)
+            }
+            if (targetClient.reassignedBy.isNotBlank()) {
+                Text(
+                    text = "Reasignado por ${targetClient.reassignedBy}",
+                    color = brand.textMuted,
+                    fontSize = 11.5.sp
+                )
+            }
+            HorizontalDivider(color = brand.border)
+            if (pendingBalance > 0.01 && firstUnpaidSale != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onCloseDetail()
+                            collectionTargetSale = firstUnpaidSale
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("client_collect_${targetClient.id}")
+                    ) {
+                        Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.sale_record_collection_button), color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onCloseDetail()
+                            viewModel.loadPaymentsForSale(firstUnpaidSale.id)
+                            paymentsHistorySale = firstUnpaidSale
+                        },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("client_payments_history_${targetClient.id}")
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            } else if (latestClientSale != null && (latestClientSale.resolvedBalancePending() > 0.01 || latestClientSale.resolvedAmountPaid() > 0.01)) {
+                OutlinedButton(
+                    onClick = {
+                        onCloseDetail()
+                        viewModel.loadPaymentsForSale(latestClientSale.id)
+                        paymentsHistorySale = latestClientSale
+                    },
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("client_payments_history_${targetClient.id}")
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.sale_payments_history_title), color = brand.primaryContent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
+            if (targetClient.contact.isNotBlank()) {
+                OutlinedButton(
+                    onClick = {
+                        if (pendingBalance > 0.01 && receivableRow != null) {
+                            val url = buildDebtReminderWhatsappUrl(
+                                storeName = store?.name.orEmpty(),
+                                clientName = targetClient.name,
+                                rawPhone = targetClient.contact,
+                                pendingBalance = pendingBalance
+                            )
+                            if (!url.isNullOrBlank()) {
+                                openSafeExternalUrl(context, url)
+                            }
+                        } else {
+                            openWhatsAppChat(
+                                context,
+                                targetClient.contact,
+                                "Hola ${targetClient.name}, ¡te escribimos de ${store?.name ?: "Kazita"}!"
+                            )
+                        }
+                    },
+                    border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("client_whatsapp_${targetClient.id}")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (pendingBalance > 0.01) "Recordar saldo por WhatsApp" else "Escribir por WhatsApp",
+                        color = WhatsAppGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isManager) {
+                    OutlinedButton(
+                        onClick = {
+                            onCloseDetail()
+                            reassignClientTarget = targetClient
+                        },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("reassign_client_${targetClient.id}")
+                    ) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reasignar", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        onCloseDetail()
+                        editingClient = targetClient
+                        showClientDialog = true
+                    },
+                    border = BorderStroke(1.dp, brand.secondaryContent.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("edit_client_${targetClient.id}")
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Editar", color = brand.secondaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onCloseDetail()
+                        clientPendingDelete = targetClient
+                    },
+                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("delete_client_${targetClient.id}")
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Eliminar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    val splitDetailClient = selectedClientDetailId?.let { targetId ->
+        clients.firstOrNull { it.id == targetId }
+    }
+
+    if (isSplitClientsMode) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(brand.background)
+                .testTag("clients_split_container")
+        ) {
+            mainListContent(
+                Modifier
+                    .weight(1.05f)
+                    .fillMaxHeight()
+            )
+            VerticalDivider(color = brand.border)
+            Surface(
+                color = brand.surface,
+                modifier = Modifier
+                    .weight(0.95f)
+                    .fillMaxHeight()
+                    .testTag("clients_split_detail_pane")
+            ) {
+                if (splitDetailClient != null) {
+                    renderClientDetailBody(
+                        splitDetailClient,
+                        Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .padding(20.dp),
+                        { /* Keep detail pane open in split layout until deleted or switched */ }
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = brand.primaryContent.copy(alpha = 0.65f),
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.clients_split_empty_hint),
+                                color = brand.textMuted,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(brand.background),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            mainListContent(
+                Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+            )
         }
     }
 
@@ -978,6 +1229,27 @@ fun PreOrdersScreen(
             }
         )
     }
+    val detailClient = selectedClientDetailId?.let { targetId ->
+        clients.firstOrNull { it.id == targetId }
+    }
+    if (!isSplitClientsMode && detailClient != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { selectedClientDetailId = null },
+            sheetState = sheetState,
+            containerColor = brand.surface
+        ) {
+            renderClientDetailBody(
+                detailClient,
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                { selectedClientDetailId = null }
+            )
+        }
+    }
+
     val targetForCollection = collectionTargetSale
     if (targetForCollection != null) {
         RecordSalePaymentDialog(
@@ -1126,14 +1398,14 @@ private fun ReassignSellerDialog(
         if (includeGeneralPool) {
             OutlinedButton(
                 onClick = { onSelect(GENERAL_POOL_SELLER_ID) },
-                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.7f)),
+                border = BorderStroke(1.dp, brand.warningAmber.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("assign_to_general_pool_option")
             ) {
-                Text("Grupo General (Sin asignar)", color = StockAmber, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                Text("Grupo General (Sin asignar)", color = brand.warningAmber, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
         members.forEach { member ->
@@ -1156,4 +1428,428 @@ private fun ReassignSellerDialog(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ClientReactivationScreen(
+    viewModel: KazitaViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val session by viewModel.sessionUser.collectAsState()
+    val store by viewModel.activeStore.collectAsState()
+    val clients by viewModel.activeStoreClients.collectAsState()
+    val products by viewModel.activeStoreProducts.collectAsState()
+    val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+    val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
+
+    var selectedRangeName by rememberSaveable { mutableStateOf(ClientReactivationRange.DAYS_30.name) }
+    val selectedRange = runCatching { ClientReactivationRange.valueOf(selectedRangeName) }
+        .getOrDefault(ClientReactivationRange.DAYS_30)
+    var includeOfferOrCode by rememberSaveable { mutableStateOf(true) }
+
+    val isManager = session?.role?.isStoreManager == true
+    val isSeller = session?.role == KazitaRole.SELLER
+    val nowMs = System.currentTimeMillis()
+
+    BackHandler(onBack = onBack)
+
+    val candidates = remember(clients, selectedRange, nowMs) {
+        computeReactivationCandidates(
+            clients = clients,
+            range = selectedRange,
+            nowMs = nowMs
+        )
+    }
+
+    val topActiveOfferSummary = remember(products, nowMs) {
+        products.firstOrNull { prod ->
+            prod.active && prod.visible && prod.resolveEffectivePrice(nowMs).hasActiveOffer
+        }?.let { prod ->
+            val eff = prod.resolveEffectivePrice(nowMs)
+            "${prod.name}: ${eff.activeLabel.ifBlank { "Oferta" }}"
+        }.orEmpty()
+    }
+    val topActiveDiscountCode = remember(discountCodes, nowMs) {
+        discountCodes.firstOrNull { dc ->
+            dc.active &&
+                (dc.endsAtMs <= 0L || dc.endsAtMs >= nowMs) &&
+                (dc.maxUses <= 0 || dc.usedCount < dc.maxUses)
+        }?.code.orEmpty()
+    }
+    val storeCatalogUrl = remember(store, publicBaseUrl) {
+        val code = store?.effectiveStoreCode().orEmpty()
+        val base = publicBaseUrl.trim().trimEnd('/')
+        if (code.isNotBlank() && base.isNotBlank()) "$base/catalogo.html?store=$code" else ""
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brand.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 820.dp)
+                .fillMaxWidth()
+                .testTag("client_reactivation_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Text(
+                    text = stringResource(R.string.reactivation_screen_subtitle),
+                    color = brand.textMuted,
+                    fontSize = 12.5.sp
+                )
+            }
+
+            if (isSeller) {
+                item {
+                    Surface(
+                        color = brand.primary.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reactivation_seller_scope_hint")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reactivation_seller_scope_hint),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            item {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ClientReactivationRange.entries.forEach { range ->
+                        val selected = selectedRange == range
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedRangeName = range.name },
+                            label = {
+                                Text(
+                                    text = range.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("reactivation_range_${range.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.reactivation_include_offer_toggle),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp
+                                )
+                                val promoPreview = listOfNotNull(
+                                    topActiveOfferSummary.takeIf { it.isNotBlank() },
+                                    topActiveDiscountCode.takeIf { it.isNotBlank() }?.let { "Código $it" }
+                                ).joinToString(" • ")
+                                if (promoPreview.isNotBlank()) {
+                                    Text(
+                                        text = promoPreview,
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = includeOfferOrCode,
+                                onCheckedChange = { includeOfferOrCode = it },
+                                colors = SwitchDefaults.colors(checkedTrackColor = brand.accent),
+                                modifier = Modifier.testTag("reactivation_include_offer_toggle")
+                            )
+                        }
+                        if (isManager) {
+                            OutlinedButton(
+                                onClick = { viewModel.recalculateClientsPurchaseStats() },
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reactivation_recalculate_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = brand.primaryContent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.reactivation_recalculate_button),
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (candidates.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reactivation_empty_card")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reactivation_empty_state),
+                            color = brand.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                items(candidates, key = { it.client.id }) { item ->
+                    val cli = item.client
+                    val initial = cli.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reactivation_card_${cli.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(brand.primary.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = initial,
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = cli.name,
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = cli.contact.ifBlank { "Sin teléfono" },
+                                        color = brand.textMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    color = if (item.isNeverPurchased) {
+                                        brand.accent.copy(alpha = 0.16f)
+                                    } else {
+                                        StockAmber.copy(alpha = 0.16f)
+                                    },
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = if (item.isNeverPurchased) {
+                                            stringResource(R.string.reactivation_never_bought_badge)
+                                        } else {
+                                            "Hace ${item.daysSinceLastPurchase ?: 0} d"
+                                        },
+                                        color = if (item.isNeverPurchased) brand.accent else brand.warningAmber,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                val purchaseInfo = if (item.isNeverPurchased) {
+                                    "Sin compras registradas todavía"
+                                } else {
+                                    "Última compra: ${formatShortDate(cli.lastPurchaseAtMs)} • Gastó ${formatCurrency(cli.totalSpent)}"
+                                }
+                                Text(
+                                    text = purchaseInfo,
+                                    color = brand.textSecondary,
+                                    fontSize = 12.5.sp
+                                )
+                                if (cli.lastProductName.isNotBlank()) {
+                                    Text(
+                                        text = "Último producto: ${cli.lastProductName}",
+                                        color = brand.textMuted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val url = buildClientReactivationWhatsappUrl(
+                                            rawPhone = cli.contact,
+                                            clientName = cli.name,
+                                            storeName = store?.name.orEmpty(),
+                                            catalogUrl = storeCatalogUrl,
+                                            activeOfferSummary = if (includeOfferOrCode) topActiveOfferSummary else "",
+                                            discountCode = if (includeOfferOrCode) topActiveDiscountCode else ""
+                                        )
+                                        openSafeExternalUrl(context, url)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reactivation_whatsapp_${cli.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.reactivation_whatsapp_cta),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = { viewModel.markClientReactivationContacted(cli.id) },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reactivation_mark_contacted_${cli.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = brand.primaryContent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.reactivation_mark_contacted),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Reactivation Card 360dp", showBackground = true, widthDp = 360)
+@Composable
+private fun ClientReactivationPreviewCard() {
+    com.example.ui.theme.KazitaTheme(themeMode = com.example.ui.theme.ThemeMode.LIGHT) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = LocalKazitaBrand.current.surface),
+            border = BorderStroke(1.dp, LocalKazitaBrand.current.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Lucía Fernández", fontWeight = FontWeight.Bold, color = LocalKazitaBrand.current.textPrimary)
+                Text("Hace 42 días • Gastó $75.000", fontSize = 12.5.sp, color = LocalKazitaBrand.current.textSecondary)
+                Button(
+                    onClick = {},
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen)
+                ) {
+                    Text("Escribir por WhatsApp", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
 

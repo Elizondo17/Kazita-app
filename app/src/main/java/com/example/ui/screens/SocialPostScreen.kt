@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -103,7 +105,6 @@ import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.SocialPostGenerator
 import com.example.util.SocialPostRenderRequest
@@ -219,20 +220,27 @@ fun SocialPostScreen(
         stringResource(R.string.social_post_headline_chip_5)
     )
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
-            .imePadding()
-            .testTag("social_post_screen"),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 16.dp,
-            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 860.dp)
+                .fillMaxWidth()
+                .testTag("social_post_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         item {
             Text(
                 text = stringResource(R.string.social_post_screen_subtitle),
@@ -696,9 +704,9 @@ fun SocialPostScreen(
 
                     if (hasOutOfStockSelected) {
                         Surface(
-                            color = StockAmber.copy(alpha = 0.14f),
+                            color = brand.warningAmber.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
+                            border = BorderStroke(1.dp, brand.warningAmber.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth().testTag("social_post_out_of_stock_warning")
                         ) {
                             Row(
@@ -706,7 +714,7 @@ fun SocialPostScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = brand.warningAmber, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = stringResource(R.string.social_post_out_of_stock_warning),
                                     color = brand.textPrimary,
@@ -825,7 +833,7 @@ fun SocialPostScreen(
                                                 )
                                             }
                                             if (prod.stock <= 0) {
-                                                Text("• Sin stock", color = StockAmber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("• Sin stock", color = brand.warningAmber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                     }
@@ -882,6 +890,7 @@ fun SocialPostScreen(
                 }
             }
         }
+    }
     }
 
     val targetOfferProd = offerEditingProduct

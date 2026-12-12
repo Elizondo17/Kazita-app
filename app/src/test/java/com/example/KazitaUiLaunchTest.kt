@@ -16,13 +16,16 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.ExpenseCategory
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SolicitudStepActionResult
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreSummary
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.KazitaUserPreferencesDataStore
+import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.KazitaViewModel
 import kotlinx.coroutines.runBlocking
@@ -46,6 +49,7 @@ class KazitaUiLaunchTest {
             val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
             val store = KazitaLocalSandboxStore(ctx)
             store.saveThemeMode(ThemeMode.LIGHT)
+            store.saveFontScale(FontScaleLevel.NORMAL)
             store.saveSensitiveValuesHidden(false)
             store.resetToSampleData()
             runBlocking { KazitaUserPreferencesDataStore(ctx).clearAllForTesting() }
@@ -55,6 +59,7 @@ class KazitaUiLaunchTest {
             val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
             val store = KazitaLocalSandboxStore(ctx)
             store.saveThemeMode(ThemeMode.LIGHT)
+            store.saveFontScale(FontScaleLevel.NORMAL)
             store.saveSensitiveValuesHidden(false)
             store.resetToSampleData()
             runBlocking { KazitaUserPreferencesDataStore(ctx).clearAllForTesting() }
@@ -307,6 +312,8 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("header_menu_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_pre_orders").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preorders_policy_toggle").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("preorders_deposit_policy_banner").assertIsDisplayed()
     }
@@ -605,6 +612,8 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_team_member_button"))
         composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pick_role_seller").performClick()
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("member_email_google_hint").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Escribí el correo exacto de la cuenta de Google de la persona").assertIsDisplayed()
@@ -824,12 +833,15 @@ class KazitaUiLaunchTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_owner_button"))
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("team_quota_summary_text"))
         composeRule.onNodeWithText("Dueños: 1 de 1", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("add_owner_button").assertIsNotEnabled()
-        composeRule.onNodeWithTag("team_owners_quota_full_message").assertIsDisplayed()
+        composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pick_role_owner").assertIsNotEnabled()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
 
-        // 2) Moda Sur primary owner (Carla) opens Settings -> sees "Dueños: 1 de 2", "Principal" badge, enabled "Agregar dueño", adds Sofia via UI dialog
+        // 2) Moda Sur primary owner (Carla) opens Settings -> sees "Dueños: 1 de 2", "Principal" badge, unified Agregar -> Dueño, adds Sofia via UI dialog
         composeRule.runOnUiThread {
             vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
         }
@@ -839,33 +851,53 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("nav_tab_settings").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_owner_button"))
+        composeRule.onNodeWithTag("settings_lazy_column").performScrollToNode(hasTestTag("add_team_member_button"))
         composeRule.onNodeWithText("Dueños: 1 de 2", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("add_owner_button").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("add_team_member_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pick_role_owner").assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("member_name_input").performScrollTo().performTextInput("Sofia UI CoDueña")
         composeRule.onNodeWithTag("member_email_input").performScrollTo().performTextInput("sofia.ui@gmail.com")
         composeRule.onNodeWithTag("save_member_dialog_button").performClick()
         composeRule.waitForIdle()
-        composeRule.runOnUiThread { vm.dismissPendingMemberInvite() }
+        composeRule.runOnUiThread {
+            vm.dismissPendingMemberInvite()
+            vm.clearFeedback()
+        }
         composeRule.waitForIdle()
 
         val carlaMember = vm.activeStoreMembers.value.first { it.email == "carla.modasur@gmail.com" }
         val sofiaMember = vm.activeStoreMembers.value.first { it.email == "sofia.ui@gmail.com" }
 
-        // Quota now 2 de 2 -> add_owner_button disabled; Carla sees Principal badge on herself and remove button on Sofia
+        // Quota now 2 de 2 -> role picker shows pick_role_owner disabled; Carla sees Principal badge on herself and Quitar in Sofia's ⋮ menu
         composeRule.onNodeWithText("Dueños: 2 de 2", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("add_owner_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("add_team_member_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pick_role_owner").assertIsNotEnabled()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_lazy_column")
             .performScrollToNode(hasTestTag("primary_owner_badge_${carlaMember.id}"))
         composeRule.onNodeWithTag("primary_owner_badge_${carlaMember.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("member_options_menu_${carlaMember.id}").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("remove_member_${carlaMember.id}").assertDoesNotExist()
+        composeRule.onNodeWithTag("regenerate_seller_code_${carlaMember.id}").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_lazy_column")
-            .performScrollToNode(hasTestTag("remove_member_${sofiaMember.id}"))
+            .performScrollToNode(hasTestTag("member_options_menu_${sofiaMember.id}"))
+        composeRule.onNodeWithTag("member_options_menu_${sofiaMember.id}").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("remove_member_${sofiaMember.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_member_${sofiaMember.id}").assertDoesNotExist()
+        composeRule.onNodeWithTag("regenerate_seller_code_${sofiaMember.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
 
-        // 3) Sofia (non-primary co-owner) logs in -> CANNOT see remove button on any owner
+        // 3) Sofia (non-primary co-owner) logs in -> CANNOT see remove option on any owner
         composeRule.runOnUiThread {
             vm.enterPrototypeRole(KazitaRole.OWNER, modaId, sofiaMember.id)
         }
@@ -943,6 +975,8 @@ class KazitaUiLaunchTest {
             .performScrollToNode(hasTestTag("sale_product_card_${firstProduct.id}"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sale_plus_${firstProduct.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_review_checkout_button").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("sale_payment_status_parcial").performScrollTo().performClick()
@@ -1034,6 +1068,8 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("sale_plus_${firstProduct.id}").performClick()
         composeRule.waitForIdle()
         composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_review_checkout_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("confirm_sale_button").performScrollTo().performClick()
         composeRule.waitForIdle()
@@ -1134,4 +1170,242 @@ class KazitaUiLaunchTest {
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
+
+    @Test
+    fun fase6_clientReactivationSellerScopeAndExpensesCashUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) OWNER adds a store-level client, then SELLER Diego creates his own client -> opens Reactivar clientes, sees ONLY seller client in NEVER, CANNOT see Gastos y caja
+        var ownerClientId = ""
+        var diegoClientId = ""
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+            ownerClientId = vm.saveClientAndReturnId(null, "Cliente Dueño", "+5491140001111", "")!!
+            vm.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+            diegoClientId = vm.saveClientAndReturnId(null, "Romina Diego", "+5491166669988", "")!!
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_expenses_cash").assertDoesNotExist()
+        composeRule.onNodeWithTag("nav_tab_reactivation").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("client_reactivation_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("reactivation_seller_scope_hint").assertIsDisplayed()
+        composeRule.onNodeWithTag("reactivation_range_never").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("client_reactivation_screen")
+            .performScrollToNode(hasTestTag("reactivation_card_$diegoClientId"))
+        composeRule.onNodeWithTag("reactivation_card_$diegoClientId").assertIsDisplayed()
+        composeRule.onNodeWithTag("reactivation_whatsapp_$diegoClientId").assertExists()
+        composeRule.onNodeWithTag("reactivation_card_$ownerClientId").assertDoesNotExist()
+
+        // 2) OWNER Carla enters Moda Sur -> sees both, marks diegoClientId contacted & verifies card disappears, then exercises Gastos y caja
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_reactivation").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("client_reactivation_screen")
+            .performScrollToNode(hasTestTag("reactivation_recalculate_button"))
+        composeRule.onNodeWithTag("reactivation_recalculate_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("reactivation_range_never").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("client_reactivation_screen")
+            .performScrollToNode(hasTestTag("reactivation_mark_contacted_$diegoClientId"))
+        composeRule.onNodeWithTag("reactivation_mark_contacted_$diegoClientId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reactivation_card_$diegoClientId").assertDoesNotExist()
+        composeRule.onNodeWithTag("reactivation_card_$ownerClientId").assertExists()
+
+        // 3) Owner opens Gastos y caja -> adds an expense, then switches to Caja -> opens, adds inflow, closes
+        composeRule.onNodeWithTag("header_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_expenses_cash").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("expenses_cash_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("expenses_add_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("expense_amount_input").performTextReplacement("4500")
+        composeRule.onNodeWithTag("expense_note_input").performScrollTo().performTextInput("Internet local")
+        composeRule.onNodeWithTag("save_expense_confirm_button").performClick()
+        composeRule.waitForIdle()
+
+        val savedExp = vm.activeStoreExpenses.value.first { it.note == "Internet local" }
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("expense_card_${savedExp.id}").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("expenses_cash_tab_cash").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cashbox_closed_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("cashbox_open_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cashbox_opening_input").performTextReplacement("10000")
+        composeRule.onNodeWithTag("cashbox_confirm_open_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cashbox_open_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("cashbox_expected_amount").assertIsDisplayed()
+        composeRule.onNodeWithTag("expenses_cash_screen")
+            .performScrollToNode(hasTestTag("cashbox_close_button"))
+        composeRule.onNodeWithTag("cashbox_add_inflow_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cashbox_movement_amount_input").performTextReplacement("2000")
+        composeRule.onNodeWithTag("cashbox_movement_note_input").performScrollTo().performTextInput("Cambio turno")
+        composeRule.onNodeWithTag("cashbox_movement_confirm_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.clearFeedback() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("expenses_cash_screen")
+            .performScrollToNode(hasTestTag("cashbox_close_button"))
+        composeRule.onNodeWithTag("cashbox_close_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cashbox_close_difference_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cashbox_confirm_close_button").performClick()
+        composeRule.waitForIdle()
+
+        val closedCs = vm.activeStoreCashSessions.value.first { !it.isOpen }
+        composeRule.onNodeWithTag("expenses_cash_screen")
+            .performScrollToNode(hasTestTag("closed_cash_session_${closedCs.id}"))
+        composeRule.onNodeWithTag("closed_cash_session_${closedCs.id}").assertIsDisplayed()
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun entrega_darkThemeMaxFontScaleAndDailyClosingCharts() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+            vm.setThemeMode(ThemeMode.DARK)
+            vm.setFontScaleLevel(FontScaleLevel.ULTRA_GRANDE)
+            vm.saveExpense(
+                existingId = null,
+                amount = 3200.0,
+                category = ExpenseCategory.SERVICIOS,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                expenseDateMs = System.currentTimeMillis(),
+                note = "Luz cierre test"
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_daily_closing").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("closing_period_today").assertIsDisplayed()
+        composeRule.onNodeWithTag("daily_closing_screen")
+            .performScrollToNode(hasTestTag("closing_kpi_expenses"))
+        composeRule.onNodeWithTag("closing_kpi_expenses").assertIsDisplayed()
+        composeRule.onNodeWithTag("daily_closing_screen")
+            .performScrollToNode(hasTestTag("closing_comparison_card"))
+        composeRule.onNodeWithTag("closing_comparison_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("daily_closing_screen")
+            .performScrollToNode(hasTestTag("closing_chart_card"))
+        composeRule.onNodeWithTag("closing_chart_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("closing_bar_chart_canvas").assertExists()
+        composeRule.onNodeWithTag("daily_closing_screen")
+            .performScrollToNode(hasTestTag("closing_expenses_category_card"))
+        composeRule.onNodeWithTag("closing_expenses_category_card").assertIsDisplayed()
+
+        // Privacy rule: hidden values omit sensitive cards cleanly and NEVER render "••••" dots
+        composeRule.runOnUiThread { vm.setSensitiveValuesHidden(true) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("closing_kpi_expenses").assertDoesNotExist()
+        composeRule.onNodeWithTag("closing_net_profit_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("closing_expenses_category_card").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeRule.runOnUiThread {
+            vm.setSensitiveValuesHidden(false)
+            vm.setThemeMode(ThemeMode.LIGHT)
+            vm.setFontScaleLevel(FontScaleLevel.NORMAL)
+            vm.resetPrototypeSampleData()
+        }
+    }
 }
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w1200dp-h900dp-land")
+class KazitaResponsiveWideUiTest {
+
+    @get:Rule(order = 0)
+    val resetSandboxRule = object : ExternalResource() {
+        override fun before() {
+            val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+            val store = KazitaLocalSandboxStore(ctx)
+            store.saveThemeMode(ThemeMode.LIGHT)
+            store.saveFontScale(FontScaleLevel.NORMAL)
+            store.saveSensitiveValuesHidden(false)
+            store.resetToSampleData()
+            runBlocking { KazitaUserPreferencesDataStore(ctx).clearAllForTesting() }
+        }
+
+        override fun after() {
+            val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+            val store = KazitaLocalSandboxStore(ctx)
+            store.saveThemeMode(ThemeMode.LIGHT)
+            store.saveFontScale(FontScaleLevel.NORMAL)
+            store.saveSensitiveValuesHidden(false)
+            store.resetToSampleData()
+            runBlocking { KazitaUserPreferencesDataStore(ctx).clearAllForTesting() }
+        }
+    }
+
+    @get:Rule(order = 1)
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun expandedWide1200dp_permanentDrawerCounterSaleAndSplitClientsWorkTogether() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+            vm.setKeepDrawerVisible(true)
+        }
+        composeRule.waitForIdle()
+
+        // Permanent drawer stays visible on 1200dp wide layout when keepDrawerVisible is active
+        composeRule.onNodeWithTag("permanent_navigation_drawer").assertIsDisplayed()
+
+        // Vender shows counter split layout (product list + right live cart pane)
+        composeRule.onNodeWithTag("nav_tab_new_sale").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_counter_mode_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("sale_counter_mode_pane").assertIsDisplayed()
+
+        // Clientes shows list-detail split layout side-by-side
+        composeRule.onNodeWithTag("nav_tab_clients").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("clients_split_container").assertIsDisplayed()
+        composeRule.onNodeWithTag("clients_split_detail_pane").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            vm.setKeepDrawerVisible(false)
+            vm.resetPrototypeSampleData()
+        }
+    }
+}
+

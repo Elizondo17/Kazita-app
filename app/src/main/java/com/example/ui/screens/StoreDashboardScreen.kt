@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,12 +11,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,19 +28,27 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -56,25 +67,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.model.ClosingPeriod
 import com.example.data.model.GettingStartedChecklistState
 import com.example.data.model.GettingStartedStepId
-import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.countUnpublishedCatalogChanges
+import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentStatusPill
@@ -82,14 +91,15 @@ import com.example.ui.components.SalePaymentsHistoryDialog
 import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.rememberImeSafeListBottomPadding
+import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.StockAmber
+import com.example.ui.theme.LocalKazitaWindowWidthClass
 import com.example.ui.viewmodel.KazitaViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StoreDashboardScreen(
     viewModel: KazitaViewModel,
@@ -102,6 +112,9 @@ fun StoreDashboardScreen(
     onNavigateSocialPost: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
+    val widthClass = LocalKazitaWindowWidthClass.current
+    val warningColor = brand.warningAmber
+
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
@@ -120,14 +133,19 @@ fun StoreDashboardScreen(
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
     val closingRangeSales by viewModel.closingRangeSales.collectAsState()
+    val publishedCatalogSnapshot by viewModel.publishedCatalogSnapshot.collectAsState()
 
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
 
     LaunchedEffect(store?.id) {
-        if (store != null) {
+        val currentStore = store
+        if (currentStore != null) {
             viewModel.loadClosingPeriodData(ClosingPeriod.TODAY)
+            if (publishedCatalogSnapshot?.storeId != currentStore.id) {
+                viewModel.refreshPublishedCatalogSnapshot()
+            }
         }
     }
 
@@ -135,29 +153,54 @@ fun StoreDashboardScreen(
     val showSensitive = !isSensitiveHidden
     val showSellerProfit = if (isAdminView) !isSensitiveHidden else !isSellerProfitHidden
 
-    val stockValuedTotal = products.sumOf { it.unitCost * it.stock.coerceAtLeast(0) }
     val todayClosing = remember(sales, closingRangeSales, products, session, activeSeller) {
         viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)
     }
+    val todaySalesCount = todayClosing?.salesCount ?: 0
     val todaySalesTotal = todayClosing?.totalSold ?: 0.0
-    val activeDepositsTotal = preOrders
-        .filter { it.status != PreOrderStatus.ENTREGADO }
-        .sumOf { it.depositAmount }
-    val outOfStockCount = products.count { it.isOutOfStock }
-    val readyToNotifyPreOrders = preOrders.filter { it.status == PreOrderStatus.STOCK_DISPONIBLE_AVISAR }
-
-    val sellerTodaySales = todayClosing?.totalSold ?: 0.0
+    val todayCollected = todayClosing?.totalCollected ?: 0.0
+    val todayOnCredit = todayClosing?.totalOnCredit ?: 0.0
+    val todayNetProfit = todayClosing?.netProfit ?: 0.0
     val sellerTodayProfit = todayClosing?.totalSellerCommissions ?: 0.0
 
-    val bottomContentPadding = rememberImeSafeListBottomPadding(extraBottom = 88.dp)
+    val activePreOrders = remember(preOrders) {
+        preOrders.filter { it.status != PreOrderStatus.ENTREGADO }
+    }
+    val activeDepositsTotal = remember(activePreOrders) {
+        activePreOrders.sumOf { it.depositAmount }
+    }
+    val readyToNotifyPreOrders = remember(activePreOrders) {
+        activePreOrders.filter { it.status == PreOrderStatus.STOCK_DISPONIBLE_AVISAR }
+    }
+    val outOfStockCount = remember(products) { products.count { it.isOutOfStock } }
+    val activeSnapshotForStore = remember(publishedCatalogSnapshot, store?.id) {
+        publishedCatalogSnapshot?.takeIf { it.storeId == store?.id }
+    }
+    val unpublishedCatalogChanges = remember(products, activeSnapshotForStore) {
+        countUnpublishedCatalogChanges(products, activeSnapshotForStore)
+    }
 
-    LazyColumn(
+    val hasAlertsToReview = (isAdminView && (visibleLowStockAlerts.isNotEmpty() || outOfStockCount > 0)) ||
+        receivableRows.isNotEmpty() ||
+        activePreOrders.isNotEmpty() ||
+        (isAdminView && unpublishedCatalogChanges > 0)
+
+    val bottomContentPadding = rememberImeSafeListBottomPadding(extraBottom = 92.dp)
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background),
-        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 1040.dp)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         if (failedOfflineSales.isNotEmpty()) {
             items(failedOfflineSales, key = { "dash_failed_${it.localId}" }) { failed ->
                 Card(
@@ -249,7 +292,7 @@ fun StoreDashboardScreen(
                         .testTag("restock_alert_banner")
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -260,7 +303,7 @@ fun StoreDashboardScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Reposición Detectada",
+                                text = "Reposición detectada",
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp
@@ -290,17 +333,17 @@ fun StoreDashboardScreen(
         if (isAdminView && expiryWarnings.isNotEmpty()) {
             items(expiryWarnings, key = { it.dedupeKey }) { warning ->
                 val isUrgent = warning.milestoneDays <= 3
-                val alertColor = if (isUrgent) brand.errorRed else StockAmber
+                val alertColor = if (isUrgent) brand.errorRed else warningColor
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = alertColor.copy(alpha = 0.12f)),
-                    border = BorderStroke(1.5.dp, alertColor),
+                    border = BorderStroke(1.4.dp, alertColor),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dashboard_expiry_warning_card")
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -309,19 +352,19 @@ fun StoreDashboardScreen(
                             contentDescription = "Aviso de vencimiento",
                             tint = alertColor
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = if (isUrgent) {
-                                    "⚠️ Vencimiento inminente: ${warning.remainingDays} día(s)"
+                                    "Vencimiento inminente: ${warning.remainingDays} día(s)"
                                 } else {
-                                    "Aviso de vencimiento: faltan ${warning.remainingDays} día(s)"
+                                    "Tu tienda vence en ${warning.remainingDays} día(s)"
                                 },
                                 color = alertColor,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
+                                fontSize = 13.5.sp
                             )
                             Text(
-                                text = "Tu tienda vence el ${formatShortDate(warning.expiresAtMs)}. Contacta a ${KazitaSampleData.SUPERUSER_EMAIL} para renovar y evitar bloqueo.",
+                                text = "Vence el ${formatShortDate(warning.expiresAtMs)}. Escribile a ${KazitaSampleData.SUPERUSER_EMAIL} para renovar.",
                                 color = brand.textPrimary,
                                 fontSize = 12.sp
                             )
@@ -344,34 +387,29 @@ fun StoreDashboardScreen(
                         .testTag("dashboard_team_notifications_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Notifications,
-                                    contentDescription = null,
-                                    tint = if (unreadTeam.isNotEmpty()) brand.accent else brand.primaryContent
-                                )
-                                Text(
-                                    text = if (unreadTeam.isNotEmpty()) {
-                                        "Avisos del Equipo (${unreadTeam.size} sin leer)"
-                                    } else {
-                                        "Avisos del Equipo"
-                                    },
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = null,
+                                tint = if (unreadTeam.isNotEmpty()) brand.accent else brand.primaryContent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (unreadTeam.isNotEmpty()) {
+                                    "Avisos del equipo (${unreadTeam.size} sin leer)"
+                                } else {
+                                    "Avisos del equipo"
+                                },
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
                         }
                         visibleNotifs.forEach { notif ->
                             Surface(
@@ -424,18 +462,12 @@ fun StoreDashboardScreen(
                                 }
                             }
                         }
-                        Text(
-                            text = "Modo sin servidor (plan Spark): las alertas de vencimiento, avisos y stock llegan al abrir la app o en revisiones periódicas en segundo plano; si la app está cerrada por completo no llegan push automáticos.",
-                            color = brand.textMuted,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
                     }
                 }
             }
         }
 
-        // Store Identity Hero Card
+        // Store Hero Card + Quick Actions
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -443,7 +475,7 @@ fun StoreDashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -456,36 +488,37 @@ fun StoreDashboardScreen(
                                 customLogoUri = store!!.customLogoUri,
                                 primaryColor = brand.primary,
                                 accentColor = brand.accent,
-                                size = 48.dp
+                                size = 46.dp
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Mi Resumen de Hoy",
-                                color = brand.onPrimary.copy(alpha = 0.8f),
+                                text = "Hoy en tu tienda",
+                                color = brand.onPrimary.copy(alpha = 0.82f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = store?.name ?: "Kazita",
                                 color = brand.onPrimary,
-                                fontSize = 20.sp,
+                                fontSize = 19.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (!isAdminView && activeSeller != null) {
-                                val phoneLabel = activeSeller!!.whatsappPhone.takeIf { it.isNotBlank() }?.let { "+$it" } ?: "WhatsApp opcional"
+                                val cleanSellerName = sanitizeMemberDisplayName(activeSeller!!.name, activeSeller!!.email)
                                 Text(
-                                    text = "Vendedor: ${activeSeller!!.name} • $phoneLabel",
-                                    color = brand.onPrimary.copy(alpha = 0.85f),
-                                    fontSize = 12.sp
+                                    text = cleanSellerName,
+                                    color = brand.onPrimary.copy(alpha = 0.86f),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
 
-                    // Primary Quick Actions
                     FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -496,7 +529,7 @@ fun StoreDashboardScreen(
                         Button(
                             onClick = onNavigateNewSale,
                             colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -520,8 +553,8 @@ fun StoreDashboardScreen(
                         }
                         OutlinedButton(
                             onClick = onNavigateLiveCatalog,
-                            border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.72f)),
+                            shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -545,8 +578,8 @@ fun StoreDashboardScreen(
                         }
                         OutlinedButton(
                             onClick = onNavigateSocialPost,
-                            border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.2.dp, brand.onPrimary.copy(alpha = 0.72f)),
+                            shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -573,80 +606,148 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Seller Sales & Profit Metrics (Profit tile & label omitted completely when hidden)
-        if (!isAdminView) {
-            item {
+        // Today KPIs (Omit profit/commission tiles completely when hidden — never show dots)
+        item {
+            val showSecondRow = todayOnCredit > 0.01 ||
+                (isAdminView && showSensitive) ||
+                (!isAdminView && showSellerProfit) ||
+                activeDepositsTotal > 0.01
+
+            if (widthClass != KazitaWindowWidthClass.COMPACT) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricTileCard(
-                        title = "Total Vendido Hoy",
-                        value = formatCurrency(sellerTodaySales),
-                        accentColor = brand.primaryContent,
-                        icon = Icons.AutoMirrored.Filled.TrendingUp,
-                        modifier = Modifier.weight(1f)
+                        title = stringResource(R.string.dashboard_today_collected),
+                        value = formatCurrency(todayCollected),
+                        accentColor = brand.positiveGreen,
+                        icon = Icons.Default.Payments,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_today_collected_metric")
                     )
-                    if (showSellerProfit) {
+                    MetricTileCard(
+                        title = stringResource(R.string.dashboard_today_sales_count),
+                        value = "$todaySalesCount (${formatCurrency(todaySalesTotal)})",
+                        accentColor = brand.primaryContent,
+                        icon = Icons.Default.ShoppingBag,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_today_sales_metric")
+                    )
+                    if (showSecondRow) {
                         MetricTileCard(
-                            title = "Mi Ganancia ($)",
-                            value = formatCurrency(sellerTodayProfit),
-                            accentColor = brand.accent,
-                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                            title = stringResource(R.string.dashboard_today_on_credit),
+                            value = formatCurrency(todayOnCredit),
+                            accentColor = if (todayOnCredit > 0.01) warningColor else brand.textSecondary,
+                            icon = Icons.Default.AccountBalanceWallet,
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("seller_profit_metric")
+                                .testTag("dashboard_today_credit_metric")
                         )
-                    }
-                }
-            }
-        }
-
-        // Admin / Store KPIs Grid
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MetricTileCard(
-                        title = "Ventas del Día",
-                        value = formatCurrency(todaySalesTotal),
-                        accentColor = brand.accent,
-                        icon = Icons.AutoMirrored.Filled.TrendingUp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricTileCard(
-                        title = "Señas en Caja (Apartado)",
-                        value = formatCurrency(activeDepositsTotal),
-                        accentColor = brand.secondaryContent,
-                        icon = Icons.Default.BookmarkAdded,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (isAdminView) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (showSensitive) {
+                        if (isAdminView && showSensitive) {
                             MetricTileCard(
-                                title = "Stock Valorado ($)",
-                                value = formatCurrency(stockValuedTotal),
-                                accentColor = brand.primaryContent,
-                                icon = Icons.Default.Inventory2,
+                                title = stringResource(R.string.dashboard_today_profit),
+                                value = formatCurrency(todayNetProfit),
+                                accentColor = brand.accent,
+                                icon = Icons.AutoMirrored.Filled.TrendingUp,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("dashboard_stock_valued_metric")
+                                    .testTag("dashboard_today_profit_metric")
+                            )
+                        } else if (!isAdminView && showSellerProfit) {
+                            MetricTileCard(
+                                title = stringResource(R.string.dashboard_today_commission),
+                                value = formatCurrency(sellerTodayProfit),
+                                accentColor = brand.accent,
+                                icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("seller_profit_metric")
+                            )
+                        } else if (activeDepositsTotal > 0.01) {
+                            MetricTileCard(
+                                title = "Señas activas",
+                                value = formatCurrency(activeDepositsTotal),
+                                accentColor = brand.secondaryContent,
+                                icon = Icons.Default.BookmarkAdded,
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         MetricTileCard(
-                            title = "Stock en Atención",
-                            value = "${visibleLowStockAlerts.size} bajo • $outOfStockCount sin stock",
-                            accentColor = if (visibleLowStockAlerts.isNotEmpty() || outOfStockCount > 0) StockAmber else brand.positiveGreen,
-                            icon = Icons.Default.WarningAmber,
-                            modifier = Modifier.weight(1f)
+                            title = stringResource(R.string.dashboard_today_collected),
+                            value = formatCurrency(todayCollected),
+                            accentColor = brand.positiveGreen,
+                            icon = Icons.Default.Payments,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_today_collected_metric")
                         )
+                        MetricTileCard(
+                            title = stringResource(R.string.dashboard_today_sales_count),
+                            value = "$todaySalesCount (${formatCurrency(todaySalesTotal)})",
+                            accentColor = brand.primaryContent,
+                            icon = Icons.Default.ShoppingBag,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_today_sales_metric")
+                        )
+                    }
+
+                    if (showSecondRow) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetricTileCard(
+                                title = stringResource(R.string.dashboard_today_on_credit),
+                                value = formatCurrency(todayOnCredit),
+                                accentColor = if (todayOnCredit > 0.01) warningColor else brand.textSecondary,
+                                icon = Icons.Default.AccountBalanceWallet,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_today_credit_metric")
+                            )
+
+                            if (isAdminView && showSensitive) {
+                                MetricTileCard(
+                                    title = stringResource(R.string.dashboard_today_profit),
+                                    value = formatCurrency(todayNetProfit),
+                                    accentColor = brand.accent,
+                                    icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("dashboard_today_profit_metric")
+                                )
+                            } else if (!isAdminView && showSellerProfit) {
+                                MetricTileCard(
+                                    title = stringResource(R.string.dashboard_today_commission),
+                                    value = formatCurrency(sellerTodayProfit),
+                                    accentColor = brand.accent,
+                                    icon = Icons.AutoMirrored.Filled.TrendingUp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("seller_profit_metric")
+                                )
+                            } else if (activeDepositsTotal > 0.01) {
+                                MetricTileCard(
+                                    title = "Señas activas",
+                                    value = formatCurrency(activeDepositsTotal),
+                                    accentColor = brand.secondaryContent,
+                                    icon = Icons.Default.BookmarkAdded,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -670,117 +771,100 @@ fun StoreDashboardScreen(
             }
         }
 
-        // Pre-orders ready to notify customer via WhatsApp
-        if (readyToNotifyPreOrders.isNotEmpty()) {
+        // Compact Clickable Alerts Section
+        if (hasAlertsToReview) {
             item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.5.dp, brand.accent),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = brand.accent)
-                            Text(
-                                text = "¡Encargos listos para avisar (${readyToNotifyPreOrders.size})!",
-                                color = brand.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                        }
-                        readyToNotifyPreOrders.take(3).forEach { po ->
-                            Text(
-                                text = "• ${po.customerName}: ${po.quantity}x ${po.productName} (Seña ${formatCurrency(po.depositAmount)})",
-                                color = brand.textSecondary,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                        Button(
-                            onClick = onNavigatePreOrders,
-                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Ir a Encargos y Avisar por WhatsApp", color = brand.onAccent, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (receivableRows.isNotEmpty()) {
-            val totalReceivables = receivableRows.sumOf { it.totalPendingBalance }
-            item {
-                Card(
-                    onClick = onNavigateAccountsReceivable,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = brand.surface),
-                    border = BorderStroke(1.2.dp, StockAmber.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dashboard_receivables_card")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = StockAmber)
-                            Column {
-                                Text(
-                                    text = "${stringResource(R.string.nav_accounts_receivable)} (${receivableRows.size})",
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = "Por cobrar: ${formatCurrency(totalReceivables)}",
-                                    color = StockAmber,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.textMuted)
-                    }
-                }
-            }
-        }
-
-        // Collapsible low-stock alert row (OWNER / ADMIN / SUPERUSER only; never SELLER)
-        if (isAdminView && visibleLowStockAlerts.isNotEmpty()) {
-            item {
-                CollapsibleLowStockAlertRow(
-                    products = visibleLowStockAlerts,
-                    onDismissProduct = { viewModel.dismissLowStockAlert(it) },
-                    onDismissAll = { viewModel.dismissAllLowStockAlerts() }
+                Text(
+                    text = stringResource(R.string.dashboard_alerts_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.5.sp,
+                    modifier = Modifier.testTag("dashboard_alerts_title")
                 )
             }
+
+            if (isAdminView && unpublishedCatalogChanges > 0) {
+                item {
+                    CompactAlertNavCard(
+                        icon = Icons.Default.CloudUpload,
+                        title = "Catálogo con $unpublishedCatalogChanges cambios sin publicar",
+                        subtitle = "Tocá para actualizar precios y stock en tu catálogo",
+                        tintColor = warningColor,
+                        onClick = onNavigateLiveCatalog,
+                        modifier = Modifier.testTag("dashboard_alert_catalog_changes")
+                    )
+                }
+            }
+
+            if (receivableRows.isNotEmpty()) {
+                val totalReceivables = receivableRows.sumOf { it.totalPendingBalance }
+                item {
+                    CompactAlertNavCard(
+                        icon = Icons.Default.AccountBalanceWallet,
+                        title = "${stringResource(R.string.nav_accounts_receivable)} (${receivableRows.size})",
+                        subtitle = "Por cobrar: ${formatCurrency(totalReceivables)}",
+                        tintColor = warningColor,
+                        onClick = onNavigateAccountsReceivable,
+                        modifier = Modifier.testTag("dashboard_receivables_card")
+                    )
+                }
+            }
+
+            if (activePreOrders.isNotEmpty()) {
+                val readyCount = readyToNotifyPreOrders.size
+                val preOrderSubtitle = buildString {
+                    if (readyCount > 0) {
+                        append("$readyCount listo(s) para avisar por WhatsApp")
+                    } else {
+                        append("${activePreOrders.size} activo(s)")
+                    }
+                    if (activeDepositsTotal > 0.01) {
+                        append(" • Señas ${formatCurrency(activeDepositsTotal)}")
+                    }
+                }
+                item {
+                    CompactAlertNavCard(
+                        icon = if (readyCount > 0) Icons.Default.NotificationsActive else Icons.Default.BookmarkAdded,
+                        title = "Encargos pendientes (${activePreOrders.size})",
+                        subtitle = preOrderSubtitle,
+                        tintColor = if (readyCount > 0) brand.accent else brand.primaryContent,
+                        onClick = onNavigatePreOrders,
+                        modifier = Modifier.testTag("dashboard_alert_preorders")
+                    )
+                }
+            }
+
+            if (isAdminView && (visibleLowStockAlerts.isNotEmpty() || outOfStockCount > 0)) {
+                item {
+                    CompactAlertNavCard(
+                        icon = Icons.Default.Inventory2,
+                        title = "Stock para revisar",
+                        subtitle = "${visibleLowStockAlerts.size} con poco stock • $outOfStockCount sin stock",
+                        tintColor = if (outOfStockCount > 0) brand.errorRed else warningColor,
+                        onClick = onNavigateStock,
+                        modifier = Modifier.testTag("dashboard_alert_stock")
+                    )
+                }
+            }
+
+            if (isAdminView && visibleLowStockAlerts.isNotEmpty()) {
+                item {
+                    CollapsibleLowStockAlertRow(
+                        products = visibleLowStockAlerts,
+                        onDismissProduct = { viewModel.dismissLowStockAlert(it) },
+                        onDismissAll = { viewModel.dismissAllLowStockAlerts() }
+                    )
+                }
+            }
         }
 
-        // Recent Sales
+        // Compact Recent Sales
         item {
             Text(
-                text = "Últimas Ventas (${sales.size})",
+                text = "${stringResource(R.string.dashboard_recent_sales_title)} (${sales.size})",
                 color = brand.textPrimary,
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
+                fontSize = 15.5.sp
             )
         }
 
@@ -837,158 +921,156 @@ fun StoreDashboardScreen(
             }
         } else {
             items(sales.take(10), key = { it.id }) { sale ->
-                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sale.createdAtMs))
+                val timeStr = remember(sale.createdAtMs) {
+                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sale.createdAtMs))
+                }
                 val isPendingSync = sale.id in pendingSyncSaleIds
                 val balancePending = sale.resolvedBalancePending()
+                val hasPaymentHistory = balancePending > 0.01 || sale.resolvedAmountPaid() > 0.01
+                var menuExpanded by remember(sale.id) { mutableStateOf(false) }
+
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("sale_history_card_${sale.id}")
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = sale.shortReceiptCode(),
-                                        color = brand.primaryContent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp
-                                    )
-                                    SalePaymentStatusPill(
-                                        status = sale.resolvedPaymentStatus(),
-                                        balancePending = balancePending
-                                    )
-                                    if (isPendingSync) {
-                                        Surface(
-                                            color = StockAmber.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.testTag("sale_pending_sync_${sale.id}")
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.sale_pending_sync_chip),
-                                                color = StockAmber,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = sale.shortReceiptCode(),
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                                SalePaymentStatusPill(
+                                    status = sale.resolvedPaymentStatus(),
+                                    balancePending = balancePending
+                                )
+                                if (isPendingSync) {
+                                    Surface(
+                                        color = warningColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.testTag("sale_pending_sync_${sale.id}")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.sale_pending_sync_chip),
+                                            color = warningColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
                                     }
                                 }
-                                Text(
-                                    text = sale.itemsSummary,
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(sale.resolvedPaymentMethod().label)
-                                        if (sale.clientName.isNotBlank()) append(" • ${sale.clientName}")
-                                        append(" • ${sale.sellerName} • $timeStr hs")
-                                    },
-                                    color = brand.textMuted,
-                                    fontSize = 11.5.sp
-                                )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = sale.itemsSummary,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(sale.resolvedPaymentMethod().label)
+                                    if (sale.clientName.isNotBlank()) append(" • ${sale.clientName}")
+                                    val firstName = extractAttendantFirstName(sale.sellerName)
+                                    append(" • $firstName • $timeStr hs")
+                                },
+                                color = brand.textMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = formatCurrency(sale.totalAmount),
+                                color = brand.accent,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp
+                            )
+                            if (showSellerProfit) {
                                 Text(
-                                    text = formatCurrency(sale.totalAmount),
-                                    color = brand.accent,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.5.sp
+                                    text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
+                                    color = brand.positiveGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                if (showSellerProfit) {
-                                    Text(
-                                        text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
-                                        color = brand.positiveGreen,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
                             }
                         }
 
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { receiptDialogSale = sale },
-                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("share_receipt_btn_${sale.id}")
+                                    .size(48.dp)
+                                    .testTag("sale_menu_${sale.id}")
                             ) {
-                                Icon(Icons.Default.ReceiptLong, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.receipt_share_short_button),
-                                    color = brand.primaryContent,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Opciones de la venta",
+                                    tint = brand.textSecondary
                                 )
                             }
-                            if (balancePending > 0.01) {
-                                Button(
-                                    onClick = { collectionTargetSale = sale },
-                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("record_collection_btn_${sale.id}")
-                                ) {
-                                    Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Cobrar",
-                                        color = brand.onAccent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        softWrap = false
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.receipt_share_short_button)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.ReceiptLong, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        receiptDialogSale = sale
+                                    },
+                                    modifier = Modifier.testTag("share_receipt_btn_${sale.id}")
+                                )
+                                if (balancePending > 0.01) {
+                                    DropdownMenuItem(
+                                        text = { Text("Cobrar saldo") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Payments, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            collectionTargetSale = sale
+                                        },
+                                        modifier = Modifier.testTag("record_collection_btn_${sale.id}")
                                     )
                                 }
-                            }
-                            if (balancePending > 0.01 || sale.resolvedAmountPaid() > 0.01) {
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.loadPaymentsForSale(sale.id)
-                                        paymentsHistorySale = sale
-                                    },
-                                    border = BorderStroke(1.dp, brand.border),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("sale_payments_btn_${sale.id}")
-                                ) {
-                                    Icon(Icons.Default.History, contentDescription = "Historial de cobros", tint = brand.textSecondary, modifier = Modifier.size(16.dp))
+                                if (hasPaymentHistory) {
+                                    DropdownMenuItem(
+                                        text = { Text("Historial de cobros") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.History, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.loadPaymentsForSale(sale.id)
+                                            paymentsHistorySale = sale
+                                        },
+                                        modifier = Modifier.testTag("sale_payments_btn_${sale.id}")
+                                    )
                                 }
                             }
                         }
@@ -996,6 +1078,7 @@ fun StoreDashboardScreen(
                 }
             }
         }
+    }
     }
 
     val targetReceipt = receiptDialogSale
@@ -1039,6 +1122,71 @@ fun StoreDashboardScreen(
 }
 
 @Composable
+private fun CompactAlertNavCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tintColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val brand = LocalKazitaBrand.current
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = brand.surface),
+        border = BorderStroke(1.dp, tintColor.copy(alpha = 0.45f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(tintColor.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tintColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = tintColor,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = brand.textMuted
+            )
+        }
+    }
+}
+
+@Composable
 private fun MetricTileCard(
     title: String,
     value: String,
@@ -1054,7 +1202,7 @@ private fun MetricTileCard(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
@@ -1063,7 +1211,7 @@ private fun MetricTileCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .background(accentColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1071,7 +1219,7 @@ private fun MetricTileCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = accentColor,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
                 Text(
@@ -1086,7 +1234,7 @@ private fun MetricTileCard(
             Text(
                 text = value,
                 color = accentColor,
-                fontSize = 19.sp,
+                fontSize = 17.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1213,3 +1361,43 @@ private fun GettingStartedChecklistCard(
         }
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Dashboard Light 360dp", showBackground = true, widthDp = 360)
+@androidx.compose.ui.tooling.preview.Preview(name = "Dashboard Dark 840dp", showBackground = true, widthDp = 840)
+@Composable
+private fun StoreDashboardCardsPreview() {
+    com.example.ui.theme.KazitaTheme(themeMode = com.example.ui.theme.ThemeMode.LIGHT) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(LocalKazitaBrand.current.background)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                MetricTileCard(
+                    title = "Vendido hoy",
+                    value = "$128.500",
+                    accentColor = LocalKazitaBrand.current.accent,
+                    icon = Icons.AutoMirrored.Filled.TrendingUp,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTileCard(
+                    title = "Ganancia neta hoy",
+                    value = "$41.200",
+                    accentColor = LocalKazitaBrand.current.positiveGreen,
+                    icon = Icons.Default.AccountBalanceWallet,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            CompactAlertNavCard(
+                icon = Icons.Default.Inventory2,
+                title = "Alertas de stock",
+                subtitle = "3 productos con poco o sin stock",
+                tintColor = LocalKazitaBrand.current.warningAmber,
+                onClick = {}
+            )
+        }
+    }
+}
+

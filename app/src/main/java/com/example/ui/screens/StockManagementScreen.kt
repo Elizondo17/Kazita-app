@@ -3,7 +3,9 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -23,16 +26,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -40,56 +50,76 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
+import com.example.data.model.ProductOffer
+import com.example.data.model.StockFilterOption
+import com.example.data.model.StockSortOption
+import com.example.data.model.filterAndSortStockProducts
 import com.example.data.model.formatCurrency
 import com.example.ui.components.CollapsibleLowStockAlertRow
-import com.example.ui.components.ProductColorChipsRow
+import com.example.ui.components.KazitaFormDialog
+import com.example.ui.components.ProductOfferQuickDialog
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.StockBadgeChip
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.rememberImeSafeListBottomPadding
+import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
+import com.example.ui.theme.LocalKazitaWindowWidthClass
+import com.example.ui.theme.StockAmber
 import com.example.ui.viewmodel.KazitaViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private enum class StockFilter(val label: String) {
-    ALL("Todos"),
-    LOW_OR_OUT("Stock Bajo / Agotado"),
-    OUT_ONLY("Agotados (0)"),
-    HIDDEN("Ocultos")
-}
-
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun StockManagementScreen(
     viewModel: KazitaViewModel,
@@ -97,59 +127,57 @@ fun StockManagementScreen(
     onSelectionModeChanged: (Boolean) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
+    val widthClass = LocalKazitaWindowWidthClass.current
     val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
-    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
-    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
     val isAdmin = session?.role?.isStoreManager == true
     val callerIsOwner = session?.role == KazitaRole.OWNER || session?.role == KazitaRole.SUPERUSER
-    val showSensitive = !isSensitiveHidden
-    val showProfit = if (isAdmin) !isSensitiveHidden else !isSellerProfitHidden
+    val isSplitDetailMode = widthClass != KazitaWindowWidthClass.COMPACT && isAdmin
 
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(StockFilter.ALL) }
+    var filter by rememberSaveable { mutableStateOf(StockFilterOption.ALL) }
+    var selectedCategory by rememberSaveable { mutableStateOf("") }
+    var sortOption by rememberSaveable { mutableStateOf(StockSortOption.NAME) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+    var quickEditProduct by remember { mutableStateOf<KazitaProduct?>(null) }
+    var exactQtyProduct by remember { mutableStateOf<KazitaProduct?>(null) }
+    var offerDialogProducts by remember { mutableStateOf<List<KazitaProduct>?>(null) }
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var selectedPostIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
-    androidx.compose.runtime.LaunchedEffect(selectedPostIds.isNotEmpty()) {
+    LaunchedEffect(selectedPostIds.isNotEmpty()) {
         onSelectionModeChanged(selectedPostIds.isNotEmpty())
     }
 
     val availableFilters = remember(isAdmin) {
-        if (isAdmin) StockFilter.entries else StockFilter.entries.filterNot { it == StockFilter.HIDDEN }
+        if (isAdmin) StockFilterOption.entries else StockFilterOption.entries.filterNot { it == StockFilterOption.HIDDEN }
+    }
+    val categories = remember(products) {
+        products.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase() }
+    }
+    val filtered = remember(products, query, filter, selectedCategory, sortOption, isAdmin) {
+        filterAndSortStockProducts(
+            products = products,
+            query = query,
+            filter = filter,
+            categoryFilter = selectedCategory,
+            sort = sortOption,
+            includeHiddenFilter = isAdmin
+        )
     }
 
-    val filtered = remember(products, query, filter) {
-        products.filter { prod ->
-            val matchesQuery = query.isBlank() ||
-                prod.name.contains(query, ignoreCase = true) ||
-                prod.category.contains(query, ignoreCase = true) ||
-                prod.detectedColors.any { it.contains(query, ignoreCase = true) }
-            val matchesFilter = when (filter) {
-                StockFilter.ALL -> true
-                StockFilter.LOW_OR_OUT -> prod.isOutOfStock || prod.isLowStock
-                StockFilter.OUT_ONLY -> prod.isOutOfStock
-                StockFilter.HIDDEN -> !prod.visible
-            }
-            matchesQuery && matchesFilter
-        }
-    }
-
-    fun togglePostSelection(productId: String) {
+    fun toggleSelection(productId: String) {
         selectedPostIds = if (productId in selectedPostIds) {
             selectedPostIds.filterNot { it == productId }
         } else {
-            if (selectedPostIds.size >= 12) {
-                viewModel.notifyFeedbackMessage("Podés elegir hasta 12 productos por publicación.")
-                selectedPostIds
-            } else {
-                selectedPostIds + productId
-            }
+            selectedPostIds + productId
         }
     }
 
@@ -185,82 +213,220 @@ fun StockManagementScreen(
                         .imePadding()
                         .testTag("stock_social_selection_bar")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { selectedPostIds = emptyList() },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("stock_social_selection_cancel")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.social_post_selection_cancel), maxLines = 1, softWrap = false)
-                        }
-                        Button(
-                            onClick = {
-                                val ids = selectedPostIds
-                                selectedPostIds = emptyList()
-                                onCreateSocialPost(ids)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("stock_social_selection_create")
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = stringResource(R.string.social_post_selection_bar_cta, selectedPostIds.size),
-                                color = brand.onAccent,
+                                text = stringResource(R.string.stock_bulk_selected_label, selectedPostIds.size),
+                                color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
+                                fontSize = 13.5.sp
                             )
+                            TextButton(
+                                onClick = { selectedPostIds = emptyList() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("stock_social_selection_cancel")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.social_post_selection_cancel), maxLines = 1, softWrap = false)
+                            }
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val ids = selectedPostIds.take(12)
+                                    if (selectedPostIds.size > 12) {
+                                        viewModel.notifyFeedbackMessage("Se incluyen los primeros 12 productos en la publicación.")
+                                    }
+                                    selectedPostIds = emptyList()
+                                    onCreateSocialPost(ids)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("stock_social_selection_create")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.social_post_selection_bar_cta, selectedPostIds.size.coerceAtMost(12)),
+                                    color = brand.onAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            if (isAdmin) {
+                                val selectedProducts = products.filter { it.id in selectedPostIds }
+                                val anyVisible = selectedProducts.any { it.visible }
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.bulkSetProductsVisibility(selectedPostIds, !anyVisible)
+                                        selectedPostIds = emptyList()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stock_bulk_visibility_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (anyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        tint = brand.primaryContent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(if (anyVisible) R.string.stock_bulk_hide else R.string.stock_bulk_show),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { offerDialogProducts = selectedProducts },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stock_bulk_offer_button")
+                                ) {
+                                    Icon(Icons.Default.LocalOffer, contentDescription = null, tint = brand.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.stock_bulk_offer),
+                                        color = brand.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showBulkDeleteConfirm = true },
+                                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stock_bulk_delete_button")
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.stock_bulk_delete),
+                                        color = brand.errorRed,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
-                .testTag("stock_lazy_column"),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 14.dp,
-                bottom = rememberImeSafeListBottomPadding(extraBottom = 104.dp)
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        val stockListColumn: @Composable (Modifier) -> Unit = { listModifier ->
+            LazyColumn(
+                modifier = listModifier.testTag("stock_lazy_column"),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = rememberImeSafeListBottomPadding(extraBottom = 104.dp)
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Buscar por producto, categoría o color...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(brand.surface, RoundedCornerShape(14.dp))
-                        .bringIntoViewOnFocus()
-                        .testTag("stock_search_input")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(R.string.stock_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
+                        trailingIcon = if (query.isNotBlank()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = brand.textMuted)
+                                }
+                            }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(brand.surface, RoundedCornerShape(12.dp))
+                            .bringIntoViewOnFocus()
+                            .testTag("stock_search_input")
+                    )
+                    Box {
+                        OutlinedButton(
+                            onClick = { showSortMenu = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("stock_sort_button")
+                        ) {
+                            Icon(Icons.Default.Sort, contentDescription = "Ordenar productos", tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = sortOption.label,
+                                color = brand.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            StockSortOption.entries.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = opt.label,
+                                            fontWeight = if (sortOption == opt) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        sortOption = opt
+                                        showSortMenu = false
+                                    },
+                                    modifier = Modifier.testTag("stock_sort_option_${opt.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -286,8 +452,31 @@ fun StockManagementScreen(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
                                 selectedLabelColor = brand.onPrimary
-                            )
+                            ),
+                            modifier = Modifier.testTag("stock_filter_${option.name.lowercase()}")
                         )
+                    }
+                    if (categories.size > 1) {
+                        categories.forEach { cat ->
+                            val selected = selectedCategory.equals(cat, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedCategory = if (selected) "" else cat },
+                                label = {
+                                    Text(
+                                        text = cat,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = brand.accent,
+                                    selectedLabelColor = brand.onAccent
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -302,35 +491,10 @@ fun StockManagementScreen(
                 }
             }
 
-            if (products.isNotEmpty() && selectedPostIds.isEmpty()) {
-                item {
-                    Surface(
-                        color = brand.primary.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.2f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = stringResource(R.string.social_post_long_press_hint),
-                                color = brand.textSecondary,
-                                fontSize = 11.5.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-
             if (filtered.isEmpty()) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = brand.surface),
                         border = BorderStroke(1.dp, brand.border),
                         modifier = Modifier
@@ -382,7 +546,8 @@ fun StockManagementScreen(
                                 OutlinedButton(
                                     onClick = {
                                         query = ""
-                                        filter = StockFilter.ALL
+                                        filter = StockFilterOption.ALL
+                                        selectedCategory = ""
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -397,224 +562,199 @@ fun StockManagementScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { prod ->
-                val isSelectedForPost = prod.id in selectedPostIds
-                val priceResolved = prod.resolveEffectivePrice()
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isSelectedForPost) brand.accent.copy(alpha = 0.08f) else brand.surface
-                    ),
-                    border = BorderStroke(
-                        width = if (isSelectedForPost) 1.8.dp else 1.dp,
-                        color = when {
-                            isSelectedForPost -> brand.accent
-                            prod.visible -> brand.border
-                            else -> brand.textMuted.copy(alpha = 0.5f)
-                        }
-                    ),
+                    val isSelected = prod.id in selectedPostIds
+                    CompactStockProductRow(
+                        product = prod,
+                        isAdmin = isAdmin,
+                        isSelected = isSelected,
+                        onRowClick = {
+                            if (selectedPostIds.isNotEmpty()) {
+                                toggleSelection(prod.id)
+                            } else if (isAdmin) {
+                                quickEditProduct = prod
+                            }
+                        },
+                        onRowLongClick = { toggleSelection(prod.id) },
+                        onStepStock = { delta -> viewModel.quickRestockProduct(prod.id, delta) },
+                        onTapExactQty = { exactQtyProduct = prod },
+                        onMenuEdit = {
+                            editingProduct = prod
+                            showProductDialog = true
+                        },
+                        onMenuToggleVisibility = { viewModel.toggleProductVisibility(prod.id) },
+                        onMenuOffer = { offerDialogProducts = listOf(prod) },
+                        onMenuDelete = { productPendingDelete = prod }
+                    )
+                }
+            }
+        }
+        }
+
+        if (isSplitDetailMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .testTag("stock_split_container")
+            ) {
+                stockListColumn(
+                    Modifier
+                        .weight(1.1f)
+                        .fillMaxHeight()
+                )
+                VerticalDivider(color = brand.border)
+                Surface(
+                    color = brand.surface,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = {
-                                if (selectedPostIds.isNotEmpty()) {
-                                    togglePostSelection(prod.id)
-                                }
+                        .weight(0.95f)
+                        .fillMaxHeight()
+                        .testTag("stock_split_detail_pane")
+                ) {
+                    val splitTarget = quickEditProduct?.let { sel ->
+                        products.firstOrNull { it.id == sel.id } ?: sel
+                    }
+                    if (splitTarget != null) {
+                        QuickProductEditSheetContent(
+                            product = splitTarget,
+                            callerIsOwner = callerIsOwner,
+                            onDismiss = { quickEditProduct = null },
+                            onSaveQuick = { price, stock, minStock, visible, allowPreOrder ->
+                                val ok = viewModel.updateProductQuickFields(
+                                    productId = splitTarget.id,
+                                    salePrice = price,
+                                    stock = stock,
+                                    minStock = minStock,
+                                    visible = visible,
+                                    allowPreOrderWithoutStock = allowPreOrder,
+                                    offer = splitTarget.offer
+                                )
+                                if (ok) quickEditProduct = null
                             },
-                            onLongClick = {
-                                togglePostSelection(prod.id)
+                            onOpenOffer = {
+                                offerDialogProducts = listOf(splitTarget)
+                            },
+                            onOpenFullEdit = {
+                                editingProduct = splitTarget
+                                showProductDialog = true
                             }
                         )
-                        .testTag("stock_product_card_${prod.id}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            ProductThumbnailBox(
-                                photoUrl = prod.photoUrl,
-                                productName = prod.name,
-                                category = prod.category,
-                                size = 58.dp,
-                                dimmed = prod.isOutOfStock
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = prod.name,
-                                        color = brand.textPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    StockBadgeChip(
-                                        stock = prod.stock,
-                                        minStock = prod.minStock,
-                                        isOutOfStock = prod.isOutOfStock,
-                                        allowPreOrderWithoutStock = prod.allowPreOrderWithoutStock
-                                    )
-                                }
-                                Text(
-                                    text = prod.category +
-                                        (if (!prod.visible) " • Oculto" else "") +
-                                        (if (prod.allowPreOrderWithoutStock) " • Permite encargo" else ""),
-                                    color = brand.textMuted,
-                                    fontSize = 11.5.sp
-                                )
-                                ProductColorChipsRow(colors = prod.detectedColors)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PriceStatPill(
-                                label = if (priceResolved.hasActiveOffer) "Oferta (-${priceResolved.discountPercent}%)" else "Precio Venta",
-                                value = formatCurrency(priceResolved.effectivePrice),
-                                valueColor = brand.accent,
-                                strikethroughValue = if (priceResolved.hasActiveOffer) formatCurrency(priceResolved.basePrice) else null,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isAdmin && showSensitive) {
-                                PriceStatPill(
-                                    label = "Costo Unit.",
-                                    value = formatCurrency(prod.unitCost),
-                                    valueColor = brand.secondaryContent,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (showProfit) {
-                                val profitPerUnit = prod.effectiveSellerProfitPerUnit()
-                                val profitText = when {
-                                    !prod.commission.enabled && profitPerUnit <= 0.0 -> "Sin comisión"
-                                    isAdmin && prod.commission.isPercent && prod.commission.enabled ->
-                                        "${prod.commission.value.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() }}% (${formatCurrency(profitPerUnit)})"
-                                    else -> formatCurrency(profitPerUnit)
-                                }
-                                PriceStatPill(
-                                    label = if (prod.commission.isPercent && prod.commission.enabled) "Gan. Vend. (%)" else "Gan. Vend.",
-                                    value = profitText,
-                                    valueColor = if (prod.commission.enabled || profitPerUnit > 0.0) brand.positiveGreen else brand.textMuted,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        if (isAdmin) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.quickRestockProduct(prod.id, -1) },
-                                    enabled = prod.stock > 0,
-                                    border = BorderStroke(1.dp, brand.border),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("restock_minus1_${prod.id}")
-                                ) {
-                                    Text("-1", color = brand.secondaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.quickRestockProduct(prod.id, 1) },
-                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("restock_plus1_${prod.id}")
-                                ) {
-                                    Text("+1", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = { viewModel.quickRestockProduct(prod.id, 5) },
-                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("restock_plus5_${prod.id}")
-                                ) {
-                                    Text("+5", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                }
-                                IconButton(
-                                    onClick = { viewModel.toggleProductVisibility(prod.id) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("toggle_visibility_${prod.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = if (prod.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = if (prod.visible) "Ocultar producto" else "Mostrar producto",
-                                        tint = if (prod.visible) brand.primaryContent else brand.textMuted
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        editingProduct = prod
-                                        showProductDialog = true
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("edit_product_${prod.id}")
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Editar producto", tint = brand.secondaryContent)
-                                }
-                                IconButton(
-                                    onClick = { productPendingDelete = prod },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("delete_product_${prod.id}")
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar producto", tint = brand.errorRed)
-                                }
-                            }
-
-                            if (callerIsOwner) {
-                                OutlinedButton(
-                                    onClick = { viewModel.toggleProductAllowPreOrder(prod.id) },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (prod.allowPreOrderWithoutStock) brand.accent.copy(alpha = 0.7f) else brand.border
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .testTag("toggle_preorder_${prod.id}")
-                                ) {
-                                    Text(
-                                        text = if (prod.allowPreOrderWithoutStock) {
-                                            "Encargo sin stock: PERMITIDO (toca para desactivar)"
-                                        } else {
-                                            "Encargo sin stock: DESACTIVADO (solo dueño)"
-                                        },
-                                        color = if (prod.allowPreOrderWithoutStock) brand.accent else brand.textMuted,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = brand.primaryContent.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.stock_split_empty_hint),
+                                    color = brand.textMuted,
+                                    fontSize = 13.5.sp
+                                )
                             }
                         }
                     }
                 }
             }
+        } else {
+            stockListColumn(
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+            )
         }
     }
+
+    val quickTarget = quickEditProduct
+    if (!isSplitDetailMode && quickTarget != null && isAdmin) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { quickEditProduct = null },
+            sheetState = sheetState,
+            containerColor = brand.surface
+        ) {
+            QuickProductEditSheetContent(
+                product = quickTarget,
+                callerIsOwner = callerIsOwner,
+                onDismiss = { quickEditProduct = null },
+                onSaveQuick = { price, stock, minStock, visible, allowPreOrder ->
+                    val ok = viewModel.updateProductQuickFields(
+                        productId = quickTarget.id,
+                        salePrice = price,
+                        stock = stock,
+                        minStock = minStock,
+                        visible = visible,
+                        allowPreOrderWithoutStock = allowPreOrder,
+                        offer = quickTarget.offer
+                    )
+                    if (ok) quickEditProduct = null
+                },
+                onOpenOffer = {
+                    quickEditProduct = null
+                    offerDialogProducts = listOf(quickTarget)
+                },
+                onOpenFullEdit = {
+                    quickEditProduct = null
+                    editingProduct = quickTarget
+                    showProductDialog = true
+                }
+            )
+        }
+    }
+
+    val exactTarget = exactQtyProduct
+    if (exactTarget != null && isAdmin) {
+        ExactQuantityDialog(
+            title = stringResource(R.string.stock_exact_qty_title, exactTarget.name),
+            label = stringResource(R.string.stock_exact_qty_label),
+            initialQty = exactTarget.stock,
+            minQty = 0,
+            maxQty = 99999,
+            inputTestTag = "stock_exact_qty_input",
+            confirmTestTag = "confirm_exact_stock_button",
+            onDismiss = { exactQtyProduct = null },
+            onConfirm = { newQty ->
+                if (viewModel.setExactProductStock(exactTarget.id, newQty)) {
+                    exactQtyProduct = null
+                }
+            }
+        )
+    }
+
+    val offerTargets = offerDialogProducts
+    if (!offerTargets.isNullOrEmpty() && isAdmin) {
+        val isSingle = offerTargets.size == 1
+        val title = if (isSingle) {
+            "Oferta • ${offerTargets.first().name}"
+        } else {
+            stringResource(R.string.stock_bulk_offer_title, offerTargets.size)
+        }
+        ProductOfferQuickDialog(
+            title = title,
+            initialOffer = if (isSingle) offerTargets.first().offer else null,
+            referencePrice = if (isSingle) offerTargets.first().salePrice else null,
+            onDismiss = { offerDialogProducts = null },
+            onApply = { offer ->
+                if (isSingle) {
+                    viewModel.saveProductOffer(offerTargets.first().id, offer)
+                } else {
+                    viewModel.bulkApplyProductOffer(offerTargets.map { it.id }, offer)
+                    selectedPostIds = emptyList()
+                }
+                offerDialogProducts = null
+            }
+        )
     }
 
     if (showProductDialog) {
@@ -688,34 +828,676 @@ fun StockManagementScreen(
             }
         )
     }
+
+    if (showBulkDeleteConfirm && selectedPostIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = stringResource(R.string.stock_bulk_delete_title, selectedPostIds.size),
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.stock_bulk_delete_body, selectedPostIds.size),
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.bulkDeleteProducts(selectedPostIds)
+                        selectedPostIds = emptyList()
+                        showBulkDeleteConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_bulk_delete_products_button")
+                ) {
+                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBulkDeleteConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PriceStatPill(
-    label: String,
-    value: String,
-    valueColor: Color,
-    strikethroughValue: String? = null,
-    modifier: Modifier = Modifier
+private fun CompactStockProductRow(
+    product: KazitaProduct,
+    isAdmin: Boolean,
+    isSelected: Boolean,
+    onRowClick: () -> Unit,
+    onRowLongClick: () -> Unit,
+    onStepStock: (Int) -> Unit,
+    onTapExactQty: () -> Unit,
+    onMenuEdit: () -> Unit,
+    onMenuToggleVisibility: () -> Unit,
+    onMenuOffer: () -> Unit,
+    onMenuDelete: () -> Unit
 ) {
     val brand = LocalKazitaBrand.current
-    Surface(
-        color = brand.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, brand.border),
-        modifier = modifier
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(text = label, color = brand.textMuted, fontSize = 10.5.sp)
-            if (!strikethroughValue.isNullOrBlank()) {
-                Text(
-                    text = strikethroughValue,
-                    color = brand.textMuted,
-                    fontSize = 11.sp,
-                    textDecoration = TextDecoration.LineThrough
-                )
+    val priceResolved = product.resolveEffectivePrice()
+    var showOverflow by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) brand.accent.copy(alpha = 0.10f) else brand.surface
+        ),
+        border = BorderStroke(
+            width = if (isSelected) 1.6.dp else 1.dp,
+            color = when {
+                isSelected -> brand.accent
+                !product.visible -> brand.textMuted.copy(alpha = 0.45f)
+                else -> brand.border
             }
-            Text(text = value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 74.dp)
+            .combinedClickable(
+                onClick = onRowClick,
+                onLongClick = onRowLongClick
+            )
+            .testTag("stock_product_card_${product.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                ProductThumbnailBox(
+                    photoUrl = product.photoUrl,
+                    productName = product.name,
+                    category = product.category,
+                    size = 48.dp,
+                    dimmed = product.isOutOfStock
+                )
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Seleccionado",
+                        tint = brand.accent,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(18.dp)
+                            .background(brand.surface, RoundedCornerShape(999.dp))
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = product.name + if (!product.visible) " (Oculto)" else "",
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = product.category.ifBlank { "General" },
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text("•", color = brand.textMuted, fontSize = 11.5.sp)
+                    if (priceResolved.hasActiveOffer) {
+                        Text(
+                            text = formatCurrency(priceResolved.basePrice),
+                            color = brand.textMuted,
+                            fontSize = 11.sp,
+                            textDecoration = TextDecoration.LineThrough,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = formatCurrency(priceResolved.effectivePrice),
+                        color = brand.accent,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1
+                    )
+                    if (priceResolved.hasActiveOffer) {
+                        Surface(
+                            color = brand.accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "-${priceResolved.discountPercent}%",
+                                color = brand.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (!isAdmin || product.isOutOfStock || product.isLowStock) {
+                    CompactStockStatusBadge(product = product, showExactCount = !isAdmin)
+                }
+            }
+
+            if (isAdmin) {
+                HoldRepeatStockStepper(
+                    productId = product.id,
+                    stock = product.stock,
+                    onStep = onStepStock,
+                    onTapNumber = onTapExactQty
+                )
+                Box {
+                    IconButton(
+                        onClick = { showOverflow = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("stock_menu_${product.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Más acciones para ${product.name}",
+                            tint = brand.secondaryContent
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showOverflow,
+                        onDismissRequest = { showOverflow = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.stock_menu_edit)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                showOverflow = false
+                                onMenuEdit()
+                            },
+                            modifier = Modifier.testTag("edit_product_${product.id}")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (product.visible) R.string.stock_menu_hide else R.string.stock_menu_show
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (product.visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showOverflow = false
+                                onMenuToggleVisibility()
+                            },
+                            modifier = Modifier.testTag("toggle_visibility_${product.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.stock_menu_offer)) },
+                            leadingIcon = { Icon(Icons.Default.LocalOffer, contentDescription = null, tint = brand.accent) },
+                            onClick = {
+                                showOverflow = false
+                                onMenuOffer()
+                            },
+                            modifier = Modifier.testTag("offer_product_${product.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.stock_menu_delete), color = brand.errorRed) },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed) },
+                            onClick = {
+                                showOverflow = false
+                                onMenuDelete()
+                            },
+                            modifier = Modifier.testTag("delete_product_${product.id}")
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+@Composable
+private fun CompactStockStatusBadge(
+    product: KazitaProduct,
+    showExactCount: Boolean
+) {
+    val brand = LocalKazitaBrand.current
+    val amberText = brand.warningAmber
+    val amberBg = StockAmber.copy(alpha = if (brand.isDark) 0.22f else 0.15f)
+    when {
+        product.isOutOfStock && product.allowPreOrderWithoutStock -> {
+            StockBadgeChip(
+                stock = product.stock,
+                minStock = product.minStock,
+                isOutOfStock = true,
+                allowPreOrderWithoutStock = true
+            )
+        }
+        product.isOutOfStock -> {
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(999.dp)) {
+                Text(
+                    text = "Sin stock",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+        product.isLowStock -> {
+            Surface(color = amberBg, shape = RoundedCornerShape(999.dp)) {
+                Text(
+                    text = if (showExactCount) "Poco stock (${product.stock} u.)" else "Poco stock",
+                    color = amberText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+        showExactCount -> {
+            Surface(color = brand.positiveGreen.copy(alpha = 0.14f), shape = RoundedCornerShape(999.dp)) {
+                Text(
+                    text = "Disponible (${product.stock} u.)",
+                    color = brand.positiveGreen,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HoldRepeatStockStepper(
+    productId: String,
+    stock: Int,
+    onStep: (Int) -> Unit,
+    onTapNumber: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val scope = rememberCoroutineScope()
+
+    Surface(
+        color = brand.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, brand.border)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(enabled = stock > 0) { onStep(-1) }
+                    .pointerInput(productId, stock) {
+                        detectTapGestures(
+                            onLongPress = {
+                                val job = scope.launch {
+                                    while (true) {
+                                        onStep(-1)
+                                        delay(130L)
+                                    }
+                                }
+                                job.invokeOnCompletion { }
+                            }
+                        )
+                    }
+                    .testTag("restock_minus1_$productId")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Remove,
+                    contentDescription = "Restar 1 unidad",
+                    tint = if (stock > 0) brand.secondaryContent else brand.textMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable { onTapNumber() }
+                    .padding(horizontal = 6.dp)
+                    .testTag("stock_qty_$productId")
+            ) {
+                Text(
+                    text = stock.toString(),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable { onStep(1) }
+                    .pointerInput(productId) {
+                        detectTapGestures(
+                            onLongPress = {
+                                val job = scope.launch {
+                                    while (true) {
+                                        onStep(1)
+                                        delay(130L)
+                                    }
+                                }
+                                job.invokeOnCompletion { }
+                            }
+                        )
+                    }
+                    .testTag("restock_plus1_$productId")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Sumar 1 unidad",
+                    tint = brand.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickProductEditSheetContent(
+    product: KazitaProduct,
+    callerIsOwner: Boolean,
+    onDismiss: () -> Unit,
+    onSaveQuick: (price: Double, stock: Int, minStock: Int, visible: Boolean, allowPreOrder: Boolean) -> Unit,
+    onOpenOffer: () -> Unit,
+    onOpenFullEdit: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
+    var priceText by rememberSaveable(product.id) {
+        mutableStateOf(if (product.salePrice % 1.0 == 0.0) product.salePrice.toInt().toString() else product.salePrice.toString())
+    }
+    var stockText by rememberSaveable(product.id) { mutableStateOf(product.stock.toString()) }
+    var minStockText by rememberSaveable(product.id) { mutableStateOf(product.minStock.toString()) }
+    var visible by rememberSaveable(product.id) { mutableStateOf(product.visible) }
+    var allowPreOrder by rememberSaveable(product.id) { mutableStateOf(product.allowPreOrderWithoutStock) }
+
+    val parsedPrice = priceText.toDoubleOrNull() ?: 0.0
+    val canSave = parsedPrice > 0.0
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = product.name,
+            color = brand.textPrimary,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 18.sp
+        )
+        Text(
+            text = stringResource(R.string.stock_quick_edit_title),
+            color = brand.textMuted,
+            fontSize = 12.5.sp
+        )
+        OutlinedTextField(
+            value = priceText,
+            onValueChange = { priceText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = { Text("Precio de venta ($)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("quick_edit_price_input")
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = stockText,
+                onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Stock actual") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .bringIntoViewOnFocus()
+                    .testTag("quick_edit_stock_input")
+            )
+            OutlinedTextField(
+                value = minStockText,
+                onValueChange = { minStockText = it.filter { ch -> ch.isDigit() } },
+                label = { Text("Stock mínimo") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .bringIntoViewOnFocus()
+                    .testTag("quick_edit_min_stock_input")
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable { visible = !visible },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Visible en catálogo público", color = brand.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Switch(
+                checked = visible,
+                onCheckedChange = { visible = it },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent)
+            )
+        }
+        if (callerIsOwner) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { allowPreOrder = !allowPreOrder },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Permitir encargo sin stock", color = brand.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Switch(
+                    checked = allowPreOrder,
+                    onCheckedChange = { allowPreOrder = it },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = brand.accent)
+                )
+            }
+        }
+        HorizontalDivider(color = brand.border)
+        OutlinedButton(
+            onClick = onOpenOffer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+        ) {
+            Icon(Icons.Default.LocalOffer, contentDescription = null, tint = brand.accent, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (product.offer != null) "Editar o quitar oferta" else stringResource(R.string.stock_menu_offer),
+                color = brand.accent,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        TextButton(
+            onClick = onOpenFullEdit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.stock_quick_edit_full_btn),
+                color = brand.primaryContent,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = {
+                    onSaveQuick(
+                        parsedPrice,
+                        stockText.toIntOrNull() ?: 0,
+                        minStockText.toIntOrNull() ?: 0,
+                        visible,
+                        allowPreOrder
+                    )
+                },
+                enabled = canSave,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_quick_edit_button")
+            ) {
+                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExactQuantityDialog(
+    title: String,
+    label: String,
+    initialQty: Int,
+    minQty: Int,
+    maxQty: Int,
+    inputTestTag: String,
+    confirmTestTag: String,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
+    var qtyText by rememberSaveable(initialQty) { mutableStateOf(initialQty.toString()) }
+    val parsed = qtyText.toIntOrNull()
+    val isValid = parsed != null && parsed in minQty..maxQty
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = title, fontWeight = FontWeight.Bold, color = brand.textPrimary, fontSize = 17.sp)
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = { if (parsed != null) onConfirm(parsed.coerceIn(minQty, maxQty)) },
+                enabled = isValid,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag(confirmTestTag)
+            ) {
+                Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        OutlinedTextField(
+            value = qtyText,
+            onValueChange = { qtyText = it.filter { ch -> ch.isDigit() } },
+            label = { Text(label) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            singleLine = true,
+            isError = qtyText.isNotBlank() && !isValid,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag(inputTestTag)
+        )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Stock Row 360dp Light", showBackground = true, widthDp = 360)
+@androidx.compose.ui.tooling.preview.Preview(name = "Stock Row 1200dp", showBackground = true, widthDp = 1200)
+@Composable
+private fun StockCompactRowPreview() {
+    com.example.ui.theme.KazitaTheme(themeMode = com.example.ui.theme.ThemeMode.LIGHT) {
+        val sample = KazitaProduct(
+            id = "prev_1",
+            name = "Campera Urbana Oversize",
+            category = "Indumentaria",
+            stock = 3,
+            minStock = 4,
+            salePrice = 45000.0
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(LocalKazitaBrand.current.background)
+                .padding(12.dp)
+        ) {
+            CompactStockProductRow(
+                product = sample,
+                isAdmin = true,
+                isSelected = false,
+                onRowClick = {},
+                onRowLongClick = {},
+                onStepStock = {},
+                onTapExactQty = {},
+                onMenuEdit = {},
+                onMenuToggleVisibility = {},
+                onMenuOffer = {},
+                onMenuDelete = {}
+            )
+        }
+    }
+}
+

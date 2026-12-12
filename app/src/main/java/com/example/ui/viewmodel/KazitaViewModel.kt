@@ -20,6 +20,11 @@ import com.example.data.model.AppVersionUtils
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BLOCKED_REASON_PAYMENT
 import com.example.data.model.CartLineItem
+import com.example.data.model.CashMovement
+import com.example.data.model.CashMovementType
+import com.example.data.model.CashRegisterBreakdown
+import com.example.data.model.CashSession
+import com.example.data.model.CashSessionStatus
 import com.example.data.model.CatalogPublishResult
 import com.example.data.model.ClosingPeriod
 import com.example.data.model.DailyClosingSummary
@@ -27,8 +32,10 @@ import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountEvaluationResult
 import com.example.data.model.DiscountScopeType
+import com.example.data.model.ExpenseCategory
 import com.example.data.model.GENERAL_POOL_SELLER_ID
 import com.example.data.model.GettingStartedChecklistState
+import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaHierarchyRequest
@@ -69,6 +76,7 @@ import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.VersionCheckStatus
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.buildBlockedStoreWhatsappUrl
@@ -78,6 +86,9 @@ import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.closingPeriodRangeMs
+import com.example.data.model.closingPreviousPeriodRangeMs
+import com.example.data.model.computeCashDifference
+import com.example.data.model.computeCashRegisterBreakdown
 import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computeGettingStartedChecklist
 import com.example.data.model.computePartialPaymentAllocation
@@ -138,6 +149,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _sales = MutableStateFlow(initialSnapshot.sales)
     private val _preOrders = MutableStateFlow(initialSnapshot.preOrders)
     private val _clients = MutableStateFlow(initialSnapshot.clients)
+    private val _expenses = MutableStateFlow(initialSnapshot.expenses)
+    private val _cashMovements = MutableStateFlow(initialSnapshot.cashMovements)
+    private val _cashSessions = MutableStateFlow(initialSnapshot.cashSessions)
     private val _auditLogs = MutableStateFlow(initialSnapshot.auditLogs)
     private val _socialPostPrefs = MutableStateFlow(SocialPostPreferences())
     val socialPostPrefs: StateFlow<SocialPostPreferences> = _socialPostPrefs.asStateFlow()
@@ -214,6 +228,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _startScreenOption = MutableStateFlow(StartScreenOption.AUTO)
     val startScreenOption: StateFlow<StartScreenOption> = _startScreenOption.asStateFlow()
+
+    private val _keepDrawerVisible = MutableStateFlow(false)
+    val keepDrawerVisible: StateFlow<Boolean> = _keepDrawerVisible.asStateFlow()
 
     private val _publicBaseUrl = MutableStateFlow(KazitaSampleData.effectiveHostingBaseUrl())
     val publicBaseUrl: StateFlow<String> = _publicBaseUrl.asStateFlow()
@@ -304,6 +321,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _closingRangeSales = MutableStateFlow<List<KazitaSale>>(emptyList())
     val closingRangeSales: StateFlow<List<KazitaSale>> = _closingRangeSales.asStateFlow()
+
+    private val _closingRangeExpenses = MutableStateFlow<List<KazitaExpense>>(emptyList())
+    val closingRangeExpenses: StateFlow<List<KazitaExpense>> = _closingRangeExpenses.asStateFlow()
 
     private val _isLoadingClosingRange = MutableStateFlow(false)
     val isLoadingClosingRange: StateFlow<Boolean> = _isLoadingClosingRange.asStateFlow()
@@ -713,7 +733,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val knownClientIds = clients.map { it.id }.toSet()
             val orphanUnpaidGroups = unpaidSales
                 .filter { it.clientId.isBlank() || it.clientId !in knownClientIds }
-                .groupBy { s -> s.clientId.ifBlank { "name_${s.clientName.trim().lowercase()}" } }
+                .groupBy { s ->
+                    s.clientId.ifBlank {
+                        if (s.clientName.isBlank()) "${UNASSIGNED_RECEIVABLE_PREFIX}${s.id}"
+                        else "${UNASSIGNED_RECEIVABLE_PREFIX}name_${s.clientName.trim().lowercase()}"
+                    }
+                }
             val orphanRows = orphanUnpaidGroups.map { (key, groupSales) ->
                 val first = groupSales.first()
                 val pseudoClient = StoreClient(
@@ -722,7 +747,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     sellerId = first.sellerId,
                     sellerEmail = first.sellerEmail,
                     sellerName = first.sellerName,
-                    name = first.clientName.ifBlank { "Cliente sin ficha" },
+                    name = first.clientName.ifBlank { getApplication<Application>().getString(R.string.receivables_unassigned_sale_name) },
                     contact = first.clientPhone,
                     creditBalance = groupSales.sumOf { it.resolvedBalancePending() },
                     lastOrderAtMs = first.createdAtMs
@@ -745,6 +770,51 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 list.filter { it.storeId == user.activeStoreId }.sortedByDescending { it.createdAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /**
+     * Visibility Rules (Fase 6.2):
+     * - STRICTLY OWNER / ADMIN / active SUPERUSER only. SELLER gets emptyList().
+     */
+    val activeStoreExpenses: StateFlow<List<KazitaExpense>> =
+        combine(_expenses, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
+                !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)
+            ) {
+                emptyList()
+            } else {
+                list.filter { it.storeId == user.activeStoreId }
+                    .sortedByDescending { it.expenseDateMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeStoreCashMovements: StateFlow<List<CashMovement>> =
+        combine(_cashMovements, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
+                !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)
+            ) {
+                emptyList()
+            } else {
+                list.filter { it.storeId == user.activeStoreId }
+                    .sortedByDescending { it.createdAtMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeStoreCashSessions: StateFlow<List<CashSession>> =
+        combine(_cashSessions, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
+                !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)
+            ) {
+                emptyList()
+            } else {
+                list.filter { it.storeId == user.activeStoreId }
+                    .sortedByDescending { it.openedAtMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeOpenCashSession: StateFlow<CashSession?> =
+        activeStoreCashSessions
+            .map { sessions -> sessions.firstOrNull { it.isOpen } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val activePublicCatalogOrders: StateFlow<List<PublicCatalogOrder>> =
         combine(_publicCatalogOrders, _preOrders, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { orders, preOrders, user, inMasterPanel, blocked ->
@@ -869,7 +939,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 storePayments = _storePayments.value,
                 salePayments = _salePayments.value,
                 pendingOfflineSales = _failedOfflineSales.value,
-                discountCodes = _discountCodes.value
+                discountCodes = _discountCodes.value,
+                expenses = _expenses.value,
+                cashMovements = _cashMovements.value,
+                cashSessions = _cashSessions.value
             )
         )
         localStore.savePendingOfflineSales(_failedOfflineSales.value)
@@ -990,6 +1063,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setKeepDrawerVisible(visible: Boolean) {
+        _keepDrawerVisible.value = visible
+        val user = _sessionUser.value ?: return
+        val uidKey = onboardingUserKey(user)
+        viewModelScope.launch {
+            userPrefsStore.saveKeepDrawerVisible(uidKey, visible)
+        }
+    }
+
     fun dismissAnnouncement(announcement: AppAnnouncementConfig) {
         val key = "${announcement.id}_${announcement.publishedAtMs}"
         localStore.addDismissedAnnouncementKey(key)
@@ -1043,6 +1125,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val published = if (storeId.isNotBlank()) userPrefsStore.hasPublishedCatalog(storeId) else false
             val shared = if (storeId.isNotBlank()) userPrefsStore.hasSharedCatalog(uidKey, storeId) else false
             val loadedStart = userPrefsStore.loadStartScreenOption(uidKey)
+            val loadedKeepDrawer = userPrefsStore.loadKeepDrawerVisible(uidKey)
             val safeStart = if (!user.role.isStoreManager && loadedStart == StartScreenOption.DASHBOARD) {
                 StartScreenOption.AUTO
             } else {
@@ -1050,6 +1133,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             _startScreenOption.value = safeStart
+            _keepDrawerVisible.value = loadedKeepDrawer
             _checklistDismissed.value = dismissed
             _catalogPublishedLocally.value = published
             _catalogSharedLocally.value = shared
@@ -2092,6 +2176,30 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         }
                 }
+                launch {
+                    cloudRepo.observeExpenses(storeId)
+                        .catch { }
+                        .collect { items ->
+                            _expenses.value = _expenses.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
+                        }
+                }
+                launch {
+                    cloudRepo.observeCashMovements(storeId)
+                        .catch { }
+                        .collect { items ->
+                            _cashMovements.value = _cashMovements.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
+                        }
+                }
+                launch {
+                    cloudRepo.observeCashSessions(storeId)
+                        .catch { }
+                        .collect { items ->
+                            _cashSessions.value = _cashSessions.value.filterNot { it.storeId == storeId } + items
+                            persistLocal()
+                        }
+                }
                 if (storeId !in migratedStoreIds) {
                     migratedStoreIds.add(storeId)
                     launch {
@@ -2225,9 +2333,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _showSuperuserMasterPanel.value = false
         _showOnboardingTour.value = false
         _startScreenOption.value = StartScreenOption.AUTO
+        _keepDrawerVisible.value = false
         _checklistDismissed.value = false
         _catalogPublishedLocally.value = false
         _catalogSharedLocally.value = false
+        _closingRangeSales.value = emptyList()
+        _closingRangeExpenses.value = emptyList()
         onboardingSuppressedForProtoSession = false
         _storeDeletionState.value = StoreDeletionState.Idle
         if (wasCloud) {
@@ -5182,6 +5293,148 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    fun setExactProductStock(productId: String, exactStock: Int): Boolean {
+        val prod = _products.value.firstOrNull { it.id == productId } ?: return false
+        val target = exactStock.coerceAtLeast(0)
+        val delta = target - prod.stock
+        if (delta == 0) return true
+        return quickRestockProduct(productId, delta)
+    }
+
+    fun updateProductQuickFields(
+        productId: String,
+        salePrice: Double,
+        stock: Int,
+        minStock: Int,
+        visible: Boolean,
+        allowPreOrderWithoutStock: Boolean,
+        offer: ProductOffer?
+    ): Boolean {
+        val existing = _products.value.firstOrNull { it.id == productId } ?: return false
+        return saveProduct(
+            existingId = existing.id,
+            name = existing.name,
+            category = existing.category,
+            stock = stock,
+            minStock = minStock,
+            salePrice = salePrice,
+            unitCost = existing.unitCost,
+            fixedSellerProfit = existing.fixedSellerProfit,
+            photoUrl = existing.photoUrl,
+            detectedColors = existing.detectedColors,
+            visible = visible,
+            allowPreOrderWithoutStock = allowPreOrderWithoutStock,
+            preOrderDepositAmount = existing.preOrderDepositAmount,
+            commission = existing.commission,
+            offer = offer
+        )
+    }
+
+    fun bulkSetProductsVisibility(productIds: List<String>, visible: Boolean): Int {
+        val user = _sessionUser.value ?: return 0
+        val store = resolveActiveUnblockedStore() ?: return 0
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden ocultar o mostrar productos."
+            return 0
+        }
+        val targets = _products.value.filter { it.id in productIds && it.storeId == store.id && it.visible != visible }
+        if (targets.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val prev = _products.value
+        val targetIds = targets.map { it.id }.toSet()
+        val updatedList = prev.map { p ->
+            if (p.id in targetIds) p.copy(visible = visible, updatedAtMs = now) else p
+        }
+        _products.value = updatedList
+        targets.forEach { prod ->
+            emitStoreAudit(
+                store.id,
+                "PRODUCT_VISIBILITY_CHANGED",
+                prod.id,
+                "'${prod.name}' marcado como ${if (visible) "visible" else "oculto"}."
+            )
+        }
+        persistLocal()
+        _actionFeedback.value = if (visible) {
+            "${targets.size} producto(s) ahora visibles en catálogo."
+        } else {
+            "${targets.size} producto(s) ocultados del catálogo."
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val updatedMap = updatedList.filter { it.id in targetIds }
+                updatedMap.forEach { upd ->
+                    cloudRepo.saveProduct(store.id, upd, isNew = false)
+                }
+            }
+        }
+        return targets.size
+    }
+
+    fun bulkApplyProductOffer(productIds: List<String>, offer: ProductOffer?): Int {
+        val user = _sessionUser.value ?: return 0
+        val store = resolveActiveUnblockedStore() ?: return 0
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.offer_only_manager_error)
+            return 0
+        }
+        val targets = _products.value.filter { it.id in productIds && it.storeId == store.id }
+        if (targets.isEmpty()) return 0
+        var updatedCount = 0
+        targets.forEach { prod ->
+            val cleanOffer = offer?.takeIf { it.value > 0.0 }?.takeIf { cand ->
+                prod.copy(offer = cand).resolveEffectivePrice().hasActiveOffer
+            }
+            if (offer == null || cleanOffer != null) {
+                if (saveProductOffer(prod.id, cleanOffer)) {
+                    updatedCount++
+                }
+            }
+        }
+        if (updatedCount > 0) {
+            _actionFeedback.value = if (offer != null) {
+                "Oferta aplicada a $updatedCount producto(s)."
+            } else {
+                "Oferta quitada de $updatedCount producto(s)."
+            }
+        } else if (offer != null) {
+            _actionFeedback.value = "La oferta no pudo aplicarse porque superaría el precio normal de los productos elegidos."
+        }
+        return updatedCount
+    }
+
+    fun bulkDeleteProducts(productIds: List<String>): Int {
+        val user = _sessionUser.value ?: return 0
+        val store = resolveActiveUnblockedStore() ?: return 0
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden eliminar productos."
+            return 0
+        }
+        val targets = _products.value.filter { it.id in productIds && it.storeId == store.id }
+        if (targets.isEmpty()) return 0
+        val targetIds = targets.map { it.id }.toSet()
+        val prev = _products.value
+        _products.value = prev.filterNot { it.id in targetIds }
+        targets.forEach { prod ->
+            emitStoreAudit(
+                store.id,
+                "PRODUCT_DELETED",
+                prod.id,
+                "'${prod.name}' eliminado en lote por ${user.email}."
+            )
+        }
+        persistLocal()
+        _actionFeedback.value = "${targets.size} producto(s) eliminado(s)."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                targets.forEach { prod ->
+                    cloudRepo.deleteProduct(store.id, prod.id)
+                }
+            }
+        }
+        return targets.size
+    }
+
     private fun checkAndTriggerRestockPreOrders(storeId: String, product: KazitaProduct): Int {
         if (product.stock <= 0) return 0
         var count = 0
@@ -5517,12 +5770,21 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 } else dc
             }
         }
-        if (selectedClient != null && allocation.remainingBalance > 0.01) {
+        if (selectedClient != null) {
+            val firstBoughtName = cartLines.firstOrNull()?.product?.name.orEmpty().trim().take(100)
             _clients.value = previousClients.map { cli ->
                 if (cli.id == selectedClient.id) {
                     cli.copy(
-                        creditBalance = (cli.creditBalance + allocation.remainingBalance).coerceAtLeast(0.0),
+                        creditBalance = if (allocation.remainingBalance > 0.01) {
+                            (cli.creditBalance + allocation.remainingBalance).coerceAtLeast(0.0)
+                        } else {
+                            cli.creditBalance
+                        },
                         lastOrderAtMs = now,
+                        lastPurchaseAtMs = now,
+                        purchaseCount = cli.purchaseCount + 1,
+                        totalSpent = cli.totalSpent + total,
+                        lastProductName = firstBoughtName.ifBlank { cli.lastProductName },
                         updatedAtMs = now
                     )
                 } else cli
@@ -5670,19 +5932,31 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return
         val store = resolveActiveStore() ?: return
         if (!user.isCloudAuthenticated || _isOffline.value) return
-        val (startMs, _) = closingPeriodRangeMs(period)
+        val (prevStartMs, _) = closingPreviousPeriodRangeMs(period)
         _isLoadingClosingRange.value = true
         viewModelScope.launch {
             try {
                 val res = cloudRepo.fetchSalesInRange(
                     storeId = store.id,
-                    startMs = startMs,
+                    startMs = prevStartMs,
                     isSellerOnly = user.role == KazitaRole.SELLER,
                     userEmail = user.email,
                     limitCount = 500L
                 )
                 if (res.isSuccess) {
                     _closingRangeSales.value = res.getOrNull().orEmpty()
+                }
+                if (user.role.isStoreManager) {
+                    val expRes = cloudRepo.fetchExpensesInRange(
+                        storeId = store.id,
+                        startMs = prevStartMs,
+                        limitCount = 500L
+                    )
+                    if (expRes.isSuccess) {
+                        _closingRangeExpenses.value = expRes.getOrNull().orEmpty()
+                    }
+                } else {
+                    _closingRangeExpenses.value = emptyList()
                 }
             } finally {
                 _isLoadingClosingRange.value = false
@@ -5699,6 +5973,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val mergedSales = (_closingRangeSales.value + activeStoreSales.value)
             .filter { it.storeId == store.id }
             .distinctBy { it.id }
+        val mergedExpenses = if (user.role.isStoreManager) {
+            (_closingRangeExpenses.value + activeStoreExpenses.value)
+                .filter { it.storeId == store.id }
+                .distinctBy { it.id }
+        } else {
+            emptyList()
+        }
         val storeProducts = _products.value.filter { it.storeId == store.id }
         return computeDailyClosingSummary(
             period = period,
@@ -5706,6 +5987,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             allStoreProducts = storeProducts,
             isSellerOnly = user.role == KazitaRole.SELLER,
             currentUserEmail = user.email,
+            allStoreExpenses = mergedExpenses,
             nowMs = nowMs
         )
     }
@@ -5722,6 +6004,364 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             isSellerOnly = isSeller,
             hideSensitiveValues = hideValues
         )
+    }
+
+    // ==================== FASE 6.1: REACTIVAR CLIENTES ====================
+
+    fun markClientReactivationContacted(clientId: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val target = _clients.value.firstOrNull { it.id == clientId && it.storeId == store.id } ?: return false
+        val now = System.currentTimeMillis()
+        _clients.value = _clients.value.map { cli ->
+            if (cli.id == clientId && cli.storeId == store.id) {
+                cli.copy(lastContactedAtMs = now, updatedAtMs = now)
+            } else cli
+        }
+        persistLocal()
+        _actionFeedback.value = "${target.name} marcado como contactado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.markClientReactivationContacted(store.id, clientId, now)
+                if (res.isFailure) {
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo actualizar el contacto en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun recalculateClientsPurchaseStats(): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden recalcular el historial de compras."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+
+        fun applyRecalculation(salesSource: List<KazitaSale>) {
+            val now = System.currentTimeMillis()
+            val salesByClientId = salesSource
+                .filter { it.storeId == store.id && it.clientId.isNotBlank() }
+                .groupBy { it.clientId }
+            val updatedClients = _clients.value.map { cli ->
+                if (cli.storeId != store.id) {
+                    cli
+                } else {
+                    val clientSales = salesByClientId[cli.id].orEmpty().sortedByDescending { it.createdAtMs }
+                    if (clientSales.isEmpty()) {
+                        cli
+                    } else {
+                        val latest = clientSales.first()
+                        val lastProd = latest.resolvedLineItems().firstOrNull()?.productName?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: latest.itemsSummary.substringAfter("x ").substringBefore(" •").trim()
+                        cli.copy(
+                            lastPurchaseAtMs = maxOf(cli.lastPurchaseAtMs, latest.createdAtMs),
+                            purchaseCount = maxOf(cli.purchaseCount, clientSales.size),
+                            totalSpent = maxOf(cli.totalSpent, clientSales.sumOf { it.totalAmount.coerceAtLeast(0.0) }),
+                            lastProductName = lastProd.ifBlank { cli.lastProductName }.take(100),
+                            updatedAtMs = now
+                        )
+                    }
+                }
+            }
+            _clients.value = updatedClients
+            persistLocal()
+            val storeClientsToSync = updatedClients.filter { it.storeId == store.id && it.purchaseCount > 0 }
+            if (user.isCloudAuthenticated && storeClientsToSync.isNotEmpty()) {
+                viewModelScope.launch {
+                    cloudRepo.batchUpdateClientPurchaseStats(store.id, storeClientsToSync)
+                }
+            }
+            _actionFeedback.value = "Historial de compras de clientes actualizado."
+        }
+
+        if (user.isCloudAuthenticated && !_isOffline.value) {
+            viewModelScope.launch {
+                val res = cloudRepo.fetchSalesInRange(
+                    storeId = store.id,
+                    startMs = 0L,
+                    isSellerOnly = false,
+                    userEmail = user.email,
+                    limitCount = 500L
+                )
+                val merged = (res.getOrNull().orEmpty() + _sales.value.filter { it.storeId == store.id })
+                    .distinctBy { it.id }
+                applyRecalculation(merged)
+            }
+        } else {
+            applyRecalculation(_sales.value)
+        }
+        return true
+    }
+
+    // ==================== FASE 6.2: GASTOS Y CAJA (SOLO DUEÑO / ADMIN) ====================
+
+    fun saveExpense(
+        existingId: String?,
+        amount: Double,
+        category: ExpenseCategory,
+        paymentMethod: SalePaymentMethod,
+        expenseDateMs: Long = System.currentTimeMillis(),
+        note: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden registrar gastos."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (amount <= 0.0 || amount.isNaN() || amount.isInfinite()) {
+            _actionFeedback.value = "Ingresá un monto de gasto mayor a $0."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val existing = existingId?.let { id -> _expenses.value.firstOrNull { it.id == id && it.storeId == store.id } }
+        val cleanName = sanitizeMemberDisplayName(user.displayName, fallback = user.email.substringBefore("@"))
+        val expense = if (existing == null) {
+            KazitaExpense(
+                id = "exp_${UUID.randomUUID().toString().take(8)}",
+                storeId = store.id,
+                amount = amount,
+                categoryRaw = category.name,
+                paymentMethodRaw = paymentMethod.name,
+                expenseDateMs = expenseDateMs.coerceAtLeast(1L),
+                note = note.trim().take(240),
+                recordedByUid = user.uid,
+                recordedByEmail = user.email.trim().lowercase(),
+                recordedByName = cleanName,
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        } else {
+            existing.copy(
+                amount = amount,
+                categoryRaw = category.name,
+                paymentMethodRaw = paymentMethod.name,
+                expenseDateMs = expenseDateMs.coerceAtLeast(1L),
+                note = note.trim().take(240),
+                updatedAtMs = now
+            )
+        }
+        val prevExpenses = _expenses.value
+        _expenses.value = if (existing == null) {
+            listOf(expense) + prevExpenses
+        } else {
+            prevExpenses.map { if (it.id == existing.id) expense else it }
+        }
+        persistLocal()
+        _actionFeedback.value = if (existing == null) {
+            "Gasto registrado (${formatCurrency(amount)})."
+        } else {
+            "Gasto actualizado (${formatCurrency(amount)})."
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveExpense(store.id, expense, isNew = existing == null)
+                if (res.isFailure) {
+                    _expenses.value = prevExpenses
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar el gasto en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun deleteExpense(expenseId: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden eliminar gastos."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val target = _expenses.value.firstOrNull { it.id == expenseId && it.storeId == store.id } ?: return false
+        val prevExpenses = _expenses.value
+        _expenses.value = prevExpenses.filterNot { it.id == expenseId && it.storeId == store.id }
+        _closingRangeExpenses.value = _closingRangeExpenses.value.filterNot { it.id == expenseId }
+        persistLocal()
+        _actionFeedback.value = "Gasto eliminado (${target.category.label})."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.deleteExpense(store.id, expenseId)
+                if (res.isFailure) {
+                    _expenses.value = prevExpenses
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar el gasto en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun openCashRegister(openingCash: Double): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden abrir la caja."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (_cashSessions.value.any { it.storeId == store.id && it.isOpen }) {
+            _actionFeedback.value = "Ya hay una caja abierta en esta tienda."
+            return false
+        }
+        if (openingCash < 0.0 || openingCash.isNaN() || openingCash.isInfinite()) {
+            _actionFeedback.value = "El efectivo inicial debe ser $0 o mayor."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val cleanName = sanitizeMemberDisplayName(user.displayName, fallback = user.email.substringBefore("@"))
+        val session = CashSession(
+            id = "cash_${UUID.randomUUID().toString().take(8)}",
+            storeId = store.id,
+            statusRaw = CashSessionStatus.OPEN.name,
+            openingCash = openingCash,
+            openedByUid = user.uid,
+            openedByEmail = user.email.trim().lowercase(),
+            openedByName = cleanName,
+            openedAtMs = now,
+            updatedAtMs = now
+        )
+        val prevSessions = _cashSessions.value
+        _cashSessions.value = listOf(session) + prevSessions
+        persistLocal()
+        _actionFeedback.value = "Caja abierta con ${formatCurrency(openingCash)}."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.openCashSession(store.id, session)
+                if (res.isFailure) {
+                    _cashSessions.value = prevSessions
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo abrir la caja en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun addCashMovement(
+        type: CashMovementType,
+        amount: Double,
+        note: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden registrar movimientos de caja."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen }
+        if (openSession == null) {
+            _actionFeedback.value = "Abrí la caja antes de registrar un movimiento."
+            return false
+        }
+        if (amount <= 0.0 || amount.isNaN() || amount.isInfinite()) {
+            _actionFeedback.value = "El monto debe ser mayor a $0."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val cleanName = sanitizeMemberDisplayName(user.displayName, fallback = user.email.substringBefore("@"))
+        val movement = CashMovement(
+            id = "cmov_${UUID.randomUUID().toString().take(8)}",
+            storeId = store.id,
+            sessionId = openSession.id,
+            typeRaw = type.name,
+            amount = amount,
+            note = note.trim().take(240),
+            recordedByUid = user.uid,
+            recordedByEmail = user.email.trim().lowercase(),
+            recordedByName = cleanName,
+            createdAtMs = now
+        )
+        val prevMovements = _cashMovements.value
+        _cashMovements.value = listOf(movement) + prevMovements
+        persistLocal()
+        _actionFeedback.value = "${type.label} registrado: ${formatCurrency(amount)}."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.addCashMovement(store.id, movement)
+                if (res.isFailure) {
+                    _cashMovements.value = prevMovements
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo registrar el movimiento en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun computeActiveCashBreakdown(nowMs: Long = System.currentTimeMillis()): CashRegisterBreakdown? {
+        val user = _sessionUser.value ?: return null
+        if (!user.role.isStoreManager) return null
+        val store = resolveActiveStore() ?: return null
+        val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen } ?: return null
+        val storeSales = _sales.value.filter { it.storeId == store.id }
+        val storeCollections = _salePayments.value.filter { it.storeId == store.id }
+        val storeMovements = _cashMovements.value.filter { it.storeId == store.id && it.sessionId == openSession.id }
+        val storeExpenses = _expenses.value.filter { it.storeId == store.id }
+        return computeCashRegisterBreakdown(
+            openingCash = openSession.openingCash,
+            sales = storeSales,
+            collections = storeCollections,
+            movements = storeMovements,
+            expenses = storeExpenses,
+            sessionOpenedAtMs = openSession.openedAtMs,
+            sessionClosedAtMs = 0L,
+            nowMs = nowMs
+        )
+    }
+
+    fun closeCashRegister(
+        countedCash: Double,
+        discrepancyNote: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden cerrar la caja."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen }
+        if (openSession == null) {
+            _actionFeedback.value = "No hay ninguna caja abierta para cerrar."
+            return false
+        }
+        if (countedCash < 0.0 || countedCash.isNaN() || countedCash.isInfinite()) {
+            _actionFeedback.value = "El efectivo contado debe ser $0 o mayor."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val breakdown = computeActiveCashBreakdown(now) ?: return false
+        val diff = computeCashDifference(countedCash, breakdown.expectedCash)
+        val cleanName = sanitizeMemberDisplayName(user.displayName, fallback = user.email.substringBefore("@"))
+        val closedSession = openSession.copy(
+            statusRaw = CashSessionStatus.CLOSED.name,
+            closingCountedCash = countedCash,
+            expectedCashAtClose = breakdown.expectedCash,
+            cashDifference = diff,
+            discrepancyNote = discrepancyNote.trim().take(240),
+            closedByUid = user.uid,
+            closedByEmail = user.email.trim().lowercase(),
+            closedByName = cleanName,
+            closedAtMs = now,
+            updatedAtMs = now
+        )
+        val prevSessions = _cashSessions.value
+        _cashSessions.value = prevSessions.map { if (it.id == openSession.id) closedSession else it }
+        persistLocal()
+        _actionFeedback.value = "Caja cerrada. Contado: ${formatCurrency(countedCash)}."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.closeCashSession(store.id, closedSession)
+                if (res.isFailure) {
+                    _cashSessions.value = prevSessions
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo cerrar la caja en Firestore."
+                }
+            }
+        }
+        return true
     }
 
     // ==================== C. COBROS PARCIALES Y ANULACIONES ====================
@@ -6559,6 +7199,109 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    fun assignClientToReceivableSales(saleIds: List<String>, clientId: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val client = _clients.value.firstOrNull { it.id == clientId && it.storeId == store.id } ?: return false
+        val targetIdSet = saleIds.toSet()
+        val matchingSales = _sales.value.filter { it.id in targetIdSet && it.storeId == store.id }
+        if (matchingSales.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val addedCredit = matchingSales
+            .filter { it.clientId.isBlank() }
+            .sumOf { it.resolvedBalancePending() }
+        val updatedSales = _sales.value.map { sale ->
+            if (sale.id in targetIdSet && sale.storeId == store.id) {
+                sale.copy(
+                    clientId = client.id,
+                    clientName = client.name,
+                    clientPhone = client.contact,
+                    updatedAtMs = now
+                )
+            } else sale
+        }
+        _sales.value = updatedSales
+        if (addedCredit > 0.001) {
+            _clients.value = _clients.value.map { existing ->
+                if (existing.id == client.id && existing.storeId == store.id) {
+                    existing.copy(
+                        creditBalance = (existing.creditBalance + addedCredit).coerceAtLeast(0.0),
+                        updatedAtMs = now
+                    )
+                } else existing
+            }
+        }
+        persistLocal()
+        _actionFeedback.value = "Venta asignada a '${client.name}'."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.updateSalesClientMetadata(
+                    storeId = store.id,
+                    saleIds = matchingSales.map { it.id },
+                    clientId = client.id,
+                    clientName = client.name,
+                    clientPhone = client.contact,
+                    addedClientCreditBalance = addedCredit
+                )
+                if (res.isFailure) {
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo sincronizar la asignación en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun attachPhoneToReceivableSales(row: ReceivableClientRow, rawPhone: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val cleanPhone = rawPhone.trim().take(40)
+        if (cleanPhone.filter { it.isDigit() }.length < 6) {
+            _actionFeedback.value = "Ingresá un teléfono válido (al menos 6 dígitos)."
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val saleIds = row.unpaidSales.map { it.id }.toSet()
+        val persistedClient = if (!row.client.id.startsWith(UNASSIGNED_RECEIVABLE_PREFIX)) {
+            _clients.value.firstOrNull { it.id == row.client.id && it.storeId == store.id }
+        } else null
+
+        if (saleIds.isNotEmpty()) {
+            _sales.value = _sales.value.map { sale ->
+                if (sale.id in saleIds && sale.storeId == store.id) {
+                    sale.copy(clientPhone = cleanPhone, updatedAtMs = now)
+                } else sale
+            }
+        }
+        val updatedClient = persistedClient?.copy(contact = cleanPhone, updatedAtMs = now)
+        if (updatedClient != null) {
+            _clients.value = _clients.value.map { existing ->
+                if (existing.id == updatedClient.id && existing.storeId == store.id) updatedClient else existing
+            }
+        }
+        persistLocal()
+        _actionFeedback.value = "Teléfono guardado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                if (updatedClient != null) {
+                    cloudRepo.saveClient(store.id, updatedClient, isNew = false)
+                }
+                if (saleIds.isNotEmpty()) {
+                    val sampleSale = row.unpaidSales.first()
+                    cloudRepo.updateSalesClientMetadata(
+                        storeId = store.id,
+                        saleIds = saleIds.toList(),
+                        clientId = sampleSale.clientId,
+                        clientName = sampleSale.clientName.ifBlank { row.client.name },
+                        clientPhone = cleanPhone,
+                        addedClientCreditBalance = 0.0
+                    )
+                }
+            }
+        }
+        return true
+    }
+
     fun buildPreOrderWhatsappMessage(
         preOrder: KazitaPreOrder,
         seller: StoreMember
@@ -6707,6 +7450,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _sales.value = fresh.sales
         _preOrders.value = fresh.preOrders
         _clients.value = fresh.clients
+        _expenses.value = fresh.expenses
+        _cashMovements.value = fresh.cashMovements
+        _cashSessions.value = fresh.cashSessions
         _auditLogs.value = fresh.auditLogs
         _platformAuditLogs.value = emptyList()
         _solicitudes.value = fresh.solicitudes
@@ -6721,6 +7467,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _pendingEditSaleCart.value = null
         _lastCompletedSale.value = null
         _closingRangeSales.value = emptyList()
+        _closingRangeExpenses.value = emptyList()
         localStore.savePendingOfflineSales(emptyList())
         _mySolicitud.value = null
         _storeDeletionState.value = StoreDeletionState.Idle

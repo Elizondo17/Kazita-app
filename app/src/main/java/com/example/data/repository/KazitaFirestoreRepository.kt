@@ -14,11 +14,17 @@ import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BLOCKED_REASON_PAYMENT
 import com.example.data.model.CartLineItem
+import com.example.data.model.CashMovement
+import com.example.data.model.CashMovementType
+import com.example.data.model.CashSession
+import com.example.data.model.CashSessionStatus
 import com.example.data.model.CatalogPublishResult
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
+import com.example.data.model.ExpenseCategory
 import com.example.data.model.GENERAL_POOL_SELLER_ID
+import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaHierarchyRequest
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
@@ -4691,17 +4697,23 @@ class KazitaFirestoreRepository(context: Context) {
             }
 
             val pendingBalance = sale.resolvedBalancePending()
-            if (sale.clientId.isNotBlank() && pendingBalance > 0.01) {
+            if (sale.clientId.isNotBlank()) {
                 val clientRef = storeRef.collection("clients").document(sale.clientId)
-                batch.update(
-                    clientRef,
-                    mapOf(
-                        "creditBalance" to FieldValue.increment(pendingBalance),
-                        "lastOrderAtMs" to sale.createdAtMs,
-                        "updatedAtMs" to nowMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val lastProdName = sale.resolvedLineItems().firstOrNull()?.productName?.trim()?.take(100)
+                    ?: sale.itemsSummary.trim().take(100)
+                val clientUpdates = mutableMapOf<String, Any>(
+                    "lastPurchaseAtMs" to sale.createdAtMs,
+                    "purchaseCount" to FieldValue.increment(1L),
+                    "totalSpent" to FieldValue.increment(sale.totalAmount.coerceAtLeast(0.0)),
+                    "lastProductName" to lastProdName,
+                    "lastOrderAtMs" to sale.createdAtMs,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (pendingBalance > 0.01) {
+                    clientUpdates["creditBalance"] = FieldValue.increment(pendingBalance)
+                }
+                batch.update(clientRef, clientUpdates)
             }
 
             val dayKey = formatDayKey(sale.createdAtMs)
@@ -4892,6 +4904,57 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, paymentRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSalesClientMetadata(
+        storeId: String,
+        saleIds: List<String>,
+        clientId: String,
+        clientName: String,
+        clientPhone: String,
+        addedClientCreditBalance: Double = 0.0
+    ): Result<Unit> {
+        if (saleIds.isEmpty()) return Result.success(Unit)
+        val storeRef = db.collection("stores").document(storeId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val cleanClientId = clientId.trim().take(120)
+            val cleanClientName = clientName.trim().take(80)
+            val cleanClientPhone = clientPhone.trim().take(40)
+            val batch = db.batch()
+            saleIds.distinct().forEach { saleId ->
+                val saleRef = storeRef.collection("sales").document(saleId)
+                batch.update(
+                    saleRef,
+                    mapOf(
+                        "clientId" to cleanClientId,
+                        "clientName" to cleanClientName,
+                        "clientPhone" to cleanClientPhone,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (cleanClientId.isNotBlank() && addedClientCreditBalance > 0.001) {
+                val clientRef = storeRef.collection("clients").document(cleanClientId)
+                batch.update(
+                    clientRef,
+                    mapOf(
+                        "creditBalance" to FieldValue.increment(addedClientCreditBalance),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storeRef.collection("sales").path)
             Result.failure(e)
         }
     }
@@ -5224,6 +5287,11 @@ class KazitaFirestoreRepository(context: Context) {
                         "preOrderCount" to client.preOrderCount.coerceAtLeast(0),
                         "creditBalance" to client.creditBalance.coerceAtLeast(0.0),
                         "lastOrderAtMs" to client.lastOrderAtMs.coerceAtLeast(0L),
+                        "lastPurchaseAtMs" to client.lastPurchaseAtMs.coerceAtLeast(0L),
+                        "purchaseCount" to client.purchaseCount.coerceAtLeast(0),
+                        "totalSpent" to client.totalSpent.coerceAtLeast(0.0),
+                        "lastProductName" to client.lastProductName.trim().take(100),
+                        "lastContactedAtMs" to client.lastContactedAtMs.coerceAtLeast(0L),
                         "reassignedBy" to client.reassignedBy.take(120),
                         "reassignedAtMs" to client.reassignedAtMs.coerceAtLeast(0L),
                         "createdAtMs" to client.createdAtMs.coerceAtLeast(0L),
@@ -5256,6 +5324,66 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markClientReactivationContacted(
+        storeId: String,
+        clientId: String,
+        contactedAtMs: Long
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("clients").document(clientId)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "lastContactedAtMs" to contactedAtMs.coerceAtLeast(0L),
+                    "updatedAtMs" to contactedAtMs.coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun batchUpdateClientPurchaseStats(
+        storeId: String,
+        clients: List<StoreClient>
+    ): Result<Unit> {
+        if (clients.isEmpty()) return Result.success(Unit)
+        val col = db.collection("stores").document(storeId).collection("clients")
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            clients.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { cli ->
+                    val ref = col.document(cli.id)
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "lastPurchaseAtMs" to cli.lastPurchaseAtMs.coerceAtLeast(0L),
+                            "purchaseCount" to cli.purchaseCount.coerceAtLeast(0),
+                            "totalSpent" to cli.totalSpent.coerceAtLeast(0.0),
+                            "lastProductName" to cli.lastProductName.trim().take(100),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, col.path)
             Result.failure(e)
         }
     }
@@ -5636,6 +5764,243 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== FASE 6.2: GASTOS Y CAJA (SOLO GERENCIA) ====================
+
+    fun observeExpenses(storeId: String): Flow<List<KazitaExpense>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/expenses"
+        emitAll(
+            db.collection("stores").document(storeId).collection("expenses")
+                .orderBy("expenseDateMs", Query.Direction.DESCENDING)
+                .limit(250)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(KazitaExpense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.expenseDateMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun fetchExpensesInRange(
+        storeId: String,
+        startMs: Long,
+        limitCount: Long = 500L
+    ): Result<List<KazitaExpense>> {
+        val path = "stores/$storeId/expenses"
+        return try {
+            requireUserId()
+            val snap = db.collection("stores").document(storeId).collection("expenses")
+                .whereGreaterThanOrEqualTo("expenseDateMs", startMs)
+                .orderBy("expenseDateMs", Query.Direction.DESCENDING)
+                .limit(limitCount.coerceIn(1L, 500L))
+                .get()
+                .await()
+            val items = snap.toObjects(KazitaExpense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveExpense(storeId: String, expense: KazitaExpense, isNew: Boolean): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("expenses").document(expense.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            val nowMs = System.currentTimeMillis()
+            if (isNew) {
+                docRef.set(
+                    mapOf(
+                        "storeId" to storeId,
+                        "amount" to expense.amount.coerceAtLeast(0.01),
+                        "categoryRaw" to expense.category.name,
+                        "paymentMethodRaw" to expense.paymentMethod.name,
+                        "expenseDateMs" to expense.expenseDateMs.coerceAtLeast(0L),
+                        "note" to expense.note.trim().take(240),
+                        "recordedByUid" to uid,
+                        "recordedByEmail" to email.take(120),
+                        "recordedByName" to expense.recordedByName.trim().take(60),
+                        "createdAtMs" to expense.createdAtMs.coerceAtLeast(0L),
+                        "updatedAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "amount" to expense.amount.coerceAtLeast(0.01),
+                        "categoryRaw" to expense.category.name,
+                        "paymentMethodRaw" to expense.paymentMethod.name,
+                        "expenseDateMs" to expense.expenseDateMs.coerceAtLeast(0L),
+                        "note" to expense.note.trim().take(240),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExpense(storeId: String, expenseId: String): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("expenses").document(expenseId)
+        return try {
+            requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCashMovements(storeId: String): Flow<List<CashMovement>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/cash_movements"
+        emitAll(
+            db.collection("stores").document(storeId).collection("cash_movements")
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(200)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(CashMovement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun addCashMovement(storeId: String, movement: CashMovement): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("cash_movements").document(movement.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            docRef.set(
+                mapOf(
+                    "storeId" to storeId,
+                    "sessionId" to movement.sessionId.take(120),
+                    "typeRaw" to movement.type.name,
+                    "amount" to movement.amount.coerceAtLeast(0.01),
+                    "note" to movement.note.trim().take(240),
+                    "recordedByUid" to uid,
+                    "recordedByEmail" to email.take(120),
+                    "recordedByName" to movement.recordedByName.trim().take(60),
+                    "createdAtMs" to movement.createdAtMs.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCashSessions(storeId: String): Flow<List<CashSession>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/cash_sessions"
+        emitAll(
+            db.collection("stores").document(storeId).collection("cash_sessions")
+                .orderBy("openedAtMs", Query.Direction.DESCENDING)
+                .limit(60)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(CashSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.openedAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun openCashSession(storeId: String, session: CashSession): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("cash_sessions").document(session.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            docRef.set(
+                mapOf(
+                    "storeId" to storeId,
+                    "statusRaw" to CashSessionStatus.OPEN.name,
+                    "openingCash" to session.openingCash.coerceAtLeast(0.0),
+                    "closingCountedCash" to 0.0,
+                    "expectedCashAtClose" to 0.0,
+                    "cashDifference" to 0.0,
+                    "discrepancyNote" to "",
+                    "openedByUid" to uid,
+                    "openedByEmail" to email.take(120),
+                    "openedByName" to session.openedByName.trim().take(60),
+                    "closedByUid" to "",
+                    "closedByEmail" to "",
+                    "closedByName" to "",
+                    "openedAtMs" to session.openedAtMs.coerceAtLeast(0L),
+                    "closedAtMs" to 0L,
+                    "updatedAtMs" to session.openedAtMs.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun closeCashSession(storeId: String, session: CashSession): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("cash_sessions").document(session.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            val nowMs = System.currentTimeMillis()
+            docRef.update(
+                mapOf(
+                    "statusRaw" to CashSessionStatus.CLOSED.name,
+                    "closingCountedCash" to session.closingCountedCash.coerceAtLeast(0.0),
+                    "expectedCashAtClose" to session.expectedCashAtClose,
+                    "cashDifference" to session.cashDifference,
+                    "discrepancyNote" to session.discrepancyNote.trim().take(240),
+                    "closedByUid" to uid,
+                    "closedByEmail" to email.take(120),
+                    "closedByName" to session.closedByName.trim().take(60),
+                    "closedAtMs" to session.closedAtMs.coerceAtLeast(0L),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }

@@ -311,4 +311,98 @@
     <string name="quick_action_sell">Vender</string>
     <string name="quick_action_catalog">Compartir catálogo</string>
     <string name="quick_action_social_post">Crear publicación</string>
+
+    <!-- Fase 3 & Fase 4: Pantallas ágiles, modo mostrador, menú fijo y estados -->
+    <string name="stock_search_placeholder">Buscar producto, categoría o color…</string>
+    <string name="stock_sort_prefix">Orden: %1$s</string>
+    <string name="stock_exact_qty_title">Fijar stock de %1$s</string>
+    <string name="stock_exact_qty_label">Cantidad exacta</string>
+    <string name="stock_quick_edit_title">Edición rápida</string>
+    <string name="stock_quick_edit_full_btn">Edición completa (foto, costo, comisión)</string>
+    <string name="stock_menu_edit">Editar</string>
+    <string name="stock_menu_show">Mostrar en catálogo</string>
+    <string name="stock_menu_hide">Ocultar del catálogo</string>
+    <string name="stock_menu_offer">Aplicar oferta</string>
+    <string name="stock_menu_delete">Eliminar</string>
+    <string name="stock_bulk_selected_label">%1$d seleccionados</string>
+    <string name="stock_bulk_hide">Ocultar</string>
+    <string name="stock_bulk_show">Mostrar</string>
+    <string name="stock_bulk_offer">Oferta</string>
+    <string name="stock_bulk_delete">Eliminar</string>
+    <string name="stock_bulk_delete_title">Eliminar %1$d productos</string>
+    <string name="stock_bulk_delete_body">¿Confirmás eliminar los %1$d productos elegidos? Tus ventas y encargos pasados quedan intactos.</string>
+    <string name="stock_bulk_offer_title">Aplicar oferta a %1$d productos</string>
+
+    <string name="sale_search_placeholder">Buscar producto para vender…</string>
+    <string name="sale_category_all">Todas</string>
+    <string name="sale_qty_dialog_title">Cantidad de %1$s</string>
+    <string name="sale_qty_dialog_max">Disponible: %1$d u.</string>
+    <string name="sale_review_checkout_cta">Revisar y cobrar</string>
+    <string name="sale_counter_mode_title">Mostrador</string>
+    <string name="sale_empty_cart_hint">Tocá un producto de la lista para sumarlo a la venta.</string>
+    <string name="sale_payment_credit_or_deposit">A cuenta o seña</string>
+
+    <string name="dashboard_today_collected">Cobrado hoy</string>
+    <string name="dashboard_today_sales_count">Ventas hoy</string>
+    <string name="dashboard_today_on_credit">A cuenta hoy</string>
+    <string name="dashboard_today_profit">Ganancia de hoy</string>
+    <string name="dashboard_today_commission">Mi comisión hoy</string>
+    <string name="dashboard_alerts_title">Para revisar</string>
+    <string name="dashboard_recent_sales_title">Últimas ventas</string>
+
+    <string name="catalog_update_button">Actualizar catálogo</string>
+    <string name="catalog_update_helper">Última actualización: %1$s. Tocá Actualizar para que tus clientes vean precios y stock al día.</string>
+    <string name="catalog_pending_changes_badge">%1$d cambios sin publicar</string>
+    <string name="catalog_up_to_date_badge">Al día con tu stock</string>
+    <string name="catalog_view_as_client_button">Ver como cliente</string>
+    <string name="catalog_published_products_toggle">Productos publicados (%1$d)</string>
+    <string name="catalog_pick_for_post_button">Elegir productos para una publicación</string>
+
+    <string name="receivables_unassigned_sale_name">Venta sin cliente</string>
+    <string name="receivables_assign_client_button">Asignar cliente</string>
+    <string name="receivables_add_phone_button">Agregar teléfono</string>
+    <string name="receivables_assign_client_title">Asignar cliente a la venta</string>
+    <string name="receivables_add_phone_title">Agregar teléfono</string>
+
+    <string name="clients_search_placeholder">Buscar cliente por nombre o teléfono…</string>
+    <string name="preorders_policy_toggle">Política de encargos</string>
+
+    <string name="settings_keep_drawer_visible">Mantener menú visible</string>
+    <string name="settings_keep_drawer_visible_hint">En pantallas anchas deja el menú lateral fijo a la izquierda.</string>
+    <string name="team_add_member_single_cta">Agregar</string>
+    <string name="team_add_choose_role_title">¿Qué rol querés agregar?</string>
+    <string name="stock_split_empty_hint">Tocá un producto para editar precio, stock u oferta.</string>
+    <string name="clients_split_empty_hint">Elegí un cliente para ver su historial y saldo.</string>
+
+    <string name="nav_client_reactivation">Reactivar clientes</string>
+    <string name="reactivation_screen_title">Reactivar clientes</string>
+    <string name="reactivation_screen_subtitle">Contactá por WhatsApp a quienes hace tiempo no compran para volver a ofrecerles tus novedades.</string>
+    <string name="reactivation_seller_scope_hint">Mostrando solo tus clientes propios.</string>
+    <string name="reactivation_recalculate_button">Actualizar historial</string>
+    <string name="reactivation_include_offer_toggle">Sumar promo activa o código</string>
+    <string name="reactivation_whatsapp_cta">Escribir por WhatsApp</string>
+    <string name="reactivation_mark_contacted">Marcar contactado</string>
+    <string name="reactivation_empty_state">No hay clientes pendientes en este filtro. ¡Están todos al día!</string>
+    <string name="reactivation_never_bought_badge">Nunca compró</string>
+
+    <string name="nav_expenses_cash">Gastos y caja</string>
+    <string name="expenses_cash_screen_title">Gastos y caja</string>
+    <string name="expenses_tab_label">Gastos</string>
+    <string name="cashbox_tab_label">Caja</string>
+    <string name="expenses_add_button">Registrar gasto</string>
+    <string name="expenses_empty_state">Todavía no registraste gastos en la tienda.</string>
+    <string name="cashbox_open_title">Caja cerrada</string>
+    <string name="cashbox_open_cta">Abrir caja</string>
+    <string name="cashbox_opening_amount_label">Efectivo inicial ($)</string>
+    <string name="cashbox_expected_label">Efectivo esperado</string>
+    <string name="cashbox_movement_inflow">Ingreso</string>
+    <string name="cashbox_movement_withdrawal">Retiro</string>
+    <string name="cashbox_close_cta">Cerrar caja</string>
+    <string name="cashbox_counted_label">Efectivo contado ($)</string>
+    <string name="cashbox_difference_label">Diferencia</string>
+    <string name="closing_expenses_title">Gastos por categoría</string>
+    <string name="closing_kpi_expenses">Gastos</string>
+    <string name="closing_comparison_title">Comparación con período anterior</string>
+    <string name="closing_chart_title">Resumen visual del período</string>
 </resources>
+

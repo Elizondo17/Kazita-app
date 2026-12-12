@@ -972,6 +972,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
                'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'lastOrderAtMs',
+               'lastPurchaseAtMs', 'purchaseCount', 'totalSpent', 'lastProductName', 'lastContactedAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
@@ -987,9 +988,96 @@ service cloud.firestore {
              data.preOrderCount is int && data.preOrderCount >= 0 &&
              (!('creditBalance' in data) || (data.creditBalance is number && data.creditBalance >= -0.01)) &&
              data.lastOrderAtMs is int && data.lastOrderAtMs >= 0 &&
+             (!('lastPurchaseAtMs' in data) || (data.lastPurchaseAtMs is int && data.lastPurchaseAtMs >= 0)) &&
+             (!('purchaseCount' in data) || (data.purchaseCount is int && data.purchaseCount >= 0)) &&
+             (!('totalSpent' in data) || (data.totalSpent is number && data.totalSpent >= 0)) &&
+             (!('lastProductName' in data) || (data.lastProductName is string && data.lastProductName.size() <= 100)) &&
+             (!('lastContactedAtMs' in data) || (data.lastContactedAtMs is int && data.lastContactedAtMs >= 0)) &&
              data.reassignedBy is string && data.reassignedBy.size() <= 120 &&
              data.reassignedAtMs is int && data.reassignedAtMs >= 0 &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidExpenseDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note',
+               'recordedByUid', 'recordedByEmail', 'recordedByName',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note',
+               'recordedByUid', 'recordedByEmail', 'recordedByName',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+             data.categoryRaw in ['ALQUILER', 'MERCADERIA', 'SUELDOS', 'SERVICIOS', 'TRANSPORTE', 'IMPUESTOS', 'OTROS'] &&
+             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             data.expenseDateMs is int && data.expenseDateMs >= 0 &&
+             data.note is string && data.note.size() <= 240 &&
+             data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+             data.recordedByEmail is string && data.recordedByEmail.size() >= 5 && data.recordedByEmail.size() <= 120 &&
+             data.recordedByName is string && data.recordedByName.size() <= 60 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCashMovementDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'sessionId', 'typeRaw', 'amount', 'note',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'sessionId', 'typeRaw', 'amount', 'note',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 120 &&
+             data.typeRaw in ['INGRESO', 'RETIRO'] &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+             data.note is string && data.note.size() <= 240 &&
+             data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+             data.recordedByEmail is string && data.recordedByEmail.size() >= 5 && data.recordedByEmail.size() <= 120 &&
+             data.recordedByName is string && data.recordedByName.size() <= 60 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCashSessionDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'statusRaw', 'openingCash', 'closingCountedCash',
+               'expectedCashAtClose', 'cashDifference', 'discrepancyNote',
+               'openedByUid', 'openedByEmail', 'openedByName',
+               'closedByUid', 'closedByEmail', 'closedByName',
+               'openedAtMs', 'closedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'statusRaw', 'openingCash', 'closingCountedCash',
+               'expectedCashAtClose', 'cashDifference', 'discrepancyNote',
+               'openedByUid', 'openedByEmail', 'openedByName',
+               'closedByUid', 'closedByEmail', 'closedByName',
+               'openedAtMs', 'closedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.statusRaw in ['OPEN', 'CLOSED'] &&
+             data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 1000000000 &&
+             data.closingCountedCash is number && data.closingCountedCash >= 0 && data.closingCountedCash <= 1000000000 &&
+             data.expectedCashAtClose is number &&
+             data.cashDifference is number &&
+             data.discrepancyNote is string && data.discrepancyNote.size() <= 240 &&
+             data.openedByUid is string && data.openedByUid.size() >= 1 && data.openedByUid.size() <= 128 &&
+             data.openedByEmail is string && data.openedByEmail.size() >= 5 && data.openedByEmail.size() <= 120 &&
+             data.openedByName is string && data.openedByName.size() <= 60 &&
+             data.closedByUid is string && data.closedByUid.size() <= 128 &&
+             data.closedByEmail is string && data.closedByEmail.size() <= 120 &&
+             data.closedByName is string && data.closedByName.size() <= 60 &&
+             data.openedAtMs is int && data.openedAtMs >= 0 &&
+             data.closedAtMs is int && data.closedAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -1370,16 +1458,31 @@ service cloud.firestore {
                          (isSuper() ||
                           isActiveStoreManagerOrFlag(storeId, request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(saleId) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                           'amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt'
-                         ]) &&
-                         request.resource.data.amountPaid is number &&
-                         request.resource.data.amountPaid >= 0 &&
-                         request.resource.data.amountPaid <= resource.data.totalAmount + 0.01 &&
-                         request.resource.data.balancePending is number &&
-                         request.resource.data.balancePending >= 0 &&
-                         request.resource.data.balancePending <= resource.data.totalAmount + 0.01 &&
-                         request.resource.data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE'] &&
+                         (
+                           (
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               'amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt'
+                             ]) &&
+                             request.resource.data.amountPaid is number &&
+                             request.resource.data.amountPaid >= 0 &&
+                             request.resource.data.amountPaid <= resource.data.totalAmount + 0.01 &&
+                             request.resource.data.balancePending is number &&
+                             request.resource.data.balancePending >= 0 &&
+                             request.resource.data.balancePending <= resource.data.totalAmount + 0.01 &&
+                             request.resource.data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']
+                           ) ||
+                           (
+                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               'clientId', 'clientName', 'clientPhone', 'updatedAtMs', 'updatedAt'
+                             ]) &&
+                             request.resource.data.clientId is string &&
+                             request.resource.data.clientId.size() <= 120 &&
+                             request.resource.data.clientName is string &&
+                             request.resource.data.clientName.size() <= 80 &&
+                             request.resource.data.clientPhone is string &&
+                             request.resource.data.clientPhone.size() <= 40
+                           )
+                         ) &&
                          (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
                           (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
                          request.resource.data.updatedAt is timestamp &&
@@ -1454,13 +1557,27 @@ service cloud.firestore {
                          (
                            (
                              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'creditBalance', 'lastOrderAtMs', 'updatedAtMs', 'updatedAt'
+                               'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
+                               'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
                              ]) &&
-                             'creditBalance' in request.resource.data.diff(resource.data).affectedKeys() &&
-                             request.resource.data.creditBalance is number &&
-                             request.resource.data.creditBalance >= -0.01 &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasAll(['updatedAt']) &&
+                             request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                               'creditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs'
+                             ]) &&
+                             (!('creditBalance' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.creditBalance is number && request.resource.data.creditBalance >= -0.01)) &&
                              (!('lastOrderAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
                               (request.resource.data.lastOrderAtMs is int && request.resource.data.lastOrderAtMs >= 0)) &&
+                             (!('lastPurchaseAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.lastPurchaseAtMs is int && request.resource.data.lastPurchaseAtMs >= 0)) &&
+                             (!('purchaseCount' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.purchaseCount is int && request.resource.data.purchaseCount >= 0)) &&
+                             (!('totalSpent' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.totalSpent is number && request.resource.data.totalSpent >= 0)) &&
+                             (!('lastProductName' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.lastProductName is string && request.resource.data.lastProductName.size() <= 100)) &&
+                             (!('lastContactedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                              (request.resource.data.lastContactedAtMs is int && request.resource.data.lastContactedAtMs >= 0)) &&
                              (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
                               (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
                              request.resource.data.updatedAt is timestamp &&
@@ -1470,7 +1587,8 @@ service cloud.firestore {
                            ) ||
                            (
                              !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'creditBalance', 'lastOrderAtMs', 'updatedAtMs', 'updatedAt'
+                               'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
+                               'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
                              ]) &&
                              isValidClientDoc(request.resource.data, storeId) &&
                              request.resource.data.storeId == resource.data.storeId &&
@@ -1549,6 +1667,60 @@ service cloud.firestore {
                          isValidStorePaymentDoc(request.resource.data, storeId);
         allow update: if false;
         allow delete: if isValidId(paymentId) && isSuper();
+      }
+
+      match /expenses/{expenseId} {
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow create: if isValidId(expenseId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidExpenseDoc(request.resource.data, storeId) &&
+                         request.resource.data.recordedByUid == request.auth.uid &&
+                         request.resource.data.recordedByEmail == authEmail();
+        allow update: if isValidId(expenseId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidExpenseDoc(request.resource.data, storeId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.recordedByUid == resource.data.recordedByUid &&
+                         request.resource.data.recordedByEmail == resource.data.recordedByEmail &&
+                         request.resource.data.createdAtMs == resource.data.createdAtMs &&
+                         request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isValidId(expenseId) && (isSuper() || isActiveStoreManager(storeId));
+      }
+
+      match /cash_movements/{movementId} {
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow create: if isValidId(movementId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidCashMovementDoc(request.resource.data, storeId) &&
+                         request.resource.data.recordedByUid == request.auth.uid &&
+                         request.resource.data.recordedByEmail == authEmail();
+        allow update: if false;
+        allow delete: if isValidId(movementId) && isSuper();
+      }
+
+      match /cash_sessions/{sessionId} {
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
+        allow create: if isValidId(sessionId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidCashSessionDoc(request.resource.data, storeId) &&
+                         request.resource.data.statusRaw == 'OPEN' &&
+                         request.resource.data.openedByUid == request.auth.uid &&
+                         request.resource.data.openedByEmail == authEmail();
+        allow update: if isValidId(sessionId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidCashSessionDoc(request.resource.data, storeId) &&
+                         resource.data.statusRaw == 'OPEN' &&
+                         request.resource.data.statusRaw == 'CLOSED' &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.openingCash == resource.data.openingCash &&
+                         request.resource.data.openedByUid == resource.data.openedByUid &&
+                         request.resource.data.openedByEmail == resource.data.openedByEmail &&
+                         request.resource.data.openedAtMs == resource.data.openedAtMs &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.closedByUid == request.auth.uid &&
+                         request.resource.data.closedByEmail == authEmail() &&
+                         request.resource.data.closedAtMs > 0;
+        allow delete: if isValidId(sessionId) && isSuper();
       }
     }
 

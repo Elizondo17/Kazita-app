@@ -782,6 +782,11 @@ data class StoreClient(
     val preOrderCount: Int = 0,
     val creditBalance: Double = 0.0,
     val lastOrderAtMs: Long = System.currentTimeMillis(),
+    val lastPurchaseAtMs: Long = 0L,
+    val purchaseCount: Int = 0,
+    val totalSpent: Double = 0.0,
+    val lastProductName: String = "",
+    val lastContactedAtMs: Long = 0L,
     val reassignedBy: String = "",
     val reassignedAtMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis(),
@@ -1817,6 +1822,35 @@ fun closingPeriodRangeMs(
     }
 }
 
+fun closingPreviousPeriodRangeMs(
+    period: ClosingPeriod,
+    nowMs: Long = System.currentTimeMillis()
+): Pair<Long, Long> {
+    val (curStart, _) = closingPeriodRangeMs(period, nowMs)
+    val cal = java.util.Calendar.getInstance(Locale.forLanguageTag("es-AR")).apply {
+        firstDayOfWeek = java.util.Calendar.MONDAY
+        timeInMillis = curStart
+    }
+    return when (period) {
+        ClosingPeriod.TODAY, ClosingPeriod.YESTERDAY -> {
+            val prevEnd = curStart - 1L
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            cal.timeInMillis to prevEnd
+        }
+        ClosingPeriod.WEEK -> {
+            val prevEnd = curStart - 1L
+            cal.add(java.util.Calendar.WEEK_OF_YEAR, -1)
+            cal.timeInMillis to prevEnd
+        }
+        ClosingPeriod.MONTH -> {
+            val prevEnd = curStart - 1L
+            cal.add(java.util.Calendar.MONTH, -1)
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            cal.timeInMillis to prevEnd
+        }
+    }
+}
+
 data class TopSoldProductStat(
     val productId: String,
     val productName: String,
@@ -1835,6 +1869,13 @@ data class SellerClosingStats(
     val netProfitContribution: Double
 )
 
+data class ClosingBarChartBucket(
+    val label: String,
+    val salesTotal: Double,
+    val expensesTotal: Double,
+    val netProfitTotal: Double
+)
+
 data class DailyClosingSummary(
     val period: ClosingPeriod,
     val startMs: Long,
@@ -1845,8 +1886,15 @@ data class DailyClosingSummary(
     val totalOnCredit: Double,
     val estimatedCostTotal: Double,
     val totalSellerCommissions: Double,
+    val totalExpenses: Double = 0.0,
+    val grossProfitBeforeExpenses: Double = 0.0,
     val netProfit: Double,
     val paymentMethodBreakdown: Map<SalePaymentMethod, Double>,
+    val expensesByCategory: Map<ExpenseCategory, Double> = emptyMap(),
+    val previousPeriodSold: Double = 0.0,
+    val previousPeriodExpenses: Double = 0.0,
+    val previousPeriodNetProfit: Double = 0.0,
+    val chartBuckets: List<ClosingBarChartBucket> = emptyList(),
     val topProducts: List<TopSoldProductStat>,
     val sellerStats: List<SellerClosingStats>,
     val noRotationProducts: List<KazitaProduct>
@@ -1858,9 +1906,11 @@ fun computeDailyClosingSummary(
     allStoreProducts: List<KazitaProduct>,
     isSellerOnly: Boolean,
     currentUserEmail: String,
+    allStoreExpenses: List<KazitaExpense> = emptyList(),
     nowMs: Long = System.currentTimeMillis()
 ): DailyClosingSummary {
     val (startMs, endMs) = closingPeriodRangeMs(period, nowMs)
+    val (prevStartMs, prevEndMs) = closingPreviousPeriodRangeMs(period, nowMs)
     val cleanUserEmail = normalizeGoogleEmail(currentUserEmail)
     val scopedAllSales = if (isSellerOnly) {
         allStoreSales.filter { normalizeGoogleEmail(it.sellerEmail) == cleanUserEmail }
@@ -1868,6 +1918,7 @@ fun computeDailyClosingSummary(
         allStoreSales
     }
     val periodSales = scopedAllSales.filter { it.createdAtMs in startMs..endMs }
+    val prevPeriodSales = scopedAllSales.filter { it.createdAtMs in prevStartMs..prevEndMs }
     val productsById = allStoreProducts.associateBy { it.id }
 
     var totalSold = 0.0
@@ -1941,7 +1992,44 @@ fun computeDailyClosingSummary(
         sAcc.net += (soldAmt - saleCost - sale.sellerProfitEarned.coerceAtLeast(0.0))
     }
 
-    val netProfit = if (isSellerOnly) 0.0 else (totalSold - estimatedCostTotal - totalSellerCommissions)
+    val scopedExpenses = if (isSellerOnly) emptyList() else allStoreExpenses
+    val periodExpenses = scopedExpenses.filter { it.expenseDateMs in startMs..endMs }
+    val prevPeriodExpensesList = scopedExpenses.filter { it.expenseDateMs in prevStartMs..prevEndMs }
+    val totalExpenses = periodExpenses.sumOf { it.amount.coerceAtLeast(0.0) }
+    val expensesByCategory = periodExpenses
+        .groupBy { it.category }
+        .mapValues { (_, list) -> list.sumOf { it.amount.coerceAtLeast(0.0) } }
+        .filter { it.value > 0.0 }
+
+    val grossProfitBeforeExpenses = if (isSellerOnly) 0.0 else (totalSold - estimatedCostTotal - totalSellerCommissions)
+    val netProfit = if (isSellerOnly) 0.0 else (grossProfitBeforeExpenses - totalExpenses)
+
+    val prevSold = prevPeriodSales.sumOf { it.totalAmount.coerceAtLeast(0.0) }
+    val prevExpensesTotal = prevPeriodExpensesList.sumOf { it.amount.coerceAtLeast(0.0) }
+    val prevEstimatedCost = if (isSellerOnly) 0.0 else prevPeriodSales.sumOf { sale ->
+        sale.resolvedLineItems().sumOf { line ->
+            val matched = if (line.productId.isNotBlank()) productsById[line.productId]
+            else allStoreProducts.firstOrNull { it.name.equals(line.productName, ignoreCase = true) }
+            (matched?.unitCost?.takeIf { it > 0.0 } ?: 0.0) * line.quantity.coerceAtLeast(1)
+        }
+    }
+    val prevCommissions = prevPeriodSales.sumOf { it.sellerProfitEarned.coerceAtLeast(0.0) }
+    val prevNetProfit = if (isSellerOnly) 0.0 else (prevSold - prevEstimatedCost - prevCommissions - prevExpensesTotal)
+
+    val chartBuckets = listOf(
+        ClosingBarChartBucket(
+            label = "Anterior",
+            salesTotal = prevSold,
+            expensesTotal = if (isSellerOnly) 0.0 else prevExpensesTotal,
+            netProfitTotal = prevNetProfit
+        ),
+        ClosingBarChartBucket(
+            label = period.label,
+            salesTotal = totalSold,
+            expensesTotal = if (isSellerOnly) 0.0 else totalExpenses,
+            netProfitTotal = netProfit
+        )
+    )
 
     val noRotation = if (isSellerOnly) {
         emptyList()
@@ -1973,8 +2061,15 @@ fun computeDailyClosingSummary(
         totalOnCredit = totalOnCredit,
         estimatedCostTotal = estimatedCostTotal,
         totalSellerCommissions = totalSellerCommissions,
+        totalExpenses = totalExpenses,
+        grossProfitBeforeExpenses = grossProfitBeforeExpenses,
         netProfit = netProfit,
         paymentMethodBreakdown = methodTotals,
+        expensesByCategory = expensesByCategory,
+        previousPeriodSold = prevSold,
+        previousPeriodExpenses = prevExpensesTotal,
+        previousPeriodNetProfit = prevNetProfit,
+        chartBuckets = chartBuckets,
         topProducts = productMap.values
             .sortedWith(compareByDescending<ProdAccum> { it.qty }.thenByDescending { it.rev })
             .take(5)
@@ -1999,7 +2094,7 @@ fun computeDailyClosingSummary(
 
 /**
  * Texto resumen de Cierre del día para WhatsApp.
- * Nunca incluye costos/ganancia si es vendedor o si la visibilidad de valores está oculta.
+ * Nunca incluye costos/ganancia/gastos si es vendedor o si la visibilidad de valores está oculta.
  */
 fun buildDailyClosingWhatsappText(
     summary: DailyClosingSummary,
@@ -2021,6 +2116,9 @@ fun buildDailyClosingWhatsappText(
         }
     }
     if (!isSellerOnly && !hideSensitiveValues) {
+        if (summary.totalExpenses > 0.01) {
+            sb.append("Gastos del período: ${formatCurrency(summary.totalExpenses)}\n")
+        }
         sb.append("Ganancia neta: *${formatCurrency(summary.netProfit)}*\n")
     } else if (isSellerOnly && !hideSensitiveValues && summary.totalSellerCommissions > 0.0) {
         sb.append("Tu comisión estimada: *${formatCurrency(summary.totalSellerCommissions)}*\n")
@@ -2336,6 +2434,431 @@ fun buildSocialPostWhatsappText(
     return sb.toString().trim()
 }
 
+// ---------------------------------------------------------------------------
+// Fase 3: Helpers puros para Stock compacto, Vender ágil y Catálogo hub
+// ---------------------------------------------------------------------------
 
+const val UNASSIGNED_RECEIVABLE_PREFIX = "unassigned_sale_"
 
+enum class StockFilterOption(val label: String) {
+    ALL("Todos"),
+    LOW_STOCK("Poco stock"),
+    OUT_OF_STOCK("Sin stock"),
+    HIDDEN("Ocultos")
+}
+
+enum class StockSortOption(val label: String) {
+    NAME("Nombre"),
+    STOCK("Stock"),
+    PRICE("Precio"),
+    RECENT("Recientes")
+}
+
+fun filterAndSortStockProducts(
+    products: List<KazitaProduct>,
+    query: String,
+    filter: StockFilterOption,
+    categoryFilter: String = "",
+    sort: StockSortOption = StockSortOption.NAME,
+    includeHiddenFilter: Boolean = true,
+    nowMs: Long = System.currentTimeMillis()
+): List<KazitaProduct> {
+    val q = query.trim()
+    val cat = categoryFilter.trim()
+    val effectiveFilter = if (!includeHiddenFilter && filter == StockFilterOption.HIDDEN) {
+        StockFilterOption.ALL
+    } else {
+        filter
+    }
+    return products
+        .filter { prod ->
+            val matchesQuery = q.isBlank() ||
+                prod.name.contains(q, ignoreCase = true) ||
+                prod.category.contains(q, ignoreCase = true) ||
+                prod.detectedColors.any { it.contains(q, ignoreCase = true) }
+            val matchesCategory = cat.isBlank() || prod.category.trim().equals(cat, ignoreCase = true)
+            val matchesFilter = when (effectiveFilter) {
+                StockFilterOption.ALL -> true
+                StockFilterOption.LOW_STOCK -> prod.isLowStock
+                StockFilterOption.OUT_OF_STOCK -> prod.isOutOfStock
+                StockFilterOption.HIDDEN -> !prod.visible
+            }
+            matchesQuery && matchesCategory && matchesFilter
+        }
+        .sortedWith(
+            when (sort) {
+                StockSortOption.NAME -> compareBy<KazitaProduct> { it.name.lowercase() }
+                StockSortOption.STOCK -> compareBy<KazitaProduct> { it.stock }.thenBy { it.name.lowercase() }
+                StockSortOption.PRICE -> compareByDescending<KazitaProduct> {
+                    it.resolveEffectivePrice(nowMs).effectivePrice
+                }.thenBy { it.name.lowercase() }
+                StockSortOption.RECENT -> compareByDescending<KazitaProduct> { it.updatedAtMs }.thenBy { it.name.lowercase() }
+            }
+        )
+}
+
+fun sortProductsRecentlySoldFirst(
+    products: List<KazitaProduct>,
+    sales: List<KazitaSale>,
+    query: String = "",
+    categoryFilter: String = ""
+): List<KazitaProduct> {
+    val lastSoldByProductId = HashMap<String, Long>()
+    val lastSoldByName = HashMap<String, Long>()
+    for (sale in sales) {
+        val ts = sale.createdAtMs
+        if (ts <= 0L) continue
+        for (line in sale.lineItems) {
+            if (line.productId.isNotBlank()) {
+                val prev = lastSoldByProductId[line.productId] ?: 0L
+                if (ts > prev) lastSoldByProductId[line.productId] = ts
+            }
+            val cleanName = line.productName.trim().lowercase()
+            if (cleanName.isNotBlank()) {
+                val prevName = lastSoldByName[cleanName] ?: 0L
+                if (ts > prevName) lastSoldByName[cleanName] = ts
+            }
+        }
+    }
+    val q = query.trim()
+    val cat = categoryFilter.trim()
+    return products
+        .filter { prod ->
+            val matchesQuery = q.isBlank() ||
+                prod.name.contains(q, ignoreCase = true) ||
+                prod.category.contains(q, ignoreCase = true) ||
+                prod.detectedColors.any { it.contains(q, ignoreCase = true) }
+            val matchesCat = cat.isBlank() || prod.category.trim().equals(cat, ignoreCase = true)
+            matchesQuery && matchesCat
+        }
+        .sortedWith(
+            compareBy<KazitaProduct> { it.isOutOfStock }
+                .thenByDescending { prod ->
+                    val byId = lastSoldByProductId[prod.id] ?: 0L
+                    val byName = lastSoldByName[prod.name.trim().lowercase()] ?: 0L
+                    maxOf(byId, byName)
+                }
+                .thenBy { it.name.lowercase() }
+        )
+}
+
+fun formatCompactSaleStockLabel(
+    stock: Int,
+    minStock: Int,
+    allowPreOrderWithoutStock: Boolean
+): String = when {
+    stock <= 0 && allowPreOrderWithoutStock -> "Por encargo"
+    stock <= 0 -> "Sin stock"
+    stock == 1 -> "Último"
+    stock <= minStock -> "Poco ($stock)"
+    else -> "$stock disp."
+}
+
+fun countUnpublishedCatalogChanges(
+    products: List<KazitaProduct>,
+    snapshot: PublicCatalogSnapshot?,
+    nowMs: Long = System.currentTimeMillis()
+): Int {
+    val visibleActive = products.filter { it.active && it.visible }
+    if (snapshot == null) return visibleActive.size
+    val snapshotById = snapshot.items.associateBy { it.id }
+    val visibleById = visibleActive.associateBy { it.id }
+    val modifiedOrAdded = visibleActive.count { prod ->
+        val snapItem = snapshotById[prod.id]
+        if (snapItem == null) {
+            true
+        } else {
+            val eff = prod.resolveEffectivePrice(nowMs)
+            prod.updatedAtMs > snapshot.updatedAtMs ||
+                kotlin.math.abs(eff.effectivePrice - snapItem.salePrice) > 0.01 ||
+                prod.stock.coerceAtLeast(0) != snapItem.stock ||
+                prod.name.trim().take(80) != snapItem.name.trim() ||
+                prod.allowPreOrderWithoutStock != snapItem.allowPreOrderWithoutStock
+        }
+    }
+    val removedOrHidden = snapshotById.keys.count { it !in visibleById }
+    return modifiedOrAdded + removedOrHidden
+}
+
+fun formatCatalogAgeLabel(updatedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (updatedAtMs <= 0L) return "Sin publicar todavía"
+    val diffMins = ((nowMs - updatedAtMs).coerceAtLeast(0L)) / 60_000L
+    return when {
+        diffMins < 1L -> "Actualizado hace un momento"
+        diffMins < 60L -> "Actualizado hace $diffMins min"
+        diffMins < 24L * 60L -> "Actualizado hace ${diffMins / 60L} h"
+        else -> "Actualizado hace ${diffMins / (24L * 60L)} d"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fase 6.1: Reactivar clientes
+// ---------------------------------------------------------------------------
+
+const val CLIENT_REACTIVATION_COOLDOWN_MS = 7L * MILLIS_PER_DAY
+
+enum class ClientReactivationRange(val label: String, val days: Int) {
+    DAYS_15("15 días", 15),
+    DAYS_30("30 días", 30),
+    DAYS_60("60 días", 60),
+    DAYS_90("90 días", 90),
+    NEVER("Nunca compraron", -1)
+}
+
+data class ReactivationClientItem(
+    val client: StoreClient,
+    val daysSinceLastPurchase: Int?,
+    val isNeverPurchased: Boolean
+)
+
+fun computeReactivationCandidates(
+    clients: List<StoreClient>,
+    range: ClientReactivationRange,
+    nowMs: Long = System.currentTimeMillis()
+): List<ReactivationClientItem> {
+    val activeThresholdMs = if (range.days > 0) range.days.toLong() * MILLIS_PER_DAY else 0L
+    return clients
+        .asSequence()
+        .filter { cli ->
+            cli.lastContactedAtMs <= 0L || (nowMs - cli.lastContactedAtMs) >= CLIENT_REACTIVATION_COOLDOWN_MS
+        }
+        .mapNotNull { cli ->
+            val neverBought = cli.lastPurchaseAtMs <= 0L && cli.purchaseCount <= 0
+            when (range) {
+                ClientReactivationRange.NEVER -> {
+                    if (neverBought) ReactivationClientItem(cli, daysSinceLastPurchase = null, isNeverPurchased = true)
+                    else null
+                }
+                else -> {
+                    if (!neverBought && cli.lastPurchaseAtMs > 0L) {
+                        val elapsed = (nowMs - cli.lastPurchaseAtMs).coerceAtLeast(0L)
+                        if (elapsed >= activeThresholdMs) {
+                            ReactivationClientItem(
+                                client = cli,
+                                daysSinceLastPurchase = (elapsed / MILLIS_PER_DAY).toInt(),
+                                isNeverPurchased = false
+                            )
+                        } else null
+                    } else null
+                }
+            }
+        }
+        .sortedWith(
+            compareBy<ReactivationClientItem> {
+                if (it.isNeverPurchased) it.client.createdAtMs else it.client.lastPurchaseAtMs
+            }.thenBy { it.client.name.lowercase() }
+        )
+        .toList()
+}
+
+/**
+ * Mensaje cercano para reactivar un cliente por WhatsApp.
+ * Nunca incluye roles, costos, ganancias ni comisiones.
+ */
+fun buildClientReactivationWhatsappMessage(
+    clientName: String,
+    storeName: String,
+    catalogUrl: String,
+    activeOfferSummary: String = "",
+    discountCode: String = ""
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val firstName = extractAttendantFirstName(clientName, fallback = "ahí")
+    val sb = StringBuilder()
+    sb.append("¡Hola ").append(firstName).append("! 😊 Hace un tiempo que no nos vemos en *").append(cleanStore).append("*. Tenemos novedades, ¿te cuento?")
+    if (activeOfferSummary.isNotBlank()) {
+        sb.append("\n🔥 ").append(activeOfferSummary.trim())
+    }
+    val cleanCode = normalizeDiscountCode(discountCode)
+    if (cleanCode.isNotBlank()) {
+        sb.append("\n🎟️ Código especial: *").append(cleanCode).append("*")
+    }
+    if (catalogUrl.isNotBlank()) {
+        sb.append("\n").append(catalogUrl.trim())
+    }
+    return sb.toString()
+}
+
+fun buildClientReactivationWhatsappUrl(
+    rawPhone: String,
+    clientName: String,
+    storeName: String,
+    catalogUrl: String,
+    activeOfferSummary: String = "",
+    discountCode: String = ""
+): String {
+    val msg = buildClientReactivationWhatsappMessage(
+        clientName = clientName,
+        storeName = storeName,
+        catalogUrl = catalogUrl,
+        activeOfferSummary = activeOfferSummary,
+        discountCode = discountCode
+    )
+    val encoded = java.net.URLEncoder.encode(msg, "UTF-8").replace("+", "%20")
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    return if (hasValidWhatsappNumber(digits)) {
+        "https://wa.me/$digits?text=$encoded"
+    } else {
+        "https://wa.me/?text=$encoded"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fase 6.2: Gastos y caja (Solo Dueño / Admin / Superusuario)
+// ---------------------------------------------------------------------------
+
+enum class ExpenseCategory(val label: String) {
+    ALQUILER("Alquiler"),
+    MERCADERIA("Mercadería"),
+    SUELDOS("Sueldos"),
+    SERVICIOS("Servicios"),
+    TRANSPORTE("Transporte"),
+    IMPUESTOS("Impuestos"),
+    OTROS("Otros");
+
+    companion object {
+        fun fromRaw(raw: String?): ExpenseCategory =
+            entries.firstOrNull {
+                it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true)
+            } ?: OTROS
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaExpense(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val amount: Double = 0.0,
+    val categoryRaw: String = ExpenseCategory.OTROS.name,
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val expenseDateMs: Long = System.currentTimeMillis(),
+    val note: String = "",
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val category: ExpenseCategory get() = ExpenseCategory.fromRaw(categoryRaw)
+    val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
+}
+
+enum class CashMovementType(val label: String) {
+    INGRESO("Ingreso"),
+    RETIRO("Retiro");
+
+    companion object {
+        fun fromRaw(raw: String?): CashMovementType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: INGRESO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CashMovement(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val sessionId: String = "",
+    val typeRaw: String = CashMovementType.INGRESO.name,
+    val amount: Double = 0.0,
+    val note: String = "",
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val type: CashMovementType get() = CashMovementType.fromRaw(typeRaw)
+}
+
+enum class CashSessionStatus(val label: String) {
+    OPEN("Abierta"),
+    CLOSED("Cerrada");
+
+    companion object {
+        fun fromRaw(raw: String?): CashSessionStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: OPEN
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CashSession(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val statusRaw: String = CashSessionStatus.OPEN.name,
+    val openingCash: Double = 0.0,
+    val closingCountedCash: Double = 0.0,
+    val expectedCashAtClose: Double = 0.0,
+    val cashDifference: Double = 0.0,
+    val discrepancyNote: String = "",
+    val openedByUid: String = "",
+    val openedByEmail: String = "",
+    val openedByName: String = "",
+    val closedByUid: String = "",
+    val closedByEmail: String = "",
+    val closedByName: String = "",
+    val openedAtMs: Long = System.currentTimeMillis(),
+    val closedAtMs: Long = 0L,
+    val updatedAtMs: Long = openedAtMs,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val status: CashSessionStatus get() = CashSessionStatus.fromRaw(statusRaw)
+    val isOpen: Boolean get() = status == CashSessionStatus.OPEN
+}
+
+data class CashRegisterBreakdown(
+    val openingCash: Double,
+    val cashSales: Double,
+    val cashCollections: Double,
+    val cashInflows: Double,
+    val cashExpenses: Double,
+    val cashWithdrawals: Double,
+    val expectedCash: Double
+)
+
+fun computeCashRegisterBreakdown(
+    openingCash: Double,
+    sales: List<KazitaSale>,
+    collections: List<SalePaymentRecord>,
+    movements: List<CashMovement>,
+    expenses: List<KazitaExpense>,
+    sessionOpenedAtMs: Long,
+    sessionClosedAtMs: Long = 0L,
+    nowMs: Long = System.currentTimeMillis()
+): CashRegisterBreakdown {
+    val endMs = if (sessionClosedAtMs > 0L) sessionClosedAtMs else nowMs
+    val cashSales = sales
+        .filter { it.createdAtMs in sessionOpenedAtMs..endMs && it.resolvedPaymentMethod() == SalePaymentMethod.EFECTIVO }
+        .sumOf { it.resolvedAmountPaid() }
+    val cashCollections = collections
+        .filter { !it.isVoidEntry && it.createdAtMs in sessionOpenedAtMs..endMs && it.paymentMethod == SalePaymentMethod.EFECTIVO }
+        .sumOf { it.amount.coerceAtLeast(0.0) }
+    val cashInflows = movements
+        .filter { it.createdAtMs in sessionOpenedAtMs..endMs && it.type == CashMovementType.INGRESO }
+        .sumOf { it.amount.coerceAtLeast(0.0) }
+    val cashWithdrawals = movements
+        .filter { it.createdAtMs in sessionOpenedAtMs..endMs && it.type == CashMovementType.RETIRO }
+        .sumOf { it.amount.coerceAtLeast(0.0) }
+    val cashExpenses = expenses
+        .filter { it.expenseDateMs in sessionOpenedAtMs..endMs && it.paymentMethod == SalePaymentMethod.EFECTIVO }
+        .sumOf { it.amount.coerceAtLeast(0.0) }
+    val expected = openingCash.coerceAtLeast(0.0) + cashSales + cashCollections + cashInflows - cashExpenses - cashWithdrawals
+    return CashRegisterBreakdown(
+        openingCash = openingCash.coerceAtLeast(0.0),
+        cashSales = cashSales,
+        cashCollections = cashCollections,
+        cashInflows = cashInflows,
+        cashExpenses = cashExpenses,
+        cashWithdrawals = cashWithdrawals,
+        expectedCash = expected
+    )
+}
+
+fun computeCashDifference(countedCash: Double, expectedCash: Double): Double =
+    countedCash.coerceAtLeast(0.0) - expectedCash
 

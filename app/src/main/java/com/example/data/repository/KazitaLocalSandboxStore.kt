@@ -13,9 +13,15 @@ import java.util.WeakHashMap
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
+import com.example.data.model.CashMovement
+import com.example.data.model.CashMovementType
+import com.example.data.model.CashSession
+import com.example.data.model.CashSessionStatus
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaSale
@@ -83,7 +89,10 @@ data class SandboxSnapshot(
     val storePayments: List<StorePayment> = emptyList(),
     val salePayments: List<SalePaymentRecord> = emptyList(),
     val pendingOfflineSales: List<PendingOfflineSaleRecord> = emptyList(),
-    val discountCodes: List<DiscountCode> = emptyList()
+    val discountCodes: List<DiscountCode> = emptyList(),
+    val expenses: List<KazitaExpense> = emptyList(),
+    val cashMovements: List<CashMovement> = emptyList(),
+    val cashSessions: List<CashSession> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
@@ -562,6 +571,11 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("preOrderCount", c.preOrderCount)
                     put("creditBalance", c.creditBalance)
                     put("lastOrderAtMs", c.lastOrderAtMs)
+                    put("lastPurchaseAtMs", c.lastPurchaseAtMs)
+                    put("purchaseCount", c.purchaseCount)
+                    put("totalSpent", c.totalSpent)
+                    put("lastProductName", c.lastProductName)
+                    put("lastContactedAtMs", c.lastContactedAtMs)
                     put("reassignedBy", c.reassignedBy)
                     put("reassignedAtMs", c.reassignedAtMs)
                     put("createdAtMs", c.createdAtMs)
@@ -690,6 +704,63 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("allowStacking", dc.allowStacking)
                     put("createdAtMs", dc.createdAtMs)
                     put("updatedAtMs", dc.updatedAtMs)
+                })
+            }
+        })
+        root.put("expenses", JSONArray().apply {
+            s.expenses.forEach { ex ->
+                put(JSONObject().apply {
+                    put("id", ex.id)
+                    put("storeId", ex.storeId)
+                    put("amount", ex.amount)
+                    put("categoryRaw", ex.categoryRaw)
+                    put("paymentMethodRaw", ex.paymentMethodRaw)
+                    put("expenseDateMs", ex.expenseDateMs)
+                    put("note", ex.note)
+                    put("recordedByUid", ex.recordedByUid)
+                    put("recordedByEmail", ex.recordedByEmail)
+                    put("recordedByName", ex.recordedByName)
+                    put("createdAtMs", ex.createdAtMs)
+                    put("updatedAtMs", ex.updatedAtMs)
+                })
+            }
+        })
+        root.put("cashMovements", JSONArray().apply {
+            s.cashMovements.forEach { cm ->
+                put(JSONObject().apply {
+                    put("id", cm.id)
+                    put("storeId", cm.storeId)
+                    put("sessionId", cm.sessionId)
+                    put("typeRaw", cm.typeRaw)
+                    put("amount", cm.amount)
+                    put("note", cm.note)
+                    put("recordedByUid", cm.recordedByUid)
+                    put("recordedByEmail", cm.recordedByEmail)
+                    put("recordedByName", cm.recordedByName)
+                    put("createdAtMs", cm.createdAtMs)
+                })
+            }
+        })
+        root.put("cashSessions", JSONArray().apply {
+            s.cashSessions.forEach { cs ->
+                put(JSONObject().apply {
+                    put("id", cs.id)
+                    put("storeId", cs.storeId)
+                    put("statusRaw", cs.statusRaw)
+                    put("openingCash", cs.openingCash)
+                    put("closingCountedCash", cs.closingCountedCash)
+                    put("expectedCashAtClose", cs.expectedCashAtClose)
+                    put("cashDifference", cs.cashDifference)
+                    put("discrepancyNote", cs.discrepancyNote)
+                    put("openedByUid", cs.openedByUid)
+                    put("openedByEmail", cs.openedByEmail)
+                    put("openedByName", cs.openedByName)
+                    put("closedByUid", cs.closedByUid)
+                    put("closedByEmail", cs.closedByEmail)
+                    put("closedByName", cs.closedByName)
+                    put("openedAtMs", cs.openedAtMs)
+                    put("closedAtMs", cs.closedAtMs)
+                    put("updatedAtMs", cs.updatedAtMs)
                 })
             }
         })
@@ -907,6 +978,11 @@ class KazitaLocalSandboxStore(context: Context) {
                 preOrderCount = o.optInt("preOrderCount", 0),
                 creditBalance = o.optDouble("creditBalance", 0.0),
                 lastOrderAtMs = o.optLong("lastOrderAtMs", 0L),
+                lastPurchaseAtMs = o.optLong("lastPurchaseAtMs", 0L),
+                purchaseCount = o.optInt("purchaseCount", 0),
+                totalSpent = o.optDouble("totalSpent", 0.0),
+                lastProductName = o.optString("lastProductName", ""),
+                lastContactedAtMs = o.optLong("lastContactedAtMs", 0L),
                 reassignedBy = o.optString("reassignedBy", ""),
                 reassignedAtMs = o.optLong("reassignedAtMs", 0L),
                 createdAtMs = o.optLong("createdAtMs", 0L),
@@ -1047,6 +1123,72 @@ class KazitaLocalSandboxStore(context: Context) {
             )
         }
 
+        val expensesArr = root.optJSONArray("expenses") ?: JSONArray()
+        val expenses = (0 until expensesArr.length()).mapNotNull { i ->
+            val o = expensesArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            if (id.isBlank()) return@mapNotNull null
+            KazitaExpense(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                amount = o.optDouble("amount", 0.0),
+                categoryRaw = o.optString("categoryRaw", ExpenseCategory.OTROS.name),
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                expenseDateMs = o.optLong("expenseDateMs", 0L),
+                note = o.optString("note", ""),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                recordedByName = o.optString("recordedByName", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
+        val cashMovArr = root.optJSONArray("cashMovements") ?: JSONArray()
+        val cashMovements = (0 until cashMovArr.length()).mapNotNull { i ->
+            val o = cashMovArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            if (id.isBlank()) return@mapNotNull null
+            CashMovement(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                sessionId = o.optString("sessionId", ""),
+                typeRaw = o.optString("typeRaw", CashMovementType.INGRESO.name),
+                amount = o.optDouble("amount", 0.0),
+                note = o.optString("note", ""),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                recordedByName = o.optString("recordedByName", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
+        val cashSesArr = root.optJSONArray("cashSessions") ?: JSONArray()
+        val cashSessions = (0 until cashSesArr.length()).mapNotNull { i ->
+            val o = cashSesArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            if (id.isBlank()) return@mapNotNull null
+            CashSession(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                statusRaw = o.optString("statusRaw", CashSessionStatus.OPEN.name),
+                openingCash = o.optDouble("openingCash", 0.0),
+                closingCountedCash = o.optDouble("closingCountedCash", 0.0),
+                expectedCashAtClose = o.optDouble("expectedCashAtClose", 0.0),
+                cashDifference = o.optDouble("cashDifference", 0.0),
+                discrepancyNote = o.optString("discrepancyNote", ""),
+                openedByUid = o.optString("openedByUid", ""),
+                openedByEmail = o.optString("openedByEmail", ""),
+                openedByName = o.optString("openedByName", ""),
+                closedByUid = o.optString("closedByUid", ""),
+                closedByEmail = o.optString("closedByEmail", ""),
+                closedByName = o.optString("closedByName", ""),
+                openedAtMs = o.optLong("openedAtMs", 0L),
+                closedAtMs = o.optLong("closedAtMs", 0L),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
         return SandboxSnapshot(
             stores = stores,
             members = members,
@@ -1061,7 +1203,10 @@ class KazitaLocalSandboxStore(context: Context) {
             storePayments = storePayments,
             salePayments = salePayments,
             pendingOfflineSales = pendingOfflineSales,
-            discountCodes = discountCodes
+            discountCodes = discountCodes,
+            expenses = expenses,
+            cashMovements = cashMovements,
+            cashSessions = cashSessions
         )
     }
 }
@@ -1196,6 +1341,9 @@ class KazitaUserPreferencesDataStore(context: Context) {
     private fun startScreenKey(uidOrEmail: String): Preferences.Key<String> =
         stringPreferencesKey("start_screen_${sanitizeKeyPart(uidOrEmail)}")
 
+    private fun keepDrawerVisibleKey(uidOrEmail: String): Preferences.Key<Boolean> =
+        booleanPreferencesKey("keep_drawer_visible_${sanitizeKeyPart(uidOrEmail)}")
+
     suspend fun loadStartScreenOption(uidOrEmail: String): StartScreenOption {
         val prefs = appContext.kazitaUserPrefsDataStore.data.first()
         return StartScreenOption.fromRaw(prefs[startScreenKey(uidOrEmail)])
@@ -1204,6 +1352,17 @@ class KazitaUserPreferencesDataStore(context: Context) {
     suspend fun saveStartScreenOption(uidOrEmail: String, option: StartScreenOption) {
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[startScreenKey(uidOrEmail)] = option.name
+        }
+    }
+
+    suspend fun loadKeepDrawerVisible(uidOrEmail: String): Boolean {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[keepDrawerVisibleKey(uidOrEmail)] == true
+    }
+
+    suspend fun saveKeepDrawerVisible(uidOrEmail: String, visible: Boolean) {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[keepDrawerVisibleKey(uidOrEmail)] = visible
         }
     }
 

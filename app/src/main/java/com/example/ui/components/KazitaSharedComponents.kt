@@ -125,6 +125,8 @@ import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.PartialPaymentAllocation
+import com.example.data.model.ProductOffer
+import com.example.data.model.ProductOfferType
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentRecord
 import com.example.data.model.SalePaymentStatus
@@ -132,6 +134,7 @@ import com.example.data.model.StoreClient
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreSummary
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.resolveEffectivePriceForOffer
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.sanitizeWhatsappNumber
@@ -490,7 +493,7 @@ fun StockBadgeChip(
 ) {
     val brand = LocalKazitaBrand.current
     val safeStock = stock.coerceAtLeast(0)
-    val amberText = if (brand.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val amberText = brand.warningAmber
     val amberBg = StockAmber.copy(alpha = if (brand.isDark) 0.22f else 0.16f)
 
     val style = when {
@@ -558,7 +561,7 @@ fun CollapsibleLowStockAlertRow(
 ) {
     if (products.isEmpty()) return
     val brand = LocalKazitaBrand.current
-    val amberTint = if (brand.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val amberTint = brand.warningAmber
     var expanded by remember { mutableStateOf(false) }
 
     Surface(
@@ -982,7 +985,7 @@ fun ShareReceiptDialog(
                 if (pending > 0.01) {
                     Text(
                         text = "Saldo pendiente: ${formatCurrency(pending)}",
-                        color = StockAmber,
+                        color = brand.warningAmber,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.5.sp
                     )
@@ -1001,7 +1004,7 @@ fun SalePaymentStatusPill(
     val brand = LocalKazitaBrand.current
     val (bg, fg, label) = when (status) {
         SalePaymentStatus.PAGADA -> Triple(brand.positiveGreen.copy(alpha = 0.14f), brand.positiveGreen, "Pagada")
-        SalePaymentStatus.PARCIAL -> Triple(StockAmber.copy(alpha = 0.16f), StockAmber, "Debe ${formatCurrency(balancePending)}")
+        SalePaymentStatus.PARCIAL -> Triple(StockAmber.copy(alpha = 0.16f), brand.warningAmber, "Debe ${formatCurrency(balancePending)}")
         SalePaymentStatus.PENDIENTE -> Triple(brand.errorRed.copy(alpha = 0.14f), brand.errorRed, "A cuenta ${formatCurrency(balancePending)}")
     }
     Surface(
@@ -1027,7 +1030,7 @@ fun PartialPaymentAllocationBanner(
     modifier: Modifier = Modifier
 ) {
     val brand = LocalKazitaBrand.current
-    val remainingColor = if (allocation.remainingBalance > 0.01) StockAmber else brand.positiveGreen
+    val remainingColor = if (allocation.remainingBalance > 0.01) brand.warningAmber else brand.positiveGreen
     Surface(
         color = brand.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
@@ -1069,64 +1072,15 @@ fun ClientEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String) -> Unit
 ) {
-    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
     var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
     var contact by rememberSaveable(initial?.id) { mutableStateOf(initial?.contact ?: "") }
     var notes by rememberSaveable(initial?.id) { mutableStateOf(initial?.notes ?: "") }
 
-    val contactPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickContact()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                var pickedContactId: String? = null
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(
-                        ContactsContract.Contacts._ID,
-                        ContactsContract.Contacts.DISPLAY_NAME
-                    ),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
-                        val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-                        if (idIdx >= 0) pickedContactId = cursor.getString(idIdx)
-                        if (nameIdx >= 0) {
-                            val pickedName = cursor.getString(nameIdx)?.trim().orEmpty()
-                            if (pickedName.isNotBlank()) {
-                                name = pickedName
-                            }
-                        }
-                    }
-                }
-                if (!pickedContactId.isNullOrBlank()) {
-                    runCatching {
-                        context.contentResolver.query(
-                            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-                            "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                            arrayOf(pickedContactId),
-                            null
-                        )?.use { phoneCursor ->
-                            if (phoneCursor.moveToFirst()) {
-                                val numIdx = phoneCursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                                if (numIdx >= 0) {
-                                    val pickedPhone = phoneCursor.getString(numIdx)?.trim().orEmpty()
-                                    if (pickedPhone.isNotBlank()) {
-                                        contact = pickedPhone
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    val launchContactPicker = rememberPhoneContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedName.isNotBlank()) name = pickedName
+        if (pickedPhone.isNotBlank()) contact = pickedPhone
     }
 
     KazitaFormDialog(
@@ -1156,7 +1110,7 @@ fun ClientEditorDialog(
         }
     ) {
         OutlinedButton(
-            onClick = { contactPickerLauncher.launch(null) },
+            onClick = launchContactPicker,
             border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier
@@ -1482,4 +1436,195 @@ fun SalePaymentsHistoryDialog(
         }
     }
 }
+
+@Composable
+fun rememberPhoneContactPickerLauncher(
+    onPicked: (name: String, phone: String) -> Unit
+): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            var pickedName = ""
+            var pickedPhone = ""
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    if (nameIdx >= 0) pickedName = cursor.getString(nameIdx)?.trim().orEmpty()
+                    if (numIdx >= 0) pickedPhone = cursor.getString(numIdx)?.trim().orEmpty()
+                }
+            }
+            if (pickedName.isNotBlank() || pickedPhone.isNotBlank()) {
+                onPicked(pickedName, pickedPhone)
+            }
+        }
+    }
+    return {
+        val intent = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+        launcher.launch(intent)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProductOfferQuickDialog(
+    title: String,
+    initialOffer: ProductOffer? = null,
+    referencePrice: Double? = null,
+    onDismiss: () -> Unit,
+    onApply: (ProductOffer?) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
+    var type by rememberSaveable { mutableStateOf(initialOffer?.offerType() ?: ProductOfferType.PERCENT) }
+    var valueText by rememberSaveable {
+        val v = initialOffer?.value ?: 0.0
+        mutableStateOf(if (v <= 0.0) "" else if (v % 1.0 == 0.0) v.toInt().toString() else v.toString())
+    }
+    var label by rememberSaveable { mutableStateOf(initialOffer?.label.orEmpty()) }
+    var durationDays by rememberSaveable { mutableStateOf<Int?>(if ((initialOffer?.endsAtMs ?: 0L) == 0L) 0 else null) }
+    var endsAtMs by rememberSaveable { mutableStateOf(initialOffer?.endsAtMs ?: 0L) }
+
+    val parsedValue = valueText.toDoubleOrNull() ?: 0.0
+    val candidate = if (parsedValue > 0.0) {
+        ProductOffer(type = type.name, value = parsedValue, endsAtMs = endsAtMs, label = label.trim())
+    } else null
+    val validCandidate = candidate != null && (
+        referencePrice == null ||
+            resolveEffectivePriceForOffer(referencePrice, candidate).hasActiveOffer
+        )
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary,
+                fontSize = 18.sp
+            )
+        },
+        buttons = {
+            if (initialOffer != null) {
+                TextButton(
+                    onClick = { onApply(null) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Quitar oferta", color = brand.errorRed, maxLines = 1, softWrap = false)
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = { if (validCandidate) onApply(candidate) },
+                enabled = validCandidate,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_quick_offer_button")
+            ) {
+                Text("Aplicar", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        Text(
+            text = stringResource(R.string.offer_type_label),
+            color = brand.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ProductOfferType.entries.forEach { opt ->
+                FilterChip(
+                    selected = type == opt,
+                    onClick = { type = opt },
+                    label = { Text(opt.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    )
+                )
+            }
+        }
+        OutlinedTextField(
+            value = valueText,
+            onValueChange = { valueText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = { Text(stringResource(R.string.offer_value_label)) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("quick_offer_value_input")
+        )
+        OutlinedTextField(
+            value = label,
+            onValueChange = { label = it.take(24) },
+            label = { Text(stringResource(R.string.offer_label_hint)) },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(0 to "Sin límite", 2 to "48 hs", 7 to "7 días", 30 to "30 días").forEach { (days, text) ->
+                FilterChip(
+                    selected = durationDays == days,
+                    onClick = {
+                        durationDays = days
+                        endsAtMs = if (days == 0) 0L else System.currentTimeMillis() + days * 86_400_000L
+                    },
+                    label = { Text(text, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.accent,
+                        selectedLabelColor = brand.onAccent
+                    )
+                )
+            }
+        }
+        if (referencePrice != null && candidate != null) {
+            val preview = resolveEffectivePriceForOffer(referencePrice, candidate)
+            Text(
+                text = if (preview.hasActiveOffer) {
+                    stringResource(
+                        R.string.offer_preview_result,
+                        formatCurrency(preview.basePrice),
+                        formatCurrency(preview.effectivePrice),
+                        preview.discountPercent
+                    )
+                } else {
+                    stringResource(R.string.offer_invalid_error)
+                },
+                color = if (preview.hasActiveOffer) brand.positiveGreen else brand.errorRed,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
 

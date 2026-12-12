@@ -3728,6 +3728,34 @@ test("Workstreams A/B/C/D: extended sales without costs, partial stock decrement
       .get()
   );
 
+  // 4b) Seller 1 & Owner can attach client metadata/phone on Seller 1's sale; Seller 2 cannot and totalAmount stays immutable
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").update({
+      clientId: "cli_s1",
+      clientName: "Lucía Fernández",
+      clientPhone: "+5491144445555",
+      updatedAtMs: collectNowMs,
+      updatedAt: collectNow,
+    })
+  );
+  await assertFails(
+    seller2Db.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").update({
+      clientId: "cli_s1",
+      clientName: "Intruso",
+      clientPhone: "+5491100001111",
+      updatedAtMs: collectNowMs,
+      updatedAt: collectNow,
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").update({
+      clientId: "cli_s1",
+      totalAmount: 1,
+      updatedAtMs: collectNowMs,
+      updatedAt: collectNow,
+    })
+  );
+
   // 5) Seller CANNOT create VOID entry on payments (strictly OWNER/ADMIN/SUPERUSER only)
   await assertFails(
     sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_parcial_1").collection("payments").doc("void_attempt").set({
@@ -4232,6 +4260,206 @@ test("Fase 1: Active member self-update of own name & primary-owner-only ownerNa
     })
   );
 });
+
+test("Fase 6: Client reactivation/purchase stats rules, manager-only expenses/cashbox/sessions, and public_catalog read-only boundary", async () => {
+  const storeId = "store_fase6_rules";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("clients").doc("cli_s1").set(
+      buildClientDoc(storeId, {
+        createdBy: "uid-s1",
+        vendedorId: "uid-s1",
+        sellerId: "mem_seller_1",
+        sellerEmail: SELLER_MODA_EMAIL,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("clients").doc("cli_s2").set(
+      buildClientDoc(storeId, {
+        createdBy: "uid-s2",
+        vendedorId: "uid-s2",
+        sellerId: "mem_seller_2",
+        sellerEmail: SELLER_MODA_2_EMAIL,
+        name: "Cliente Otro Vendedor",
+      })
+    );
+    await db.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "MS4K9R",
+      name: "Moda Sur",
+      active: true,
+      publicCatalogEnabled: true,
+      expiresAtMs: futureMs(10),
+      ownerWhatsapp: "5491144445566",
+      publicSellers: {},
+      items: [],
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    });
+  });
+
+  const visitorDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // 1) Public catalog: unauthenticated read allowed, unauthenticated write denied
+  await assertSucceeds(visitorDb.collection("public_catalog").doc(storeId).get());
+  await assertFails(
+    visitorDb.collection("public_catalog").doc(storeId).update({
+      name: "Hack Publico",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 2) Client reactivation mark-contacted & purchase stats: Seller allowed ONLY on own client, Manager allowed on any
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("clients").doc("cli_s1").update({
+      lastContactedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").update({
+      lastContactedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").update({
+      lastPurchaseAtMs: Date.now() - 100,
+      purchaseCount: 2,
+      totalSpent: 90000,
+      lastProductName: "Campera Urbana",
+      lastOrderAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 3) Expenses: Seller completely denied read & write; Owner & Admin allowed to create, update, read, delete
+  const expRefOwner = ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1");
+  const expPayload = {
+    storeId,
+    amount: 25000,
+    categoryRaw: "ALQUILER",
+    paymentMethodRaw: "EFECTIVO",
+    expenseDateMs: Date.now() - 1000,
+    note: "Alquiler local abril",
+    recordedByUid: "uid-owner",
+    recordedByEmail: OWNER_MODA_EMAIL,
+    recordedByName: "Carla Dueña",
+    createdAtMs: Date.now() - 1000,
+    updatedAtMs: Date.now() - 1000,
+    createdAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  };
+  await assertSucceeds(expRefOwner.set(expPayload));
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1").update({
+      amount: 26500,
+      categoryRaw: "ALQUILER",
+      paymentMethodRaw: "EFECTIVO",
+      expenseDateMs: Date.now() - 900,
+      note: "Alquiler ajustado",
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("expenses").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("expenses").get());
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_seller").set({
+      ...expPayload,
+      recordedByUid: "uid-s1",
+      recordedByEmail: SELLER_MODA_EMAIL,
+      recordedByName: "Camila",
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_bad").set({
+      ...expPayload,
+      amount: 0,
+    })
+  );
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1").delete());
+
+  // 4) Cash sessions: Owner opens, Admin adds movement & closes; Seller denied; closed session immutable
+  const sessRef = ownerDb.collection("stores").doc(storeId).collection("cash_sessions").doc("cash_1");
+  await assertSucceeds(
+    sessRef.set({
+      storeId,
+      statusRaw: "OPEN",
+      openingCash: 10000,
+      closingCountedCash: 0,
+      expectedCashAtClose: 0,
+      cashDifference: 0,
+      discrepancyNote: "",
+      openedByUid: "uid-owner",
+      openedByEmail: OWNER_MODA_EMAIL,
+      openedByName: "Carla Dueña",
+      closedByUid: "",
+      closedByEmail: "",
+      closedByName: "",
+      openedAtMs: Date.now() - 2000,
+      closedAtMs: 0,
+      updatedAtMs: Date.now() - 2000,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  const movPayload = {
+    storeId,
+    sessionId: "cash_1",
+    typeRaw: "RETIRO",
+    amount: 2000,
+    note: "Viáticos flete",
+    recordedByUid: "uid-admin",
+    recordedByEmail: ADMIN_MODA_EMAIL,
+    recordedByName: "Ana Admin",
+    createdAtMs: Date.now() - 1000,
+    createdAt: pastDate(1000),
+  };
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("cash_movements").doc("mov_1").set(movPayload));
+  await assertFails(adminDb.collection("stores").doc(storeId).collection("cash_movements").doc("mov_1").update({ note: "Alterado" }));
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("cash_movements").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("cash_sessions").get());
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("cash_movements").doc("mov_s1").set({
+      ...movPayload,
+      recordedByUid: "uid-s1",
+      recordedByEmail: SELLER_MODA_EMAIL,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("cash_sessions").doc("cash_1").update({
+      statusRaw: "CLOSED",
+      closingCountedCash: 8000,
+      expectedCashAtClose: 8000,
+      cashDifference: 0,
+      discrepancyNote: "Caja exacta",
+      closedByUid: "uid-admin",
+      closedByEmail: ADMIN_MODA_EMAIL,
+      closedByName: "Ana Admin",
+      closedAtMs: Date.now() - 200,
+      updatedAtMs: Date.now() - 200,
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("cash_sessions").doc("cash_1").update({
+      closingCountedCash: 9000,
+      updatedAtMs: Date.now() - 50,
+      updatedAt: pastDate(50),
+    })
+  );
+});
+
 
 
 

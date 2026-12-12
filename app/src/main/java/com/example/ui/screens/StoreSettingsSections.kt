@@ -69,6 +69,19 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.LocalKazitaBrand
 
 @Composable
+fun SettingsSectionLabel(title: String) {
+    val brand = LocalKazitaBrand.current
+    Text(
+        text = title.uppercase(),
+        color = brand.textMuted,
+        fontWeight = FontWeight.Bold,
+        fontSize = 11.5.sp,
+        letterSpacing = 0.6.sp,
+        modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+    )
+}
+
+@Composable
 fun ShareKazitaStoreCard(
     store: StoreSummary,
     shareUrl: String,

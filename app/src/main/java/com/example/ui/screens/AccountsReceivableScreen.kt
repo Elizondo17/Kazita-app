@@ -4,27 +4,36 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,8 +42,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,22 +57,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.KazitaSale
+import com.example.data.model.ReceivableClientRow
 import com.example.data.model.ReceivableSortOrder
+import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.buildDebtReminderWhatsappUrl
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.ClientEditorDialog
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentsHistoryDialog
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.rememberImeSafeListBottomPadding
+import com.example.ui.components.rememberPhoneContactPickerLauncher
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
@@ -78,6 +98,7 @@ fun AccountsReceivableScreen(
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
     val sales by viewModel.activeStoreSales.collectAsState()
+    val clients by viewModel.activeStoreClients.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
@@ -89,6 +110,9 @@ fun AccountsReceivableScreen(
 
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
+    var assignClientTargetRow by remember { mutableStateOf<ReceivableClientRow?>(null) }
+    var createClientTargetRow by remember { mutableStateOf<ReceivableClientRow?>(null) }
+    var addPhoneTargetRow by remember { mutableStateOf<ReceivableClientRow?>(null) }
 
     BackHandler(onBack = onBack)
 
@@ -106,19 +130,26 @@ fun AccountsReceivableScreen(
 
     val totalReceivable = filteredSortedRows.sumOf { it.totalPendingBalance }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(brand.background)
-            .testTag("accounts_receivable_screen"),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 16.dp,
-            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(brand.background),
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 820.dp)
+                .fillMaxWidth()
+                .testTag("accounts_receivable_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         item {
             Text(
                 text = stringResource(R.string.receivables_screen_subtitle),
@@ -142,7 +173,7 @@ fun AccountsReceivableScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.receivables_total_kpi), color = brand.textMuted, fontSize = 11.5.sp)
-                        Text(formatCurrency(totalReceivable), color = StockAmber, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                        Text(formatCurrency(totalReceivable), color = brand.warningAmber, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                     }
                 }
                 Card(
@@ -244,6 +275,7 @@ fun AccountsReceivableScreen(
             items(filteredSortedRows, key = { it.client.id }) { row ->
                 val cli = row.client
                 val targetSale = row.unpaidSales.firstOrNull()
+                val isUnassignedRow = cli.id.startsWith(UNASSIGNED_RECEIVABLE_PREFIX)
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
@@ -280,7 +312,7 @@ fun AccountsReceivableScreen(
                             ) {
                                 Text(
                                     text = formatCurrency(row.totalPendingBalance),
-                                    color = StockAmber,
+                                    color = brand.warningAmber,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -338,53 +370,93 @@ fun AccountsReceivableScreen(
                                     Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
                             }
+                            if (isUnassignedRow && row.unpaidSales.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { assignClientTargetRow = row },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("receivable_assign_client_${cli.id}")
+                                ) {
+                                    Icon(Icons.Default.PersonAdd, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.receivables_assign_client_button),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                val url = buildDebtReminderWhatsappUrl(
-                                    storeName = store?.name.orEmpty(),
-                                    clientName = cli.name,
-                                    rawPhone = cli.contact,
-                                    pendingBalance = row.totalPendingBalance
-                                )
-                                if (!url.isNullOrBlank()) {
-                                    openSafeExternalUrl(context, url)
-                                }
-                            },
-                            enabled = cli.contact.isNotBlank(),
-                            border = BorderStroke(
-                                1.dp,
-                                if (cli.contact.isNotBlank()) WhatsAppGreen.copy(alpha = 0.7f) else brand.border
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("receivable_whatsapp_${cli.id}")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                tint = if (cli.contact.isNotBlank()) WhatsAppGreen else brand.textMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (cli.contact.isNotBlank()) {
-                                    stringResource(R.string.receivables_remind_whatsapp_button)
-                                } else {
-                                    "Sin teléfono para recordar"
+                        if (cli.contact.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val url = buildDebtReminderWhatsappUrl(
+                                        storeName = store?.name.orEmpty(),
+                                        clientName = cli.name,
+                                        rawPhone = cli.contact,
+                                        pendingBalance = row.totalPendingBalance
+                                    )
+                                    if (!url.isNullOrBlank()) {
+                                        openSafeExternalUrl(context, url)
+                                    }
                                 },
-                                color = if (cli.contact.isNotBlank()) WhatsAppGreen else brand.textMuted,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("receivable_whatsapp_${cli.id}")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    tint = WhatsAppGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.receivables_remind_whatsapp_button),
+                                    color = WhatsAppGreen,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { addPhoneTargetRow = row },
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("receivable_add_phone_${cli.id}")
+                            ) {
+                                Icon(
+                                    Icons.Default.Phone,
+                                    contentDescription = null,
+                                    tint = brand.primaryContent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.receivables_add_phone_button),
+                                    color = brand.primaryContent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
     }
 
     val targetForCollection = collectionTargetSale
@@ -398,6 +470,174 @@ fun AccountsReceivableScreen(
                 }
             }
         )
+    }
+
+    val assignTarget = assignClientTargetRow
+    if (assignTarget != null) {
+        KazitaFormDialog(
+            onDismissRequest = { assignClientTargetRow = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.receivables_assign_client_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            buttons = {
+                TextButton(
+                    onClick = { assignClientTargetRow = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar", color = brand.textMuted)
+                }
+            }
+        ) {
+            Button(
+                onClick = {
+                    val rowToCreate = assignTarget
+                    assignClientTargetRow = null
+                    createClientTargetRow = rowToCreate
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("receivables_new_client_for_sale_btn")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("+ Nuevo cliente", color = brand.onAccent, fontWeight = FontWeight.Bold)
+            }
+            if (clients.isEmpty()) {
+                Text(
+                    text = "Todavía no tenés clientes guardados.",
+                    color = brand.textMuted,
+                    fontSize = 12.5.sp
+                )
+            } else {
+                clients.forEach { existingClient ->
+                    OutlinedButton(
+                        onClick = {
+                            if (viewModel.assignClientToReceivableSales(assignTarget.unpaidSales.map { it.id }, existingClient.id)) {
+                                assignClientTargetRow = null
+                            }
+                        },
+                        border = BorderStroke(1.dp, brand.border),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("receivables_pick_client_${existingClient.id}")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(existingClient.name, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            if (existingClient.contact.isNotBlank()) {
+                                Text(existingClient.contact, color = brand.textMuted, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val createRow = createClientTargetRow
+    if (createRow != null) {
+        ClientEditorDialog(
+            initial = null,
+            onDismiss = { createClientTargetRow = null },
+            onSave = { name, contact, notes ->
+                val newId = viewModel.saveClientAndReturnId(null, name, contact, notes)
+                if (newId != null) {
+                    viewModel.assignClientToReceivableSales(createRow.unpaidSales.map { it.id }, newId)
+                    createClientTargetRow = null
+                }
+            }
+        )
+    }
+
+    val phoneRow = addPhoneTargetRow
+    if (phoneRow != null) {
+        val focusManager = LocalFocusManager.current
+        var phoneInput by rememberSaveable(phoneRow.client.id) { mutableStateOf(phoneRow.client.contact) }
+        val contactPickerLauncher = rememberPhoneContactPickerLauncher { _, pickedPhone ->
+            if (pickedPhone.isNotBlank()) {
+                phoneInput = pickedPhone
+            }
+        }
+        KazitaFormDialog(
+            onDismissRequest = { addPhoneTargetRow = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.receivables_add_phone_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            buttons = {
+                TextButton(
+                    onClick = { addPhoneTargetRow = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+                Button(
+                    onClick = {
+                        focusManager.clearFocus()
+                        if (viewModel.attachPhoneToReceivableSales(phoneRow, phoneInput)) {
+                            addPhoneTargetRow = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("receivables_save_phone_button")
+                ) {
+                    Text("Guardar", color = brand.onAccent, fontWeight = FontWeight.Bold)
+                }
+            }
+        ) {
+            Text(
+                text = phoneRow.client.name,
+                color = brand.textSecondary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp
+            )
+            OutlinedButton(
+                onClick = contactPickerLauncher,
+                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("receivables_pick_contact_phone_btn")
+            ) {
+                Icon(Icons.Default.Contacts, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Elegir de contactos", color = brand.primaryContent, fontWeight = FontWeight.Bold)
+            }
+            OutlinedTextField(
+                value = phoneInput,
+                onValueChange = { phoneInput = it },
+                label = { Text("Teléfono / WhatsApp") },
+                placeholder = { Text("Ej: 5491155551234") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { focusManager.clearFocus() }
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("receivables_phone_input")
+            )
+        }
     }
 
     val historySale = paymentsHistorySale

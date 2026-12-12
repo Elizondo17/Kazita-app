@@ -141,6 +141,7 @@ import com.example.ui.theme.CoralVibrant
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
+import com.example.ui.theme.StockAmberTextLight
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 import java.text.SimpleDateFormat
@@ -587,7 +588,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(20.dp))
+                                                Icon(Icons.Default.Warning, contentDescription = null, tint = brand.warningAmber, modifier = Modifier.size(20.dp))
                                                 Text(
                                                     text = "Vencen en los próximos 7 días",
                                                     color = brand.textPrimary,
@@ -595,7 +596,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                     fontSize = 15.5.sp
                                                 )
                                             }
-                                            Badge(containerColor = StockAmber, contentColor = Color.White) {
+                                            Badge(containerColor = StockAmberTextLight, contentColor = Color.White) {
                                                 Text(expiring7dStores.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
@@ -627,7 +628,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                             )
                                                             Text(
                                                                 text = "Vence ${formatShortDate(expStore.expiresAtMs)} (en ${remDays}d)",
-                                                                color = StockAmber,
+                                                                color = brand.warningAmber,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 fontSize = 12.sp
                                                             )
@@ -1239,7 +1240,7 @@ private fun StoreQuotaCard(
                     ) {
                         val badgeColor = when {
                             isPaymentBlocked || !store.active || isExpired -> brand.errorRed
-                            remainingDays != null && remainingDays <= 5L -> StockAmber
+                            remainingDays != null && remainingDays <= 5L -> brand.warningAmber
                             else -> brand.positiveGreen
                         }
                         val statusText = when {
@@ -1336,7 +1337,7 @@ private fun StoreQuotaCard(
                                     DropdownMenuItem(
                                         text = { Text("Archivar tienda", fontWeight = FontWeight.SemiBold) },
                                         leadingIcon = {
-                                            Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber)
+                                            Icon(Icons.Default.Archive, contentDescription = null, tint = brand.warningAmber)
                                         },
                                         onClick = {
                                             menuExpanded = false
@@ -1987,7 +1988,7 @@ private fun SuperuserInboxSection(
             }
             items(expiryWarnings, key = { it.dedupeKey }) { warning ->
                 val isUrgent = warning.milestoneDays <= 3
-                val accentColor = if (isUrgent) brand.errorRed else StockAmber
+                val accentColor = if (isUrgent) brand.errorRed else brand.warningAmber
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = accentColor.copy(alpha = 0.1f)),
@@ -2981,7 +2982,7 @@ private fun DeleteStoreConfirmationDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Default.Warning, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = brand.warningAmber, modifier = Modifier.size(18.dp))
                                     Text(
                                         text = "Conviene archivar primero",
                                         color = brand.textPrimary,
@@ -3004,7 +3005,7 @@ private fun DeleteStoreConfirmationDialog(
                                         .heightIn(min = 48.dp)
                                         .testTag("delete_dialog_archive_instead_button")
                                 ) {
-                                    Icon(Icons.Default.Archive, contentDescription = null, tint = StockAmber, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Archive, contentDescription = null, tint = brand.warningAmber, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Archivar tienda en su lugar", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                 }

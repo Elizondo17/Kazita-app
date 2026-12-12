@@ -5,12 +5,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,7 +84,6 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openWhatsAppChat
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.LocalKazitaBrand
-import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 
@@ -110,20 +112,27 @@ fun DiscountCodesScreen(
 
     BackHandler(onBack = onBack)
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(brand.background)
-            .imePadding()
-            .testTag("discount_codes_screen"),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 16.dp,
-            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 780.dp)
+                .fillMaxWidth()
+                .testTag("discount_codes_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,7 +246,7 @@ fun DiscountCodesScreen(
                     }
                     val statusColor = when {
                         !dc.active || isExpired || isLimitReached -> brand.errorRed
-                        isScheduled -> StockAmber
+                        isScheduled -> brand.warningAmber
                         else -> brand.positiveGreen
                     }
 
@@ -376,6 +385,7 @@ fun DiscountCodesScreen(
                     }
                 }
             }
+    }
 
     if (showEditor) {
         DiscountCodeEditorDialog(
