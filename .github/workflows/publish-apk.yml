@@ -27,6 +27,7 @@ on:
 permissions:
   contents: write
   id-token: write
+  actions: write
 
 concurrency:
   group: "publish-apk"
@@ -131,6 +132,25 @@ jobs:
           if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          wn_path = pathlib.Path("app/src/main/assets/whats_new.json")
+          app_name = (os.environ.get("APP_VERSION_NAME") or "").strip()
+          app_code = int(os.environ.get("APP_VERSION_CODE") or "0")
+          if wn_path.exists() and app_name and app_code > 0:
+              data = json.loads(wn_path.read_text(encoding="utf-8"))
+              if isinstance(data, list):
+                  changed = False
+                  for item in data:
+                      if isinstance(item, dict) and str(item.get("versionName", "")).strip() == app_name:
+                          if int(item.get("versionCode", 0) or 0) != app_code:
+                              item["versionCode"] = app_code
+                              changed = True
+                  if changed:
+                      wn_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                      print(f"Synced assets/whats_new.json v{app_name} -> versionCode={app_code}")
+          PY
           ./gradlew :app:assembleDebug \
             -PappVersionCode="${{ env.APP_VERSION_CODE }}" \
             -PappVersionName="${{ env.APP_VERSION_NAME }}" \
@@ -161,6 +181,15 @@ jobs:
           prerelease: false
           draft: false
           make_latest: true
+
+      - name: Sincronizar version.json en GitHub Pages con el APK publicado
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TARGET_REF="${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}"
+          TARGET_REF="${TARGET_REF:-main}"
+          gh workflow run deploy-pages.yml --repo "${{ github.repository }}" --ref "$TARGET_REF"
 
       - name: Verificar URL de APK en Releases y escribir resumen
         env:

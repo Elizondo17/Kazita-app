@@ -985,12 +985,12 @@ private fun sampleWhatsNewPresentation(cardCount: Int): WhatsNewPresentation {
         )
     )
     return WhatsNewPresentation(
-        installedVersionCode = 7,
-        installedVersionName = "1.5.1",
+        installedVersionCode = 40,
+        installedVersionName = "1.3.36",
         entries = allEntries.take(cardCount),
         includedVersions = listOf(
-            WhatsNewVersion(versionCode = 7, versionName = "1.5.1", fecha = "2026-12-13", important = true),
-            WhatsNewVersion(versionCode = 6, versionName = "1.5.0", fecha = "2026-12-08", important = true)
+            WhatsNewVersion(versionCode = 40, versionName = "1.3.36", fecha = "2026-12-13", important = true),
+            WhatsNewVersion(versionCode = 39, versionName = "1.3.35", fecha = "2026-12-08", important = true)
         ).take(if (cardCount > 2) 2 else 1),
         targetRole = KazitaRole.OWNER,
         isPreview = false

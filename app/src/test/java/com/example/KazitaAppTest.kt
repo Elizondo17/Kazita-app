@@ -3398,8 +3398,8 @@ class KazitaAppTest {
         val versions = WhatsNewParser.loadFromAssets(app)
         val outcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
             lastSeenVersionCode = null,
             hasSeenOnboarding = false,
             role = KazitaRole.OWNER
@@ -3410,7 +3410,7 @@ class KazitaAppTest {
         val prefs = KazitaUserPreferencesDataStore(app)
         prefs.clearAllForTesting()
         viewModel.whatsNewVersionsOverrideForTesting = versions
-        viewModel.installedVersionOverrideForTesting = 7 to "1.5.1"
+        viewModel.installedVersionOverrideForTesting = 40 to "1.3.36"
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
         // Fresh user (hasSeenOnboarding = false, lastSeen = null) must not get What's New sheet
@@ -3418,7 +3418,7 @@ class KazitaAppTest {
         ShadowLooper.idleMainLooper()
         assertNull(viewModel.whatsNewSheetPresentation.value)
         val uidKey = viewModel.sessionUser.value!!.uid
-        assertEquals(7, prefs.loadLastSeenWhatsNewVersionCode(uidKey))
+        assertEquals(40, prefs.loadLastSeenWhatsNewVersionCode(uidKey))
     }
 
     @Test
@@ -3427,9 +3427,9 @@ class KazitaAppTest {
 
         val ownerRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
-            lastSeenVersionCode = 6,
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
+            lastSeenVersionCode = 39,
             hasSeenOnboarding = true,
             role = KazitaRole.OWNER
         ).presentation
@@ -3440,9 +3440,9 @@ class KazitaAppTest {
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
-            lastSeenVersionCode = 6,
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
+            lastSeenVersionCode = 39,
             hasSeenOnboarding = true,
             role = KazitaRole.SELLER
         ).presentation
@@ -3451,9 +3451,9 @@ class KazitaAppTest {
 
         val superuserRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
-            lastSeenVersionCode = 6,
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
+            lastSeenVersionCode = 39,
             hasSeenOnboarding = true,
             role = KazitaRole.SUPERUSER
         ).presentation
@@ -3584,26 +3584,26 @@ class KazitaAppTest {
         prefs.clearAllForTesting()
         val versions = WhatsNewParser.loadFromAssets(app)
 
-        // User A saw onboarding and v7
+        // User A saw onboarding and v40 (1.3.36)
         prefs.markOnboardingSeen("user_a")
-        prefs.saveLastSeenWhatsNewVersionCode("user_a", 7)
+        prefs.saveLastSeenWhatsNewVersionCode("user_a", 40)
 
-        // User B saw onboarding on v5 and has not seen v6/v7 yet
+        // User B saw onboarding on v34 (1.3.30) and has not seen v39/v40 yet
         prefs.markOnboardingSeen("user_b")
-        prefs.saveLastSeenWhatsNewVersionCode("user_b", 5)
+        prefs.saveLastSeenWhatsNewVersionCode("user_b", 34)
 
         val userAOutcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
             lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_a"),
             hasSeenOnboarding = prefs.hasSeenOnboarding("user_a"),
             role = KazitaRole.OWNER
         )
         val userBOutcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
             lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_b"),
             hasSeenOnboarding = prefs.hasSeenOnboarding("user_b"),
             role = KazitaRole.SELLER
@@ -3623,13 +3623,13 @@ class KazitaAppTest {
         val prefs = KazitaUserPreferencesDataStore(app)
         prefs.clearAllForTesting()
         viewModel.whatsNewVersionsOverrideForTesting = WhatsNewParser.loadFromAssets(app)
-        viewModel.installedVersionOverrideForTesting = 7 to "1.5.1"
+        viewModel.installedVersionOverrideForTesting = 40 to "1.3.36"
         viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
         ShadowLooper.idleMainLooper()
 
         val suUid = viewModel.sessionUser.value!!.uid
         prefs.markOnboardingSeen(suUid)
-        prefs.saveLastSeenWhatsNewVersionCode(suUid, 7)
+        prefs.saveLastSeenWhatsNewVersionCode(suUid, 40)
 
         viewModel.previewWhatsNewForRole(KazitaRole.SELLER)
         ShadowLooper.idleMainLooper()
@@ -3641,13 +3641,13 @@ class KazitaAppTest {
 
         viewModel.dismissWhatsNewPreview()
         assertNull(viewModel.whatsNewPreviewPresentation.value)
-        assertEquals(7, prefs.loadLastSeenWhatsNewVersionCode(suUid))
+        assertEquals(40, prefs.loadLastSeenWhatsNewVersionCode(suUid))
 
         // Helper pure function preview check
         val directPreview = buildWhatsNewPreviewPresentation(
             versions = WhatsNewParser.loadFromAssets(app),
-            installedVersionCode = 7,
-            installedVersionName = "1.5.1",
+            installedVersionCode = 40,
+            installedVersionName = "1.3.36",
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
