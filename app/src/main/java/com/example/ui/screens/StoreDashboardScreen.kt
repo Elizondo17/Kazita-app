@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MarkEmailRead
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -53,6 +55,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +65,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +143,9 @@ fun StoreDashboardScreen(
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
+    var dashboardMenuExpanded by remember { mutableStateOf(false) }
+    var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
+    var deleteTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
 
     LaunchedEffect(store?.id) {
         val currentStore = store
@@ -515,6 +523,38 @@ fun StoreDashboardScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                        if (isAdminView) {
+                            Box {
+                                IconButton(
+                                    onClick = { dashboardMenuExpanded = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("dashboard_more_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = stringResource(R.string.cleanup_pending_menu_item),
+                                        tint = brand.onPrimary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = dashboardMenuExpanded,
+                                    onDismissRequest = { dashboardMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.cleanup_pending_menu_item)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            dashboardMenuExpanded = false
+                                            showCleanupSheet = true
+                                        },
+                                        modifier = Modifier.testTag("dashboard_cleanup_pending_menu_item")
+                                    )
+                                }
                             }
                         }
                     }
@@ -1072,6 +1112,28 @@ fun StoreDashboardScreen(
                                         modifier = Modifier.testTag("sale_payments_btn_${sale.id}")
                                     )
                                 }
+                                if (isAdminView) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.cleanup_delete_single_sale),
+                                                color = brand.errorRed
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = brand.errorRed
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            deleteTargetSale = sale
+                                        },
+                                        modifier = Modifier.testTag("delete_sale_btn_${sale.id}")
+                                    )
+                                }
                             }
                         }
                     }
@@ -1086,6 +1148,7 @@ fun StoreDashboardScreen(
         ShareReceiptDialog(
             sale = targetReceipt,
             storeName = store?.name.orEmpty(),
+            kazitaBrandHidden = store?.kazitaBrandHidden == true,
             onDismiss = { receiptDialogSale = null }
         )
     }
@@ -1119,6 +1182,128 @@ fun StoreDashboardScreen(
             }
         )
     }
+
+    val targetDeleteSale = deleteTargetSale
+    if (targetDeleteSale != null && isAdminView) {
+        SingleSaleDeleteDialog(
+            sale = targetDeleteSale,
+            onDismiss = { deleteTargetSale = null },
+            onConfirm = { returnStock ->
+                viewModel.deleteSingleSale(targetDeleteSale.id, returnStock)
+                deleteTargetSale = null
+            }
+        )
+    }
+
+    if (showCleanupSheet && isAdminView) {
+        CleanupPendingModalSheet(
+            viewModel = viewModel,
+            initialTabIndex = 1,
+            onDismiss = { showCleanupSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun SingleSaleDeleteDialog(
+    sale: KazitaSale,
+    onDismiss: () -> Unit,
+    onConfirm: (Boolean) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var returnStock by rememberSaveable(sale.id) { mutableStateOf(true) }
+    val hasPaymentOrCredit = sale.resolvedBalancePending() > 0.01 || sale.resolvedAmountPaid() > 0.01
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.cleanup_delete_single_sale),
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.cleanup_delete_single_sale_confirm,
+                        sale.shortReceiptCode(),
+                        formatCurrency(sale.totalAmount)
+                    ),
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+                if (hasPaymentOrCredit) {
+                    Surface(
+                        color = brand.warningAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, brand.warningAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = brand.warningAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.cleanup_credit_warning),
+                                color = brand.textPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { returnStock = !returnStock },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.cleanup_return_stock_toggle),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = returnStock,
+                        onCheckedChange = { returnStock = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = brand.accent),
+                        modifier = Modifier.testTag("single_sale_return_stock_switch")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(returnStock) },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_delete_single_sale_button")
+            ) {
+                Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
 }
 
 @Composable

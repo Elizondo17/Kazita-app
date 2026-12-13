@@ -1,0 +1,103 @@
+[
+  {
+    "versionCode": 7,
+    "versionName": "1.5.1",
+    "fecha": "2026-12-13",
+    "important": true,
+    "entries": [
+      {
+        "icon": "auto_awesome",
+        "title": "Publicaciones en collage",
+        "text": "Armá grillas de fotos pegadas con precio, logo y QR en Crear publicación para compartir en estados.",
+        "audience": "ALL",
+        "destination": "SOCIAL_POST"
+      },
+      {
+        "icon": "cleaning_services",
+        "title": "Limpiar pendientes",
+        "text": "Eliminá encargos sin entregar o ventas fallidas desde Encargos o Resumen, devolviendo stock o seña.",
+        "audience": "OWNER_ADMIN",
+        "destination": "PRE_ORDERS"
+      },
+      {
+        "icon": "admin",
+        "title": "Probar novedades por rol",
+        "text": "Previsualizá esta pantalla para dueños, vendedores o superusuario desde Avisos del panel maestro.",
+        "audience": "SUPERUSER",
+        "destination": "SUPERUSER_PANEL"
+      }
+    ]
+  },
+  {
+    "versionCode": 6,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-08",
+    "important": true,
+    "entries": [
+      {
+        "icon": "inventory",
+        "title": "Stock y Vender más ágiles",
+        "text": "Sumá o restá unidades al toque con el stepper y cargá ventas sumando productos con un toque.",
+        "audience": "ALL",
+        "destination": "STOCK"
+      },
+      {
+        "icon": "menu",
+        "title": "Menú ordenado por tareas",
+        "text": "Agrupamos Vender, Clientes, Mi negocio y Cuenta. Además podés elegir con qué pantalla abrir la app.",
+        "audience": "ALL",
+        "destination": "SETTINGS"
+      },
+      {
+        "icon": "person",
+        "title": "Tu nombre sin rol en comprobantes",
+        "text": "Editá Mi nombre en Ajustes para mostrar solo tu nombre en pedidos y el teclado ya no tapa campos.",
+        "audience": "ALL",
+        "destination": "SETTINGS"
+      }
+    ]
+  },
+  {
+    "versionCode": 5,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-01",
+    "important": true,
+    "entries": [
+      {
+        "icon": "notifications_active",
+        "title": "Reactivar clientes por WhatsApp",
+        "text": "Encontrá clientes que hace tiempo no compran y escribiles directo con tus ofertas o códigos.",
+        "audience": "ALL",
+        "destination": "CLIENT_REACTIVATION"
+      },
+      {
+        "icon": "wallet",
+        "title": "Gastos, caja y cuentas por cobrar",
+        "text": "Registrá apertura y cierre de caja, gastos del local y cobros parciales con historial claro.",
+        "audience": "OWNER_ADMIN",
+        "destination": "EXPENSES_CASH"
+      },
+      {
+        "icon": "local_offer",
+        "title": "Aplicar códigos al vender",
+        "text": "Sumá códigos de descuento en el carrito de Vender para calcular el total al instante.",
+        "audience": "SELLER",
+        "destination": "NEW_SALE"
+      }
+    ]
+  },
+  {
+    "versionCode": 4,
+    "versionName": "1.3.0",
+    "fecha": "2026-11-24",
+    "important": false,
+    "entries": [
+      {
+        "icon": "storefront",
+        "title": "Mejoras generales de estabilidad",
+        "text": "Ajustes menores en sincronización del catálogo y mejoras de rendimiento.",
+        "audience": "ALL"
+      }
+    ]
+  }
+]

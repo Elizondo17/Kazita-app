@@ -89,6 +89,15 @@ import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.resolveSocialStockBadgeText
 import com.example.data.model.StartScreenOption
+import com.example.data.model.RemoteVersionParser
+import com.example.data.model.WhatsNewAudience
+import com.example.data.model.WhatsNewDestination
+import com.example.data.model.WhatsNewEntry
+import com.example.data.model.WhatsNewParser
+import com.example.data.model.WhatsNewVersion
+import com.example.data.model.buildWhatsNewPreviewPresentation
+import com.example.data.model.evaluateWhatsNewPresentation
+import com.example.data.model.filterWhatsNewHistoryForRole
 import com.example.data.model.isValidEditableMemberName
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.suggestDiscountCodeFromStoreName
@@ -2866,5 +2875,829 @@ class KazitaAppTest {
         assertFalse(reactMsg.contains("Vendedor", ignoreCase = true))
         assertFalse(reactMsg.contains("costo", ignoreCase = true))
     }
+
+    @Test
+    fun partH_collagePagingAspectQrWatermarksAndKazitaBrandVisibility() {
+        // 1) Collage chunking (7 products in 2x2 -> 2 pages; 40 capped at 36)
+        val prods40 = (1..40).map { idx ->
+            KazitaProduct(
+                id = "coll_$idx",
+                storeId = "st_h",
+                name = "Artículo Collage $idx",
+                salePrice = 10000.0 + idx * 500.0,
+                stock = if (idx == 7) 0 else if (idx == 3) 2 else 10,
+                minStock = 3,
+                allowPreOrderWithoutStock = false,
+                offer = if (idx == 2) ProductOffer(type = ProductOfferType.PERCENT.name, value = 25.0) else null
+            )
+        }
+        val fixed2x2Pages = com.example.data.model.chunkCollagePages(
+            products = prods40.take(7),
+            format = SocialPostFormat.SQUARE_1_1,
+            chosenOption = com.example.data.model.SocialPostGridOption.GRID_2X2
+        )
+        assertEquals(2, fixed2x2Pages.size)
+        assertEquals(4, fixed2x2Pages[0].size)
+        assertEquals(3, fixed2x2Pages[1].size)
+
+        val cappedPages = com.example.data.model.chunkCollagePages(
+            products = prods40,
+            format = SocialPostFormat.STORY_9_16,
+            chosenOption = com.example.data.model.SocialPostGridOption.AUTO
+        )
+        assertEquals(com.example.data.model.MAX_SOCIAL_POST_PRODUCTS, cappedPages.sumOf { it.size })
+
+        // 2) Collage grid auto-selection, gentle format hint, and cell aspect ratio in [0.80, 1.0]
+        assertNotNull(
+            com.example.data.model.recommendGridFormatHint(
+                com.example.data.model.SocialPostGridOption.GRID_3X2,
+                SocialPostFormat.STORY_9_16
+            )
+        )
+        assertNull(
+            com.example.data.model.recommendGridFormatHint(
+                com.example.data.model.SocialPostGridOption.AUTO,
+                SocialPostFormat.STORY_9_16
+            )
+        )
+        SocialPostFormat.entries.forEach { fmt ->
+            val spec = com.example.data.model.resolveCollageGridForPage(
+                itemCount = 6,
+                format = fmt,
+                chosenOption = com.example.data.model.SocialPostGridOption.AUTO
+            )
+            val frame = com.example.data.model.computeCollageFrame(
+                availWidth = fmt.widthPx - 88f,
+                availHeight = fmt.heightPx - 460f,
+                cols = spec.columns,
+                rows = spec.rows
+            )
+            val aspect = frame.cellWidth / frame.cellHeight
+            assertTrue("Expected cell aspect in 0.79..1.01 but got $aspect", aspect in 0.79f..1.01f)
+        }
+
+        // 3) Watermark collision avoidance
+        assertEquals(
+            com.example.data.model.WatermarkCorner.TOP_RIGHT,
+            com.example.data.model.chooseWatermarkCorner(
+                hasStockTopLeft = true,
+                hasOfferTopRight = false,
+                hasPriceBottomRight = true,
+                hasNameBottom = true
+            )
+        )
+        assertEquals(
+            com.example.data.model.WatermarkCorner.TOP_LEFT,
+            com.example.data.model.chooseWatermarkCorner(
+                hasStockTopLeft = false,
+                hasOfferTopRight = true,
+                hasPriceBottomRight = true,
+                hasNameBottom = true
+            )
+        )
+        assertEquals(
+            com.example.data.model.WatermarkCorner.BOTTOM_LEFT,
+            com.example.data.model.chooseWatermarkCorner(
+                hasStockTopLeft = true,
+                hasOfferTopRight = true,
+                hasPriceBottomRight = true,
+                hasNameBottom = false
+            )
+        )
+
+        // 4) QR decodability via ZXing QRCodeReader
+        val catalogUrl = "https://leonelizondo16.github.io/Kazita/catalogo.html?tienda=MS4K9R"
+        val qrBmp = SocialPostGenerator.createQrCodeBitmap(catalogUrl, sizePx = 200)!!
+        val pixels = IntArray(qrBmp.width * qrBmp.height)
+        qrBmp.getPixels(pixels, 0, qrBmp.width, 0, 0, qrBmp.width, qrBmp.height)
+        val zxingBitmap = com.google.zxing.BinaryBitmap(
+            com.google.zxing.common.HybridBinarizer(
+                com.google.zxing.RGBLuminanceSource(qrBmp.width, qrBmp.height, pixels)
+            )
+        )
+        val decodedQr = com.google.zxing.qrcode.QRCodeReader().decode(zxingBitmap)
+        assertEquals(catalogUrl, decodedQr.text)
+        qrBmp.recycle()
+
+        // 5) Collage bitmap generation with leftover brand cell, 3 price styles, and DataStore round-trip
+        val store = StoreSummary(id = "st_h", name = "Moda Sur", storeCode = "MS4K9R", kazitaBrandHidden = false)
+        val collagePrefs = SocialPostPreferences(
+            formatName = SocialPostFormat.STORY_9_16.name,
+            gridOptionName = com.example.data.model.SocialPostGridOption.GRID_2X4.name,
+            showNames = true,
+            showPrices = true,
+            priceTagStyleName = com.example.data.model.SocialPriceTagStyle.TAG.name,
+            photoFramingName = com.example.data.model.SocialPhotoFraming.FIT.name,
+            includeQr = true,
+            watermarkEnabled = true,
+            watermarkSizeName = com.example.data.model.SocialWatermarkSize.MEDIUM.name,
+            watermarkOpacity = 0.65f,
+            diagonalWatermark = true,
+            fillEmptyWithBrand = true
+        )
+        val bitmaps = runBlocking {
+            SocialPostGenerator.generateSocialPostBitmaps(
+                context = app,
+                request = SocialPostRenderRequest(
+                    store = store,
+                    products = prods40.take(7),
+                    prefs = collagePrefs,
+                    catalogUrl = catalogUrl,
+                    contactWhatsapp = "+5491155551234"
+                )
+            )
+        }
+        assertEquals(1, bitmaps.size)
+        assertEquals(1080, bitmaps[0].width)
+        assertEquals(1920, bitmaps[0].height)
+        bitmaps[0].recycle()
+
+        viewModel.updateSocialPostPreferences(collagePrefs)
+        var reloaded = SocialPostPreferences()
+        val deadlineMs = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            ShadowLooper.idleMainLooper()
+            val reader = Thread {
+                reloaded = runBlocking { KazitaUserPreferencesDataStore(app).loadSocialPostPreferences() }
+            }
+            reader.start()
+            reader.join(500L)
+            if (reloaded.gridOptionName == com.example.data.model.SocialPostGridOption.GRID_2X4.name) break
+            Thread.sleep(25L)
+        }
+        assertEquals(com.example.data.model.SocialPostGridOption.GRID_2X4.name, reloaded.gridOptionName)
+        assertEquals(com.example.data.model.SocialPriceTagStyle.TAG.name, reloaded.priceTagStyleName)
+        assertEquals(com.example.data.model.SocialPhotoFraming.FIT.name, reloaded.photoFramingName)
+        assertEquals(com.example.data.model.SocialWatermarkSize.MEDIUM.name, reloaded.watermarkSizeName)
+        assertTrue(reloaded.diagonalWatermark)
+        assertTrue(reloaded.fillEmptyWithBrand)
+
+        // 6) Superuser-only kazitaBrandHidden toggle + PDF propagation
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.setStoreKazitaBrandHidden(modaId, true))
+        assertFalse(viewModel.activeStore.value?.kazitaBrandHidden ?: true)
+
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.setStoreKazitaBrandHidden(modaId, true))
+        assertTrue(viewModel.stores.value.first { it.id == modaId }.kazitaBrandHidden)
+
+        val receiptPdf = SaleReceiptGenerator.generateReceiptPdf(
+            context = app,
+            sale = KazitaSale(
+                id = "rec_brand_test",
+                storeId = modaId,
+                itemsSummary = "1 x Remera",
+                totalAmount = 12000.0
+            ),
+            storeName = "Moda Sur",
+            kazitaBrandHidden = true
+        )
+        assertTrue(receiptPdf.exists() && receiptPdf.length() > 100L)
+    }
+
+    @Test
+    fun partG_cleanupPreOrdersAndIncompleteSales() {
+        val nowMs = 1_740_000_000_000L
+
+        // 1) Pure pre-order filtering excludes ENTREGADO, respects age + onlyWithoutDeposit + search query
+        val poOldNoDep = com.example.data.model.KazitaPreOrder(
+            id = "po_old_nodep",
+            storeId = "s1",
+            productName = "Gorra Negra",
+            customerName = "Ana",
+            depositAmount = 0.0,
+            statusRaw = PreOrderStatus.PENDIENTE_SENA.name,
+            createdAtMs = nowMs - 35L * MILLIS_PER_DAY
+        )
+        val poMidDep = com.example.data.model.KazitaPreOrder(
+            id = "po_mid_dep",
+            storeId = "s1",
+            productName = "Buzo Gris",
+            customerName = "Luis",
+            depositAmount = 5000.0,
+            statusRaw = PreOrderStatus.SENADO_EN_CONSULTA.name,
+            createdAtMs = nowMs - 10L * MILLIS_PER_DAY
+        )
+        val poDelivered = com.example.data.model.KazitaPreOrder(
+            id = "po_deliv",
+            storeId = "s1",
+            productName = "Campera Vieja",
+            customerName = "Sofía",
+            depositAmount = 8000.0,
+            statusRaw = PreOrderStatus.ENTREGADO.name,
+            createdAtMs = nowMs - 70L * MILLIS_PER_DAY
+        )
+        val allPo = listOf(poOldNoDep, poMidDep, poDelivered)
+
+        assertEquals(
+            listOf("po_old_nodep", "po_mid_dep"),
+            com.example.data.model.filterUnsoldPreOrdersForCleanup(allPo, nowMs = nowMs).map { it.id }
+        )
+        assertEquals(
+            listOf("po_old_nodep"),
+            com.example.data.model.filterUnsoldPreOrdersForCleanup(
+                allPo,
+                ageFilter = com.example.data.model.PreOrderCleanupAgeFilter.DAYS_30,
+                onlyWithoutDeposit = true,
+                nowMs = nowMs
+            ).map { it.id }
+        )
+        assertEquals(
+            listOf("po_mid_dep"),
+            com.example.data.model.filterUnsoldPreOrdersForCleanup(
+                allPo,
+                query = "buzo",
+                nowMs = nowMs
+            ).map { it.id }
+        )
+
+        // 2) Incomplete sales classification: FAILED_OFFLINE -> BROKEN_OR_EMPTY; ON_CREDIT_BALANCE only when opted-in & never preselected
+        val offlineRec = PendingOfflineSaleRecord(
+            localId = "off_1",
+            storeId = "s1",
+            lines = listOf(PendingOfflineSaleLine("p1", "Remera", 1, 10000.0, 1500.0)),
+            totalAmount = 10000.0,
+            errorMessage = "Sin conexión",
+            createdAtMs = nowMs - 5_000L
+        )
+        val brokenSale = KazitaSale(
+            id = "sale_broken",
+            storeId = "s1",
+            itemsSummary = "",
+            lineItems = emptyList(),
+            totalAmount = 0.0,
+            sellerEmail = "",
+            sellerName = "",
+            createdAtMs = nowMs - 3_000L
+        )
+        val creditSale = KazitaSale(
+            id = "sale_credit",
+            storeId = "s1",
+            sellerEmail = "s@gmail.com",
+            sellerName = "Camila",
+            itemsSummary = "1x Jean",
+            lineItems = listOf(SaleReceiptLine("p2", "Jean", 1, 22000.0, 22000.0)),
+            totalAmount = 22000.0,
+            paymentStatusRaw = SalePaymentStatus.PARCIAL.name,
+            amountPaid = 10000.0,
+            balancePending = 12000.0,
+            createdAtMs = nowMs - 1_000L
+        )
+        val paidSale = creditSale.copy(
+            id = "sale_paid",
+            paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+            amountPaid = 22000.0,
+            balancePending = 0.0
+        )
+
+        val defaultCandidates = com.example.data.model.classifySalesForCleanup(
+            sales = listOf(brokenSale, creditSale, paidSale),
+            failedOfflineSales = listOf(offlineRec),
+            includeOnCreditBalanceSales = false
+        )
+        assertEquals(
+            listOf("offline:off_1", "sale:sale_broken"),
+            defaultCandidates.map { it.id }
+        )
+        assertTrue(defaultCandidates.all { it.isSafeToPreselect })
+
+        val withCreditCandidates = com.example.data.model.classifySalesForCleanup(
+            sales = listOf(brokenSale, creditSale, paidSale),
+            failedOfflineSales = listOf(offlineRec),
+            includeOnCreditBalanceSales = true
+        )
+        assertEquals(
+            listOf("offline:off_1", "sale:sale_broken", "sale:sale_credit"),
+            withCreditCandidates.map { it.id }
+        )
+        assertFalse(withCreditCandidates.last().isSafeToPreselect)
+
+        // 3) Chunking >400 ops, >10 typed ELIMINAR guard, and <=300 char audit summary
+        assertFalse(com.example.data.model.requiresTypedCleanupConfirmation(10))
+        assertTrue(com.example.data.model.requiresTypedCleanupConfirmation(11))
+        assertFalse(com.example.data.model.isValidCleanupConfirmationText("eliminar"))
+        assertTrue(com.example.data.model.isValidCleanupConfirmationText(" ELIMINAR "))
+
+        val chunks = com.example.data.model.chunkCleanupItemsByOpCost(
+            items = (1..25).toList(),
+            opCostOf = { 25 },
+            maxOpsPerBatch = 380
+        )
+        assertTrue(chunks.size >= 2)
+        assertTrue(chunks.all { it.estimatedOps <= 380 })
+        assertEquals(25, chunks.sumOf { it.items.size })
+
+        val longSummary = com.example.data.model.buildCleanupAuditSummary(
+            deletedPreOrdersCount = 12,
+            deletedSalesCount = 8,
+            deletedOfflineSalesCount = 2,
+            depositsTotal = 15000.0,
+            depositDisposition = com.example.data.model.PreOrderDepositDisposition.RETURN_TO_CLIENT,
+            stockReturned = true,
+            actorEmail = "duena." + "a".repeat(320) + "@gmail.com"
+        )
+        assertTrue(longSummary.length <= 300)
+        assertTrue(longSummary.contains("señas devueltas"))
+        assertTrue(longSummary.contains("devolución de stock"))
+
+        // 4) ViewModel role guards, stock return vs no-return, client stats decrement, cash movements & audits
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(viewModel.openCashRegister(5000.0))
+        ShadowLooper.idleMainLooper()
+
+        val product = viewModel.activeStoreProducts.value.first { it.stock >= 5 }
+        val seller = viewModel.activeStoreMembers.value.first()
+        val clientId = viewModel.saveClientAndReturnId(null, "Valentina Gómez", "+5491155550001", "")!!
+        ShadowLooper.idleMainLooper()
+
+        // Create 2 pre-orders with deposits
+        val po1 = viewModel.createPreOrderFromOutOfStock(
+            product = product.copy(allowPreOrderWithoutStock = true, stock = 0),
+            quantity = 1,
+            customerName = "Cliente Uno",
+            customerPhone = "+5491144441111",
+            depositAmount = 3000.0,
+            seller = seller
+        )!!
+        val po2 = viewModel.createPreOrderFromOutOfStock(
+            product = product.copy(allowPreOrderWithoutStock = true, stock = 0),
+            quantity = 1,
+            customerName = "Cliente Dos",
+            customerPhone = "+5491144442222",
+            depositAmount = 4000.0,
+            seller = seller
+        )!!
+        ShadowLooper.idleMainLooper()
+
+        // Complete 2 partial sales for Valentina (stock goes down by 2 total)
+        val stockBeforeSales = viewModel.activeStoreProducts.value.first { it.id == product.id }.stock
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(product, 1)),
+                sellerId = seller.id,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                paymentStatus = SalePaymentStatus.PARCIAL,
+                amountPaidInput = 1000.0,
+                clientId = clientId
+            )
+        )
+        val saleReturnStock = viewModel.lastCompletedSale.value!!
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(product, 1)),
+                sellerId = seller.id,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                paymentStatus = SalePaymentStatus.PARCIAL,
+                amountPaidInput = 1000.0,
+                clientId = clientId
+            )
+        )
+        val saleKeepStock = viewModel.lastCompletedSale.value!!
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(stockBeforeSales - 2, viewModel.activeStoreProducts.value.first { it.id == product.id }.stock)
+        val clientAfterSales = viewModel.activeStoreClients.value.first { it.id == clientId }
+        assertEquals(2, clientAfterSales.purchaseCount)
+
+        // Create a failed offline sale as well
+        viewModel.setOfflineForTesting(true)
+        viewModel.saleBatchCommitOverrideForTesting = { _, _ -> Result.failure(IllegalStateException("Error simulado")) }
+        viewModel.completeSale(cartLines = listOf(CartLineItem(product, 1)), sellerId = seller.id)
+        ShadowLooper.idleMainLooper()
+        viewModel.saleBatchCommitOverrideForTesting = null
+        viewModel.setOfflineForTesting(false)
+        val offlineId = viewModel.failedOfflineSales.value.first().localId
+
+        // SELLER is blocked from every cleanup entry point
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.deleteSinglePreOrder(po1.id))
+        assertFalse(viewModel.deleteSingleSale(saleReturnStock.id, returnStockToInventory = true))
+        assertFalse(
+            viewModel.cleanupPendingItems(
+                preOrderIds = listOf(po1.id),
+                cloudSaleIds = listOf(saleReturnStock.id),
+                failedOfflineSaleIds = listOf(offlineId)
+            )
+        )
+
+        // OWNER deletes po1 returning deposit (RETIRO) and po2 keeping deposit (INGRESO)
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            viewModel.deleteSinglePreOrder(
+                po1.id,
+                depositDisposition = com.example.data.model.PreOrderDepositDisposition.RETURN_TO_CLIENT
+            )
+        )
+        assertTrue(
+            viewModel.deleteSinglePreOrder(
+                po2.id,
+                depositDisposition = com.example.data.model.PreOrderDepositDisposition.KEEP_AS_INCOME
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStorePreOrders.value.any { it.id == po1.id || it.id == po2.id })
+        assertTrue(
+            viewModel.activeStoreCashMovements.value.any {
+                it.type == com.example.data.model.CashMovementType.RETIRO && it.amount == 3000.0
+            }
+        )
+        assertTrue(
+            viewModel.activeStoreCashMovements.value.any {
+                it.type == com.example.data.model.CashMovementType.INGRESO && it.amount == 4000.0
+            }
+        )
+
+        // Delivered pre-order CANNOT be deleted
+        val poDeliveredVm = viewModel.createPreOrderFromOutOfStock(
+            product = product.copy(allowPreOrderWithoutStock = true, stock = 0),
+            quantity = 1,
+            customerName = "Cliente Entregado",
+            customerPhone = "+5491144443333",
+            depositAmount = 2000.0,
+            seller = seller
+        )!!
+        viewModel.completePreOrderDelivery(poDeliveredVm.id)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.deleteSinglePreOrder(poDeliveredVm.id))
+
+        // Delete saleReturnStock WITH returnStockToInventory=true -> stock increments +1, client stats decrement
+        val stockBeforeDelete = viewModel.activeStoreProducts.value.first { it.id == product.id }.stock
+        assertTrue(viewModel.deleteSingleSale(saleReturnStock.id, returnStockToInventory = true))
+        ShadowLooper.idleMainLooper()
+        assertEquals(stockBeforeDelete + 1, viewModel.activeStoreProducts.value.first { it.id == product.id }.stock)
+        val clientMid = viewModel.activeStoreClients.value.first { it.id == clientId }
+        assertEquals(1, clientMid.purchaseCount)
+        assertEquals(
+            (clientAfterSales.creditBalance - saleReturnStock.resolvedBalancePending()).coerceAtLeast(0.0),
+            clientMid.creditBalance,
+            0.01
+        )
+
+        // Delete saleKeepStock WITH returnStockToInventory=false + failed offline sale -> stock unchanged, offline cleared, client stats clamped >=0
+        val stockAfterFirstDelete = viewModel.activeStoreProducts.value.first { it.id == product.id }.stock
+        assertTrue(
+            viewModel.cleanupPendingItems(
+                preOrderIds = emptyList(),
+                cloudSaleIds = listOf(saleKeepStock.id),
+                failedOfflineSaleIds = listOf(offlineId),
+                returnStockToInventory = false
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(stockAfterFirstDelete, viewModel.activeStoreProducts.value.first { it.id == product.id }.stock)
+        assertTrue(viewModel.failedOfflineSales.value.none { it.localId == offlineId })
+        val clientFinal = viewModel.activeStoreClients.value.first { it.id == clientId }
+        assertEquals(0, clientFinal.purchaseCount)
+        assertEquals(0.0, clientFinal.creditBalance, 0.01)
+        assertEquals(0.0, clientFinal.totalSpent, 0.01)
+        assertTrue(viewModel.pendingCleanupState.value is com.example.data.model.PendingCleanupState.Success)
+
+        // Audit logs recorded in both store audit logs and platform audit logs
+        assertTrue(viewModel.platformAuditLogs.value.any { it.actionType == "CLEANUP_PENDING_ITEMS" && it.targetId == modaId })
+        assertTrue(
+            KazitaLocalSandboxStore(app).loadSnapshot()?.auditLogs.orEmpty()
+                .any { it.storeId == modaId && it.actionType == "CLEANUP_PENDING_ITEMS" }
+        )
+    }
+
+    @Test
+    fun whatsNew_bundledAssetsAndRootFileMatchAndRespectLengthLimits() {
+        val assetVersions = WhatsNewParser.loadFromAssets(app)
+        assertTrue(assetVersions.isNotEmpty())
+        assertTrue(assetVersions.any { it.versionCode == BuildConfig.VERSION_CODE })
+
+        val rawAsset = app.assets.open("whats_new.json").bufferedReader().use { it.readText() }
+        val rootFile = listOf(File("whats_new.json"), File("../whats_new.json")).firstOrNull { it.exists() }
+        assertNotNull("Debe existir whats_new.json en la raíz del repo", rootFile)
+        val rootVersions = WhatsNewParser.parseVersions(rootFile!!.readText())
+        assertEquals(assetVersions, rootVersions)
+
+        val rawArray = org.json.JSONArray(rawAsset)
+        for (i in 0 until rawArray.length()) {
+            val entries = rawArray.getJSONObject(i).optJSONArray("entries") ?: continue
+            for (j in 0 until entries.length()) {
+                val e = entries.getJSONObject(j)
+                val title = e.getString("title")
+                val text = e.getString("text")
+                assertTrue("Título demasiado largo: $title", title.length in 1..40)
+                assertTrue("Texto demasiado largo: $text", text.length in 1..140)
+            }
+        }
+    }
+
+    @Test
+    fun whatsNew_freshInstallNeverShowsAndSeedsInstalledVersion() = runBlocking {
+        val versions = WhatsNewParser.loadFromAssets(app)
+        val outcome = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = null,
+            hasSeenOnboarding = false,
+            role = KazitaRole.OWNER
+        )
+        assertNull(outcome.presentation)
+        assertTrue(outcome.shouldSeedInstalledVersion)
+
+        val prefs = KazitaUserPreferencesDataStore(app)
+        prefs.clearAllForTesting()
+        viewModel.whatsNewVersionsOverrideForTesting = versions
+        viewModel.installedVersionOverrideForTesting = 7 to "1.5.1"
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+        // Fresh user (hasSeenOnboarding = false, lastSeen = null) must not get What's New sheet
+        viewModel.refreshWhatsNewForCurrentUserNow(bypassProtoSuppression = true)
+        ShadowLooper.idleMainLooper()
+        assertNull(viewModel.whatsNewSheetPresentation.value)
+        val uidKey = viewModel.sessionUser.value!!.uid
+        assertEquals(7, prefs.loadLastSeenWhatsNewVersionCode(uidKey))
+    }
+
+    @Test
+    fun whatsNew_singleVersionUpdateFiltersByRole() {
+        val versions = WhatsNewParser.loadFromAssets(app)
+
+        val ownerRes = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = 6,
+            hasSeenOnboarding = true,
+            role = KazitaRole.OWNER
+        ).presentation
+        assertNotNull(ownerRes)
+        assertTrue(ownerRes!!.entries.any { it.title == "Publicaciones en collage" })
+        assertTrue(ownerRes.entries.any { it.title == "Limpiar pendientes" })
+        assertFalse(ownerRes.entries.any { it.audience == WhatsNewAudience.SUPERUSER })
+
+        val sellerRes = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = 6,
+            hasSeenOnboarding = true,
+            role = KazitaRole.SELLER
+        ).presentation
+        assertNotNull(sellerRes)
+        assertEquals(listOf("Publicaciones en collage"), sellerRes!!.entries.map { it.title })
+
+        val superuserRes = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = 6,
+            hasSeenOnboarding = true,
+            role = KazitaRole.SUPERUSER
+        ).presentation
+        assertNotNull(superuserRes)
+        assertTrue(superuserRes!!.entries.any { it.audience == WhatsNewAudience.SUPERUSER })
+        assertFalse(superuserRes.entries.any { it.audience == WhatsNewAudience.OWNER_ADMIN })
+    }
+
+    @Test
+    fun whatsNew_multiVersionSkipMergesMax3VersionsAndMax6CardsNewestFirst() {
+        val syntheticVersions = listOf(
+            WhatsNewVersion(
+                versionCode = 11,
+                versionName = "2.1.0",
+                fecha = "2026-12-20",
+                important = false,
+                entries = listOf(WhatsNewEntry(title = "Patch no importante", text = "No debe mostrarse"))
+            ),
+            WhatsNewVersion(
+                versionCode = 10,
+                versionName = "2.0.0",
+                fecha = "2026-12-18",
+                important = true,
+                entries = listOf(
+                    WhatsNewEntry(title = "V10 Card 1", text = "Texto 10-1"),
+                    WhatsNewEntry(title = "V10 Card 2", text = "Texto 10-2"),
+                    WhatsNewEntry(title = "V10 Card 3", text = "Texto 10-3")
+                )
+            ),
+            WhatsNewVersion(
+                versionCode = 9,
+                versionName = "1.9.0",
+                fecha = "2026-12-15",
+                important = true,
+                entries = listOf(
+                    WhatsNewEntry(title = "V9 Card 1", text = "Texto 9-1"),
+                    WhatsNewEntry(title = "V9 Card 2", text = "Texto 9-2"),
+                    WhatsNewEntry(title = "V9 Card 3", text = "Texto 9-3")
+                )
+            ),
+            WhatsNewVersion(
+                versionCode = 8,
+                versionName = "1.8.0",
+                fecha = "2026-12-10",
+                important = true,
+                entries = listOf(
+                    WhatsNewEntry(title = "V8 Card 1", text = "Texto 8-1")
+                )
+            ),
+            WhatsNewVersion(
+                versionCode = 7,
+                versionName = "1.7.0",
+                fecha = "2026-12-05",
+                important = true,
+                entries = listOf(
+                    WhatsNewEntry(title = "V7 Card 1", text = "Texto 7-1")
+                )
+            )
+        )
+
+        val outcome6 = evaluateWhatsNewPresentation(
+            versions = syntheticVersions,
+            installedVersionCode = 11,
+            installedVersionName = "2.1.0",
+            lastSeenVersionCode = 5,
+            hasSeenOnboarding = true,
+            role = KazitaRole.OWNER
+        )
+        assertNotNull(outcome6.presentation)
+        assertEquals(6, outcome6.presentation!!.entries.size)
+        assertEquals(
+            listOf("V10 Card 1", "V10 Card 2", "V10 Card 3", "V9 Card 1", "V9 Card 2", "V9 Card 3"),
+            outcome6.presentation!!.entries.map { it.title }
+        )
+
+        val compactVersions = listOf(
+            WhatsNewVersion(10, "2.0.0", "2026-12-18", true, listOf(WhatsNewEntry(title = "V10", text = "A"))),
+            WhatsNewVersion(9, "1.9.0", "2026-12-15", true, listOf(WhatsNewEntry(title = "V9", text = "B"))),
+            WhatsNewVersion(8, "1.8.0", "2026-12-10", true, listOf(WhatsNewEntry(title = "V8", text = "C"))),
+            WhatsNewVersion(7, "1.7.0", "2026-12-05", true, listOf(WhatsNewEntry(title = "V7", text = "D")))
+        )
+        val outcome3Versions = evaluateWhatsNewPresentation(
+            versions = compactVersions,
+            installedVersionCode = 10,
+            installedVersionName = "2.0.0",
+            lastSeenVersionCode = 5,
+            hasSeenOnboarding = true,
+            role = KazitaRole.SELLER
+        ).presentation!!
+        assertEquals(listOf("V10", "V9", "V8"), outcome3Versions.entries.map { it.title })
+        assertEquals(listOf(10, 9, 8), outcome3Versions.includedVersions.map { it.versionCode })
+    }
+
+    @Test
+    fun whatsNew_nonImportantOrNoMatchingEntriesShowsNothing() {
+        val nonImportant = listOf(
+            WhatsNewVersion(8, "1.8.0", "2026-12-10", important = false, entries = listOf(WhatsNewEntry(title = "Fix", text = "Bugfix")))
+        )
+        val outcome1 = evaluateWhatsNewPresentation(
+            versions = nonImportant,
+            installedVersionCode = 8,
+            installedVersionName = "1.8.0",
+            lastSeenVersionCode = 7,
+            hasSeenOnboarding = true,
+            role = KazitaRole.OWNER
+        )
+        assertNull(outcome1.presentation)
+        assertFalse(outcome1.shouldSeedInstalledVersion)
+
+        val superuserOnly = listOf(
+            WhatsNewVersion(8, "1.8.0", "2026-12-10", important = true, entries = listOf(WhatsNewEntry(title = "Panel", text = "Solo SU", audience = WhatsNewAudience.SUPERUSER)))
+        )
+        val outcome2 = evaluateWhatsNewPresentation(
+            versions = superuserOnly,
+            installedVersionCode = 8,
+            installedVersionName = "1.8.0",
+            lastSeenVersionCode = 7,
+            hasSeenOnboarding = true,
+            role = KazitaRole.SELLER
+        )
+        assertNull(outcome2.presentation)
+        assertTrue(filterWhatsNewHistoryForRole(superuserOnly, KazitaRole.SELLER).isEmpty())
+    }
+
+    @Test
+    fun whatsNew_distinctUsersOnSamePhoneHaveIndependentSeenStateAndReset() = runBlocking {
+        val prefs = KazitaUserPreferencesDataStore(app)
+        prefs.clearAllForTesting()
+        val versions = WhatsNewParser.loadFromAssets(app)
+
+        // User A saw onboarding and v7
+        prefs.markOnboardingSeen("user_a")
+        prefs.saveLastSeenWhatsNewVersionCode("user_a", 7)
+
+        // User B saw onboarding on v5 and has not seen v6/v7 yet
+        prefs.markOnboardingSeen("user_b")
+        prefs.saveLastSeenWhatsNewVersionCode("user_b", 5)
+
+        val userAOutcome = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_a"),
+            hasSeenOnboarding = prefs.hasSeenOnboarding("user_a"),
+            role = KazitaRole.OWNER
+        )
+        val userBOutcome = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_b"),
+            hasSeenOnboarding = prefs.hasSeenOnboarding("user_b"),
+            role = KazitaRole.SELLER
+        )
+        assertNull(userAOutcome.presentation)
+        assertNotNull(userBOutcome.presentation)
+
+        // Resetting all WhatsNew seen markers brings both back to 0 without erasing onboarding
+        prefs.resetAllWhatsNewSeenVersions("user_a")
+        assertEquals(0, prefs.loadLastSeenWhatsNewVersionCode("user_a"))
+        assertEquals(0, prefs.loadLastSeenWhatsNewVersionCode("user_b"))
+        assertTrue(prefs.hasSeenOnboarding("user_a"))
+    }
+
+    @Test
+    fun whatsNew_previewDoesNotMutatePersistedSeenState() = runBlocking {
+        val prefs = KazitaUserPreferencesDataStore(app)
+        prefs.clearAllForTesting()
+        viewModel.whatsNewVersionsOverrideForTesting = WhatsNewParser.loadFromAssets(app)
+        viewModel.installedVersionOverrideForTesting = 7 to "1.5.1"
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+
+        val suUid = viewModel.sessionUser.value!!.uid
+        prefs.markOnboardingSeen(suUid)
+        prefs.saveLastSeenWhatsNewVersionCode(suUid, 7)
+
+        viewModel.previewWhatsNewForRole(KazitaRole.SELLER)
+        ShadowLooper.idleMainLooper()
+        val preview = viewModel.whatsNewPreviewPresentation.value
+        assertNotNull(preview)
+        assertTrue(preview!!.isPreview)
+        assertEquals(KazitaRole.SELLER, preview.targetRole)
+        assertFalse(preview.entries.any { it.audience == WhatsNewAudience.OWNER_ADMIN })
+
+        viewModel.dismissWhatsNewPreview()
+        assertNull(viewModel.whatsNewPreviewPresentation.value)
+        assertEquals(7, prefs.loadLastSeenWhatsNewVersionCode(suUid))
+
+        // Helper pure function preview check
+        val directPreview = buildWhatsNewPreviewPresentation(
+            versions = WhatsNewParser.loadFromAssets(app),
+            installedVersionCode = 7,
+            installedVersionName = "1.5.1",
+            role = KazitaRole.OWNER
+        )
+        assertNotNull(directPreview)
+        assertTrue(directPreview!!.entries.any { it.destination == WhatsNewDestination.PRE_ORDERS })
+    }
+
+    @Test
+    fun remoteVersionParser_parsesWhatsNewAndDegradesGracefully() {
+        val withWhatsNew = RemoteVersionParser.parse(
+            """
+            {
+              "versionCode": 8,
+              "versionName": "1.6.0",
+              "date": "2026-12-20",
+              "notes": "Mejoras en collage",
+              "downloadUrl": "https://example.com/Kazita.apk",
+              "whatsNew": [
+                {
+                  "icon": "auto_awesome",
+                  "title": "Publicaciones en collage",
+                  "text": "Nuevo diseño en grilla",
+                  "audience": "ALL",
+                  "destination": "SOCIAL_POST"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertNotNull(withWhatsNew)
+        assertEquals(1, withWhatsNew!!.whatsNew.size)
+        assertEquals("Publicaciones en collage", withWhatsNew.whatsNew.first().title)
+
+        val legacyWithoutWhatsNew = RemoteVersionParser.parse(
+            """
+            {
+              "versionCode": 8,
+              "versionName": "1.6.0",
+              "notes": "Solo texto"
+            }
+            """.trimIndent()
+        )
+        assertNotNull(legacyWithoutWhatsNew)
+        assertTrue(legacyWithoutWhatsNew!!.whatsNew.isEmpty())
+        assertEquals("Solo texto", legacyWithoutWhatsNew.notes)
+
+        assertNull(RemoteVersionParser.parse("{json roto"))
+        assertNull(RemoteVersionParser.parse(""))
+    }
 }
+
+
+
 

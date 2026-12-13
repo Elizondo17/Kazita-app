@@ -61,6 +61,7 @@ import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.MAX_DELETE_BATCH_OPS
+import com.example.data.model.chunkCleanupItemsByOpCost
 import com.example.data.model.emailToClaimDocId
 import com.example.data.model.executeStagedBatchDeletes
 import com.example.data.model.extractAttendantFirstName
@@ -788,19 +789,26 @@ class KazitaFirestoreRepository(context: Context) {
             requireUserId()
             val cleanEmail = normalizeGoogleEmail(userEmail)
             val baseCol = db.collection("stores").document(storeId).collection("sales")
-            var query: Query = baseCol
-                .whereGreaterThanOrEqualTo("createdAtMs", startMs)
-                .orderBy("createdAtMs", Query.Direction.DESCENDING)
-                .limit(limitCount.coerceIn(1L, 500L))
-            if (isSellerOnly) {
-                query = baseCol
+            val safeLimit = limitCount.coerceIn(1L, 500L)
+            val items = if (isSellerOnly) {
+                val snap = baseCol
                     .whereEqualTo("sellerEmail", cleanEmail)
+                    .limit(500L)
+                    .get()
+                    .await()
+                snap.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { it.createdAtMs >= startMs }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(safeLimit.toInt())
+            } else {
+                val snap = baseCol
                     .whereGreaterThanOrEqualTo("createdAtMs", startMs)
                     .orderBy("createdAtMs", Query.Direction.DESCENDING)
-                    .limit(limitCount.coerceIn(1L, 500L))
+                    .limit(safeLimit)
+                    .get()
+                    .await()
+                snap.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
-            val snap = query.get().await()
-            val items = snap.toObjects(KazitaSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             Result.success(items)
         } catch (e: CancellationException) {
             throw e
@@ -2044,6 +2052,7 @@ class KazitaFirestoreRepository(context: Context) {
             "primaryColorHex" to store.primaryColorHex,
             "accentColorHex" to store.accentColorHex,
             "useLogoColors" to store.useLogoColors,
+            "kazitaBrandHidden" to store.kazitaBrandHidden,
             "createdAtMs" to store.createdAtMs.coerceAtLeast(0L),
             "updatedAtMs" to store.updatedAtMs.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -3238,6 +3247,28 @@ class KazitaFirestoreRepository(context: Context) {
                     "primaryColorHex" to primaryColorHex,
                     "accentColorHex" to accentColorHex,
                     "useLogoColors" to useLogoColors,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    suspend fun updateStoreKazitaBrandHidden(
+        storeId: String,
+        hidden: Boolean
+    ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        return try {
+            requireUserId()
+            db.document(docPath).update(
+                mapOf(
+                    "kazitaBrandHidden" to hidden,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -6001,6 +6032,201 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Elimina encargos no vendidos y/o ventas incompletas en lotes seguros (`<= MAX_DELETE_BATCH_OPS` = 400 ops).
+     * Permite progreso incremental y reanudación desde el lote exacto si ocurre una falla parcial.
+     */
+    suspend fun deletePendingItemsInChunks(
+        storeId: String,
+        preOrders: List<KazitaPreOrder>,
+        sales: List<KazitaSale>,
+        returnStockToInventory: Boolean,
+        onProgress: (processedCount: Int, totalCount: Int, currentBatchIdx: Int, totalBatches: Int) -> Unit = { _, _, _, _ -> },
+        onChunkCommitted: suspend (
+            committedPreOrderIds: List<String>,
+            committedSaleIds: List<String>,
+            restoredProductQty: Map<String, Int>,
+            revertedClientDeltas: Map<String, Triple<Double, Int, Double>>
+        ) -> Unit = { _, _, _, _ -> }
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val totalItems = preOrders.size + sales.size
+        if (totalItems == 0) return Result.success(Unit)
+        return try {
+            requireUserId()
+            val preOrderChunks = preOrders.chunked(MAX_DELETE_BATCH_OPS)
+            val salePaymentRefsBySaleId = mutableMapOf<String, List<DocumentReference>>()
+            for (sale in sales) {
+                val paymentDocs = storeRef.collection("sales").document(sale.id)
+                    .collection("payments")
+                    .get()
+                    .await()
+                    .documents
+                salePaymentRefsBySaleId[sale.id] = paymentDocs.map { it.reference }
+            }
+
+            // Si alguna venta supera 350 pagos en subcolección, borramos el excedente primero en chunks de 400
+            val excessPaymentChunks = mutableListOf<List<DocumentReference>>()
+            val remainingPaymentRefsBySaleId = mutableMapOf<String, List<DocumentReference>>()
+            for (sale in sales) {
+                val allRefs = salePaymentRefsBySaleId[sale.id].orEmpty()
+                if (allRefs.size > 350) {
+                    val tailCount = 350
+                    val excess = allRefs.dropLast(tailCount)
+                    excessPaymentChunks += excess.chunked(MAX_DELETE_BATCH_OPS)
+                    remainingPaymentRefsBySaleId[sale.id] = allRefs.takeLast(tailCount)
+                } else {
+                    remainingPaymentRefsBySaleId[sale.id] = allRefs
+                }
+            }
+
+            val saleChunks = chunkCleanupItemsByOpCost(
+                items = sales,
+                opCostOf = { sale ->
+                    val payCount = remainingPaymentRefsBySaleId[sale.id].orEmpty().size
+                    val prodCount = if (returnStockToInventory) {
+                        sale.resolvedLineItems().count { it.productId.isNotBlank() && it.quantity > 0 }
+                    } else 0
+                    val clientOps = if (sale.clientId.isNotBlank()) 1 else 0
+                    (1 + payCount + prodCount + clientOps).coerceAtLeast(1)
+                },
+                maxOpsPerBatch = 380
+            )
+
+            val totalBatches = (preOrderChunks.size + excessPaymentChunks.size + saleChunks.size).coerceAtLeast(1)
+            var processedCount = 0
+            var currentBatchIdx = 0
+
+            for (poChunk in preOrderChunks) {
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+                val batch = db.batch()
+                poChunk.forEach { po ->
+                    batch.delete(storeRef.collection("pre_orders").document(po.id))
+                }
+                batch.commit().await()
+                val committedIds = poChunk.map { it.id }
+                processedCount += committedIds.size
+                currentBatchIdx++
+                onChunkCommitted(committedIds, emptyList(), emptyMap(), emptyMap())
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+            }
+
+            for (payChunk in excessPaymentChunks) {
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+                val batch = db.batch()
+                payChunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+                currentBatchIdx++
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+            }
+
+            for (saleChunk in saleChunks) {
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+                val chunkSales = saleChunk.items
+                val nowMs = System.currentTimeMillis()
+                val productQtyToReturn = linkedMapOf<String, Int>()
+                val clientDeltas = linkedMapOf<String, Triple<Double, Int, Double>>()
+
+                chunkSales.forEach { sale ->
+                    if (returnStockToInventory) {
+                        sale.resolvedLineItems().forEach { line ->
+                            if (line.productId.isNotBlank() && line.quantity > 0) {
+                                productQtyToReturn[line.productId] =
+                                    (productQtyToReturn[line.productId] ?: 0) + line.quantity
+                            }
+                        }
+                    }
+                    if (sale.clientId.isNotBlank()) {
+                        val prev = clientDeltas[sale.clientId] ?: Triple(0.0, 0, 0.0)
+                        clientDeltas[sale.clientId] = Triple(
+                            prev.first + sale.resolvedBalancePending(),
+                            prev.second + 1,
+                            prev.third + sale.totalAmount.coerceAtLeast(0.0)
+                        )
+                    }
+                }
+
+                val productSnaps = mutableMapOf<String, DocumentSnapshot>()
+                for (pid in productQtyToReturn.keys) {
+                    productSnaps[pid] = storeRef.collection("products").document(pid).get().await()
+                }
+                val clientSnaps = mutableMapOf<String, DocumentSnapshot>()
+                for (cid in clientDeltas.keys) {
+                    clientSnaps[cid] = storeRef.collection("clients").document(cid).get().await()
+                }
+
+                val batch = db.batch()
+                chunkSales.forEach { sale ->
+                    remainingPaymentRefsBySaleId[sale.id].orEmpty().forEach { payRef ->
+                        batch.delete(payRef)
+                    }
+                    batch.delete(storeRef.collection("sales").document(sale.id))
+                }
+
+                val appliedProdDeltas = linkedMapOf<String, Int>()
+                if (returnStockToInventory) {
+                    productQtyToReturn.forEach { (pid, addQty) ->
+                        val snap = productSnaps[pid]
+                        if (snap != null && snap.exists() && addQty > 0) {
+                            val currentStock = (snap.getLong("stock") ?: 0L).toInt().coerceAtLeast(0)
+                            val nextStock = (currentStock + addQty).coerceIn(0, 1_000_000)
+                            if (nextStock > currentStock) {
+                                batch.update(
+                                    storeRef.collection("products").document(pid),
+                                    mapOf(
+                                        "stock" to nextStock,
+                                        "inStock" to (nextStock > 0),
+                                        "updatedAtMs" to nowMs,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                                appliedProdDeltas[pid] = nextStock - currentStock
+                            }
+                        }
+                    }
+                }
+
+                val appliedClientDeltas = linkedMapOf<String, Triple<Double, Int, Double>>()
+                clientDeltas.forEach { (cid, delta) ->
+                    val snap = clientSnaps[cid]
+                    if (snap != null && snap.exists()) {
+                        val currCredit = (snap.getDouble("creditBalance") ?: 0.0).coerceAtLeast(0.0)
+                        val currCount = (snap.getLong("purchaseCount") ?: 0L).toInt().coerceAtLeast(0)
+                        val currSpent = (snap.getDouble("totalSpent") ?: 0.0).coerceAtLeast(0.0)
+                        val newCredit = (currCredit - delta.first).coerceAtLeast(0.0)
+                        val newCount = (currCount - delta.second).coerceAtLeast(0)
+                        val newSpent = (currSpent - delta.third).coerceAtLeast(0.0)
+                        batch.update(
+                            storeRef.collection("clients").document(cid),
+                            mapOf(
+                                "creditBalance" to newCredit,
+                                "purchaseCount" to newCount,
+                                "totalSpent" to newSpent,
+                                "updatedAtMs" to nowMs,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        appliedClientDeltas[cid] = delta
+                    }
+                }
+
+                batch.commit().await()
+                val committedSaleIds = chunkSales.map { it.id }
+                processedCount += committedSaleIds.size
+                currentBatchIdx++
+                onChunkCommitted(emptyList(), committedSaleIds, appliedProdDeltas, appliedClientDeltas)
+                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, storeRef.path)
             Result.failure(e)
         }
     }

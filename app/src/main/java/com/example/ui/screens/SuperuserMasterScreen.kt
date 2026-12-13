@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
@@ -777,7 +778,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
                                         onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
                                         onManualDate = { manualDateStore = store },
-                                        onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                        onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                        onToggleKazitaBrandHidden = { hidden ->
+                                            viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        }
                                     )
                                 }
                             }
@@ -831,7 +835,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                     onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
                                     onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
                                     onManualDate = { manualDateStore = store },
-                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                    onToggleKazitaBrandHidden = { hidden ->
+                                        viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                    }
                                 )
                             }
                         }
@@ -884,7 +891,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                     onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
                                     onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
                                     onManualDate = { manualDateStore = store },
-                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() }
+                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                    onToggleKazitaBrandHidden = { hidden ->
+                                        viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                    }
                                 )
                             }
                         }
@@ -988,6 +998,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         superuserWhatsapp = superuserWhatsapp,
                         onSaveSuperuserWhatsapp = { phone -> viewModel.saveSuperuserWhatsapp(phone) },
                         current = announcements.firstOrNull { it.id == "current" } ?: announcements.firstOrNull(),
+                        onPreviewWhatsNewRole = { role -> viewModel.previewWhatsNewForRole(role) },
+                        onResetWhatsNewSeen = { viewModel.resetWhatsNewSeenForTesting() },
                         onPublish = { active, level, scope, targetStoreId, recName, recCode, minName, minCode, title, msg, url ->
                             viewModel.publishAppAnnouncement(
                                 active = active,
@@ -1150,7 +1162,8 @@ private fun StoreQuotaCard(
     onAdjustSellers: (Int) -> Unit,
     onAddDays: (Int) -> Unit,
     onManualDate: () -> Unit,
-    onOpenOwnStore: () -> Unit
+    onOpenOwnStore: () -> Unit,
+    onToggleKazitaBrandHidden: (Boolean) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val remainingDays = store.remainingDaysAt()
@@ -1769,6 +1782,52 @@ private fun StoreQuotaCard(
                 }
             }
 
+            if (isSuperuser) {
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.superuser_hide_kazita_brand_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                            Text(
+                                text = stringResource(R.string.superuser_hide_kazita_brand_hint),
+                                color = brand.textMuted,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp
+                            )
+                        }
+                        Switch(
+                            checked = store.kazitaBrandHidden,
+                            onCheckedChange = onToggleKazitaBrandHidden,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = CoralVibrant
+                            ),
+                            modifier = Modifier.testTag("store_hide_kazita_brand_${store.id}")
+                        )
+                    }
+                }
+            }
+
             if (isOwnStore) {
                 Button(
                     onClick = onOpenOwnStore,
@@ -2146,6 +2205,8 @@ private fun SuperuserAnnouncementConfigSection(
     superuserWhatsapp: String,
     onSaveSuperuserWhatsapp: (String) -> Unit,
     current: com.example.data.model.AppAnnouncementConfig?,
+    onPreviewWhatsNewRole: (KazitaRole) -> Unit,
+    onResetWhatsNewSeen: () -> Unit,
     onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -2354,6 +2415,107 @@ private fun SuperuserAnnouncementConfigSection(
                             .testTag("save_public_base_url_button")
                     ) {
                         Text("Guardar Enlace Global", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("superuser_test_whats_new_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = stringResource(R.string.superuser_test_whats_new_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.superuser_test_whats_new_subtitle),
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPreviewWhatsNewRole(KazitaRole.OWNER) },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("superuser_preview_whats_new_owner")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.superuser_test_whats_new_owner),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPreviewWhatsNewRole(KazitaRole.SELLER) },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("superuser_preview_whats_new_seller")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.superuser_test_whats_new_seller),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onPreviewWhatsNewRole(KazitaRole.SUPERUSER) },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("superuser_preview_whats_new_superuser")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.superuser_test_whats_new_superuser),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onResetWhatsNewSeen,
+                        border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("superuser_reset_whats_new_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = CoralVibrant, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.superuser_reset_whats_new_button),
+                            color = CoralVibrant,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

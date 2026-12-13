@@ -30,7 +30,8 @@ object SaleReceiptGenerator {
     fun generateReceiptPdf(
         context: Context,
         sale: KazitaSale,
-        storeName: String
+        storeName: String,
+        kazitaBrandHidden: Boolean = false
     ): File {
         val outDir = File(context.cacheDir, "receipt_pdfs").apply { mkdirs() }
         val shortCode = sale.shortReceiptCode()
@@ -50,9 +51,9 @@ object SaleReceiptGenerator {
         val extraClientHeight = if (sale.clientName.isNotBlank()) 20f else 0f
         val extraDiscountHeight = if (sale.discountAmount > 0.01) 18f else 0f
         val extraPendingHeight = if (pendingBalance > 0.01) 42f else 0f
-        val calculatedHeight = (290f + extraClientHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
+        val calculatedHeight = (306f + extraClientHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
             .toInt()
-            .coerceIn(380, 1400)
+            .coerceIn(390, 1420)
 
         val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#064E3B")
@@ -239,6 +240,20 @@ object SaleReceiptGenerator {
 
                 y += boxHeight + 22f
                 canvas.drawText("¡Gracias por tu compra en $cleanStore!", PAGE_WIDTH / 2f, y, footerPaint)
+                if (!kazitaBrandHidden) {
+                    val kazitaStampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(204, 15, 23, 42)
+                        textSize = 8.5f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        textAlign = Paint.Align.CENTER
+                    }
+                    canvas.drawText(
+                        context.getString(R.string.made_with_kazita_stamp),
+                        PAGE_WIDTH / 2f,
+                        y + 15f,
+                        kazitaStampPaint
+                    )
+                }
 
                 pdfDocument.finishPage(page)
                 FileOutputStream(outFile).use { fos ->
@@ -260,7 +275,9 @@ object SaleReceiptGenerator {
                 attendantFirst = attendantFirst,
                 lines = lines,
                 paidAmount = paidAmount,
-                pendingBalance = pendingBalance
+                pendingBalance = pendingBalance,
+                kazitaBrandHidden = kazitaBrandHidden,
+                kazitaStampLabel = context.getString(R.string.made_with_kazita_stamp)
             )
         }
         return outFile
@@ -274,7 +291,9 @@ object SaleReceiptGenerator {
         attendantFirst: String,
         lines: List<com.example.data.model.SaleReceiptLine>,
         paidAmount: Double,
-        pendingBalance: Double
+        pendingBalance: Double,
+        kazitaBrandHidden: Boolean,
+        kazitaStampLabel: String
     ) {
         val textLines = buildList {
             add(storeName)
@@ -297,6 +316,9 @@ object SaleReceiptGenerator {
                 add("Pagado: ${formatCurrency(paidAmount)} - Saldo: ${formatCurrency(pendingBalance)}")
             }
             add("Gracias por tu compra!")
+            if (!kazitaBrandHidden) {
+                add(kazitaStampLabel)
+            }
         }
         val contentStream = buildString {
             append("BT\n/F1 11 Tf\n36 760 Td\n16 TL\n")

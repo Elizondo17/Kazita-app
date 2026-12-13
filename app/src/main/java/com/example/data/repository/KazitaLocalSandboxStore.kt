@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
@@ -426,6 +427,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("primaryColorHex", st.primaryColorHex)
                     put("accentColorHex", st.accentColorHex)
                     put("useLogoColors", st.useLogoColors)
+                    put("kazitaBrandHidden", st.kazitaBrandHidden)
                     put("createdAtMs", st.createdAtMs)
                     put("updatedAtMs", st.updatedAtMs)
                 })
@@ -810,6 +812,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 primaryColorHex = o.optLong("primaryColorHex", 0xFF064E3B),
                 accentColorHex = o.optLong("accentColorHex", 0xFFF97316),
                 useLogoColors = o.optBoolean("useLogoColors", false),
+                kazitaBrandHidden = o.optBoolean("kazitaBrandHidden", false),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 updatedAtMs = o.optLong("updatedAtMs", 0L)
             )
@@ -1306,15 +1309,24 @@ class KazitaUserPreferencesDataStore(context: Context) {
             SocialPostPreferences(
                 formatName = o.optString("formatName", SocialPostFormat.STORY_9_16.name),
                 templateName = o.optString("templateName", SocialPostTemplate.CLASICA.name),
+                gridOptionName = o.optString("gridOptionName", com.example.data.model.SocialPostGridOption.AUTO.name),
                 headline = o.optString("headline", "Disponibles ahora"),
+                showNames = o.optBoolean("showNames", true),
                 showPrices = o.optBoolean("showPrices", true),
+                priceTagStyleName = o.optString("priceTagStyleName", com.example.data.model.SocialPriceTagStyle.TAG.name),
+                photoFramingName = o.optString("photoFramingName", com.example.data.model.SocialPhotoFraming.FILL.name),
                 stockDisplayName = o.optString("stockDisplayName", SocialStockDisplay.LAST_UNITS.name),
                 ctaText = o.optString("ctaText", "Consultá por WhatsApp 📲"),
                 includePhone = o.optBoolean("includePhone", true),
-                includeQr = o.optBoolean("includeQr", false),
+                includeQr = o.optBoolean("includeQr", true),
                 includeLink = o.optBoolean("includeLink", true),
                 promoValidity = o.optString("promoValidity", ""),
-                promoCodeNote = o.optString("promoCodeNote", "")
+                promoCodeNote = o.optString("promoCodeNote", ""),
+                watermarkEnabled = o.optBoolean("watermarkEnabled", true),
+                watermarkSizeName = o.optString("watermarkSizeName", com.example.data.model.SocialWatermarkSize.SMALL.name),
+                watermarkOpacity = o.optDouble("watermarkOpacity", 0.55).toFloat().coerceIn(0.30f, 0.80f),
+                diagonalWatermark = o.optBoolean("diagonalWatermark", false),
+                fillEmptyWithBrand = o.optBoolean("fillEmptyWithBrand", true)
             )
         }.getOrElse { SocialPostPreferences() }
     }
@@ -1323,8 +1335,12 @@ class KazitaUserPreferencesDataStore(context: Context) {
         val encoded = JSONObject().apply {
             put("formatName", sp.formatName)
             put("templateName", sp.templateName)
+            put("gridOptionName", sp.gridOptionName)
             put("headline", sp.headline)
+            put("showNames", sp.showNames)
             put("showPrices", sp.showPrices)
+            put("priceTagStyleName", sp.priceTagStyleName)
+            put("photoFramingName", sp.photoFramingName)
             put("stockDisplayName", sp.stockDisplayName)
             put("ctaText", sp.ctaText)
             put("includePhone", sp.includePhone)
@@ -1332,6 +1348,11 @@ class KazitaUserPreferencesDataStore(context: Context) {
             put("includeLink", sp.includeLink)
             put("promoValidity", sp.promoValidity)
             put("promoCodeNote", sp.promoCodeNote)
+            put("watermarkEnabled", sp.watermarkEnabled)
+            put("watermarkSizeName", sp.watermarkSizeName)
+            put("watermarkOpacity", sp.clampedWatermarkOpacity().toDouble())
+            put("diagonalWatermark", sp.diagonalWatermark)
+            put("fillEmptyWithBrand", sp.fillEmptyWithBrand)
         }.toString()
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[socialPostPrefsKey] = encoded
@@ -1363,6 +1384,34 @@ class KazitaUserPreferencesDataStore(context: Context) {
     suspend fun saveKeepDrawerVisible(uidOrEmail: String, visible: Boolean) {
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[keepDrawerVisibleKey(uidOrEmail)] = visible
+        }
+    }
+
+    private fun lastSeenWhatsNewVersionKey(uidOrEmail: String): Preferences.Key<Int> =
+        intPreferencesKey("whats_new_last_seen_${sanitizeKeyPart(uidOrEmail)}")
+
+    suspend fun loadLastSeenWhatsNewVersionCode(uidOrEmail: String): Int? {
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[lastSeenWhatsNewVersionKey(uidOrEmail)]
+    }
+
+    suspend fun saveLastSeenWhatsNewVersionCode(uidOrEmail: String, versionCode: Int) {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[lastSeenWhatsNewVersionKey(uidOrEmail)] = versionCode.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun resetAllWhatsNewSeenVersions(currentUidOrEmail: String = "") {
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            val keysToReset = prefs.asMap().keys
+                .filter { it.name.startsWith("whats_new_last_seen_") }
+            keysToReset.forEach { key ->
+                @Suppress("UNCHECKED_CAST")
+                prefs[key as Preferences.Key<Int>] = 0
+            }
+            if (currentUidOrEmail.isNotBlank()) {
+                prefs[lastSeenWhatsNewVersionKey(currentUidOrEmail)] = 0
+            }
         }
     }
 

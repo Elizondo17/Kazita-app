@@ -233,6 +233,7 @@ data class StoreSummary(
     val primaryColorHex: Long = KazitaPalettes.MODELO_5.primaryHex,
     val accentColorHex: Long = KazitaPalettes.MODELO_5.accentHex,
     val useLogoColors: Boolean = false,
+    val kazitaBrandHidden: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -1554,6 +1555,270 @@ fun computeGettingStartedChecklist(
     return GettingStartedChecklistState(steps = steps, isDismissed = isDismissed)
 }
 
+enum class WhatsNewAudience {
+    ALL,
+    OWNER_ADMIN,
+    SELLER,
+    SUPERUSER;
+
+    fun matchesRole(role: KazitaRole): Boolean = when (this) {
+        ALL -> true
+        OWNER_ADMIN -> role == KazitaRole.OWNER || role == KazitaRole.ADMIN
+        SELLER -> role == KazitaRole.SELLER
+        SUPERUSER -> role == KazitaRole.SUPERUSER
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): WhatsNewAudience =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ALL
+    }
+}
+
+enum class WhatsNewDestination {
+    NONE,
+    DASHBOARD,
+    NEW_SALE,
+    STOCK,
+    CATALOG,
+    PRE_ORDERS,
+    CLIENTS,
+    SOCIAL_POST,
+    ACCOUNTS_RECEIVABLE,
+    CLIENT_REACTIVATION,
+    DAILY_CLOSING,
+    EXPENSES_CASH,
+    DISCOUNT_CODES,
+    SETTINGS,
+    SUPERUSER_PANEL;
+
+    fun isAllowedFor(role: KazitaRole): Boolean = when (this) {
+        NONE -> false
+        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES -> role.isStoreManager
+        SUPERUSER_PANEL -> role == KazitaRole.SUPERUSER
+        NEW_SALE, STOCK, CATALOG, PRE_ORDERS, CLIENTS, SOCIAL_POST,
+        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, SETTINGS -> true
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): WhatsNewDestination {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isBlank()) return NONE
+            return entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: NONE
+        }
+    }
+}
+
+data class WhatsNewEntry(
+    val icon: String = "campaign",
+    val title: String = "",
+    val text: String = "",
+    val audience: WhatsNewAudience = WhatsNewAudience.ALL,
+    val destination: WhatsNewDestination = WhatsNewDestination.NONE
+)
+
+data class WhatsNewVersion(
+    val versionCode: Int = 0,
+    val versionName: String = "",
+    val fecha: String = "",
+    val important: Boolean = false,
+    val entries: List<WhatsNewEntry> = emptyList()
+)
+
+data class WhatsNewPresentation(
+    val installedVersionCode: Int,
+    val installedVersionName: String,
+    val entries: List<WhatsNewEntry>,
+    val includedVersions: List<WhatsNewVersion>,
+    val targetRole: KazitaRole,
+    val isPreview: Boolean = false
+)
+
+data class WhatsNewEvaluationOutcome(
+    val presentation: WhatsNewPresentation? = null,
+    val shouldSeedInstalledVersion: Boolean = false
+)
+
+object WhatsNewParser {
+    const val MAX_TITLE_LENGTH = 40
+    const val MAX_TEXT_LENGTH = 140
+    const val MAX_MERGED_VERSIONS = 3
+    const val MAX_CARDS = 6
+
+    fun parseEntriesArray(arr: org.json.JSONArray?): List<WhatsNewEntry> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<WhatsNewEntry>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val title = obj.optString("title", "").trim().take(MAX_TITLE_LENGTH)
+            val text = obj.optString("text", "").trim().take(MAX_TEXT_LENGTH)
+            if (title.isBlank() || text.isBlank()) continue
+            val icon = obj.optString("icon", "campaign").trim().ifBlank { "campaign" }
+            val audience = WhatsNewAudience.fromRaw(obj.optString("audience", "ALL"))
+            val destination = WhatsNewDestination.fromRaw(obj.optString("destination", ""))
+            list += WhatsNewEntry(
+                icon = icon,
+                title = title,
+                text = text,
+                audience = audience,
+                destination = destination
+            )
+        }
+        return list
+    }
+
+    fun parseVersions(rawJson: String?): List<WhatsNewVersion> {
+        val clean = rawJson?.trim().orEmpty()
+        if (clean.isBlank()) return emptyList()
+        return runCatching {
+            val array = if (clean.startsWith("[")) {
+                org.json.JSONArray(clean)
+            } else {
+                val root = org.json.JSONObject(clean)
+                root.optJSONArray("versions") ?: org.json.JSONArray()
+            }
+            val result = mutableListOf<WhatsNewVersion>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val versionCode = obj.optInt("versionCode", 0)
+                val versionName = obj.optString("versionName", "").trim()
+                if (versionCode <= 0 || versionName.isBlank()) continue
+                val fecha = obj.optString("fecha", "").ifBlank { obj.optString("date", "") }.trim()
+                val important = obj.optBoolean("important", false)
+                val entries = parseEntriesArray(obj.optJSONArray("entries"))
+                result += WhatsNewVersion(
+                    versionCode = versionCode,
+                    versionName = versionName,
+                    fecha = fecha,
+                    important = important,
+                    entries = entries
+                )
+            }
+            result.sortedByDescending { it.versionCode }
+        }.getOrDefault(emptyList())
+    }
+
+    fun loadFromAssets(context: android.content.Context, assetName: String = "whats_new.json"): List<WhatsNewVersion> {
+        val raw = runCatching {
+            context.assets.open(assetName).bufferedReader().use { it.readText() }
+        }.getOrNull()
+        return parseVersions(raw)
+    }
+}
+
+fun filterWhatsNewHistoryForRole(
+    versions: List<WhatsNewVersion>,
+    role: KazitaRole
+): List<WhatsNewVersion> = versions
+    .filter { it.important }
+    .sortedByDescending { it.versionCode }
+    .mapNotNull { ver ->
+        val filteredEntries = ver.entries.filter { it.audience.matchesRole(role) }
+        if (filteredEntries.isEmpty()) null else ver.copy(entries = filteredEntries)
+    }
+
+fun evaluateWhatsNewPresentation(
+    versions: List<WhatsNewVersion>,
+    installedVersionCode: Int,
+    installedVersionName: String,
+    lastSeenVersionCode: Int?,
+    hasSeenOnboarding: Boolean,
+    role: KazitaRole
+): WhatsNewEvaluationOutcome {
+    if (installedVersionCode <= 0) {
+        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+    }
+    // Instalación nueva: se muestra el onboarding inicial, nunca el cartel de novedades.
+    if (lastSeenVersionCode == null && !hasSeenOnboarding) {
+        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = true)
+    }
+
+    val baseline = lastSeenVersionCode ?: 0
+    if (installedVersionCode <= baseline) {
+        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+    }
+
+    val matchingVersions = versions
+        .asSequence()
+        .filter { it.important && it.versionCode in (baseline + 1)..installedVersionCode }
+        .sortedByDescending { it.versionCode }
+        .mapNotNull { ver ->
+            val roleEntries = ver.entries.filter { it.audience.matchesRole(role) }
+            if (roleEntries.isEmpty()) null else ver.copy(entries = roleEntries)
+        }
+        .take(WhatsNewParser.MAX_MERGED_VERSIONS)
+        .toList()
+
+    if (matchingVersions.isEmpty()) {
+        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+    }
+
+    val mergedCards = mutableListOf<WhatsNewEntry>()
+    val usedVersions = mutableListOf<WhatsNewVersion>()
+    for (ver in matchingVersions) {
+        if (mergedCards.size >= WhatsNewParser.MAX_CARDS) break
+        val remaining = WhatsNewParser.MAX_CARDS - mergedCards.size
+        val slice = ver.entries.take(remaining)
+        if (slice.isNotEmpty()) {
+            mergedCards += slice
+            usedVersions += ver.copy(entries = slice)
+        }
+    }
+
+    if (mergedCards.isEmpty()) {
+        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+    }
+
+    val displayVersionName = installedVersionName.trim().ifBlank {
+        usedVersions.firstOrNull()?.versionName.orEmpty().ifBlank { installedVersionCode.toString() }
+    }
+    return WhatsNewEvaluationOutcome(
+        presentation = WhatsNewPresentation(
+            installedVersionCode = installedVersionCode,
+            installedVersionName = displayVersionName,
+            entries = mergedCards,
+            includedVersions = usedVersions,
+            targetRole = role,
+            isPreview = false
+        ),
+        shouldSeedInstalledVersion = false
+    )
+}
+
+fun buildWhatsNewPreviewPresentation(
+    versions: List<WhatsNewVersion>,
+    installedVersionCode: Int,
+    installedVersionName: String,
+    role: KazitaRole
+): WhatsNewPresentation? {
+    val roleHistory = filterWhatsNewHistoryForRole(versions, role)
+        .filter { installedVersionCode <= 0 || it.versionCode <= installedVersionCode }
+        .take(WhatsNewParser.MAX_MERGED_VERSIONS)
+    if (roleHistory.isEmpty()) return null
+    val mergedCards = mutableListOf<WhatsNewEntry>()
+    val usedVersions = mutableListOf<WhatsNewVersion>()
+    for (ver in roleHistory) {
+        if (mergedCards.size >= WhatsNewParser.MAX_CARDS) break
+        val remaining = WhatsNewParser.MAX_CARDS - mergedCards.size
+        val slice = ver.entries.take(remaining)
+        if (slice.isNotEmpty()) {
+            mergedCards += slice
+            usedVersions += ver.copy(entries = slice)
+        }
+    }
+    if (mergedCards.isEmpty()) return null
+    val displayVersionName = installedVersionName.trim().ifBlank {
+        usedVersions.firstOrNull()?.versionName.orEmpty().ifBlank { installedVersionCode.toString() }
+    }
+    return WhatsNewPresentation(
+        installedVersionCode = installedVersionCode,
+        installedVersionName = displayVersionName,
+        entries = mergedCards,
+        includedVersions = usedVersions,
+        targetRole = role,
+        isPreview = true
+    )
+}
+
 const val VERSION_CHECK_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
 
 enum class VersionCheckStatus {
@@ -1568,7 +1833,8 @@ data class RemoteVersionInfo(
     val date: String = "",
     val notes: String = "",
     val minVersionCode: Int = 0,
-    val downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
+    val downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl(),
+    val whatsNew: List<WhatsNewEntry> = emptyList()
 )
 
 object RemoteVersionParser {
@@ -1587,13 +1853,15 @@ object RemoteVersionParser {
                 .ifBlank { obj.optString("url", "") }
                 .trim()
                 .ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+            val whatsNew = WhatsNewParser.parseEntriesArray(obj.optJSONArray("whatsNew"))
             RemoteVersionInfo(
                 versionCode = versionCode,
                 versionName = versionName,
                 date = date,
                 notes = notes,
                 minVersionCode = minVersionCode,
-                downloadUrl = downloadUrl
+                downloadUrl = downloadUrl,
+                whatsNew = whatsNew
             )
         }.getOrNull()
     }
@@ -2338,25 +2606,113 @@ enum class SocialStockDisplay(val label: String) {
     }
 }
 
+const val MAX_SOCIAL_POST_PRODUCTS = 36
+const val SOFT_WARN_SOCIAL_POST_PRODUCTS = 24
+
+enum class SocialPostGridOption(
+    val label: String,
+    val cols: Int,
+    val rows: Int
+) {
+    AUTO("Automático", 0, 0),
+    ONE_1X1("1", 1, 1),
+    TWO_2X1("2 lado", 2, 1),
+    TWO_1X2("2 apil.", 1, 2),
+    GRID_2X2("2x2", 2, 2),
+    GRID_3X2("3x2", 3, 2),
+    GRID_2X3("2x3", 2, 3),
+    GRID_3X3("3x3", 3, 3),
+    GRID_2X4("2x4", 2, 4),
+    GRID_3X4("3x4", 3, 4);
+
+    val capacity: Int get() = if (this == AUTO) 0 else cols * rows
+
+    companion object {
+        fun fromRaw(raw: String?): SocialPostGridOption =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class SocialPriceTagStyle(val label: String) {
+    TAG("Etiqueta"),
+    PILL("Píldora"),
+    CIRCLE("Sello redondo");
+
+    companion object {
+        fun fromRaw(raw: String?): SocialPriceTagStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: TAG
+    }
+}
+
+enum class SocialPhotoFraming(val label: String) {
+    FILL("Llenar"),
+    FIT("Entera");
+
+    companion object {
+        fun fromRaw(raw: String?): SocialPhotoFraming =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FILL
+    }
+}
+
+enum class SocialWatermarkSize(val label: String, val widthFraction: Float) {
+    SMALL("Pequeño", 0.14f),
+    MEDIUM("Mediano", 0.20f);
+
+    companion object {
+        fun fromRaw(raw: String?): SocialWatermarkSize =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SMALL
+    }
+}
+
+enum class WatermarkCorner {
+    TOP_RIGHT,
+    TOP_LEFT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT
+}
+
 data class SocialPostPreferences(
     val formatName: String = SocialPostFormat.STORY_9_16.name,
     val templateName: String = SocialPostTemplate.CLASICA.name,
+    val gridOptionName: String = SocialPostGridOption.AUTO.name,
     val headline: String = "Disponibles ahora",
+    val showNames: Boolean = true,
     val showPrices: Boolean = true,
+    val priceTagStyleName: String = SocialPriceTagStyle.TAG.name,
+    val photoFramingName: String = SocialPhotoFraming.FILL.name,
     val stockDisplayName: String = SocialStockDisplay.LAST_UNITS.name,
     val ctaText: String = "Consultá por WhatsApp 📲",
     val includePhone: Boolean = true,
-    val includeQr: Boolean = false,
+    val includeQr: Boolean = true,
     val includeLink: Boolean = true,
     val promoValidity: String = "",
-    val promoCodeNote: String = ""
+    val promoCodeNote: String = "",
+    val watermarkEnabled: Boolean = true,
+    val watermarkSizeName: String = SocialWatermarkSize.SMALL.name,
+    val watermarkOpacity: Float = 0.55f,
+    val diagonalWatermark: Boolean = false,
+    val fillEmptyWithBrand: Boolean = true
 ) {
     fun format(): SocialPostFormat = SocialPostFormat.fromRaw(formatName)
     fun template(): SocialPostTemplate = SocialPostTemplate.fromRaw(templateName)
+    fun gridOption(): SocialPostGridOption = SocialPostGridOption.fromRaw(gridOptionName)
+    fun priceTagStyle(): SocialPriceTagStyle = SocialPriceTagStyle.fromRaw(priceTagStyleName)
+    fun photoFraming(): SocialPhotoFraming = SocialPhotoFraming.fromRaw(photoFramingName)
     fun stockDisplay(): SocialStockDisplay = SocialStockDisplay.fromRaw(stockDisplayName)
+    fun watermarkSize(): SocialWatermarkSize = SocialWatermarkSize.fromRaw(watermarkSizeName)
+    fun clampedWatermarkOpacity(): Float = watermarkOpacity.coerceIn(0.30f, 0.80f)
 }
 
 data class SocialPostGridSpec(val columns: Int, val rows: Int)
+
+data class CollageLayoutFrame(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val cellWidth: Float,
+    val cellHeight: Float
+)
 
 fun computeSocialPostGridSpec(itemCount: Int): SocialPostGridSpec = when (itemCount.coerceIn(1, 9)) {
     1 -> SocialPostGridSpec(columns = 1, rows = 1)
@@ -2365,6 +2721,25 @@ fun computeSocialPostGridSpec(itemCount: Int): SocialPostGridSpec = when (itemCo
     4 -> SocialPostGridSpec(columns = 2, rows = 2)
     5, 6 -> SocialPostGridSpec(columns = 2, rows = 3)
     else -> SocialPostGridSpec(columns = 3, rows = 3)
+}
+
+fun resolveCollageGridForPage(
+    itemCount: Int,
+    format: SocialPostFormat,
+    chosenOption: SocialPostGridOption = SocialPostGridOption.AUTO
+): SocialPostGridSpec {
+    if (chosenOption != SocialPostGridOption.AUTO) {
+        return SocialPostGridSpec(columns = chosenOption.cols, rows = chosenOption.rows)
+    }
+    return when (itemCount.coerceIn(1, 12)) {
+        1 -> SocialPostGridSpec(1, 1)
+        2 -> if (format == SocialPostFormat.STORY_9_16) SocialPostGridSpec(1, 2) else SocialPostGridSpec(2, 1)
+        3, 4 -> SocialPostGridSpec(2, 2)
+        5, 6 -> if (format == SocialPostFormat.SQUARE_1_1) SocialPostGridSpec(3, 2) else SocialPostGridSpec(2, 3)
+        7, 8 -> if (format == SocialPostFormat.STORY_9_16) SocialPostGridSpec(2, 4) else SocialPostGridSpec(3, 3)
+        9 -> SocialPostGridSpec(3, 3)
+        else -> if (format == SocialPostFormat.STORY_9_16) SocialPostGridSpec(3, 4) else SocialPostGridSpec(3, 3)
+    }
 }
 
 fun chunkSocialPostPages(
@@ -2380,15 +2755,112 @@ fun chunkSocialPostPages(
     return capped.chunked(perPage)
 }
 
+fun chunkCollagePages(
+    products: List<KazitaProduct>,
+    format: SocialPostFormat,
+    chosenOption: SocialPostGridOption,
+    maxTotal: Int = MAX_SOCIAL_POST_PRODUCTS
+): List<List<KazitaProduct>> {
+    val capped = products.take(maxTotal.coerceAtLeast(1))
+    if (capped.isEmpty()) return emptyList()
+    if (chosenOption != SocialPostGridOption.AUTO) {
+        return capped.chunked(chosenOption.capacity.coerceAtLeast(1))
+    }
+    val maxAutoPerPage = if (format == SocialPostFormat.STORY_9_16) 12 else 9
+    if (capped.size <= maxAutoPerPage) return listOf(capped)
+    val pageCount = (capped.size + maxAutoPerPage - 1) / maxAutoPerPage
+    val perPage = (capped.size + pageCount - 1) / pageCount
+    return capped.chunked(perPage)
+}
+
+fun recommendGridFormatHint(
+    chosenOption: SocialPostGridOption,
+    format: SocialPostFormat
+): String? {
+    if (chosenOption == SocialPostGridOption.AUTO) return null
+    return when (format) {
+        SocialPostFormat.STORY_9_16 -> when (chosenOption) {
+            SocialPostGridOption.TWO_2X1,
+            SocialPostGridOption.GRID_3X2 -> "Para Estado conviene 2x3 o 2x4."
+            else -> null
+        }
+        SocialPostFormat.SQUARE_1_1 -> when (chosenOption) {
+            SocialPostGridOption.TWO_1X2,
+            SocialPostGridOption.GRID_2X3,
+            SocialPostGridOption.GRID_2X4,
+            SocialPostGridOption.GRID_3X4 -> "Para Cuadrado conviene 2x2 o 3x3."
+            else -> null
+        }
+        SocialPostFormat.PORTRAIT_4_5 -> when (chosenOption) {
+            SocialPostGridOption.TWO_2X1 -> "Para Vertical conviene 2x2 o 2x3."
+            else -> null
+        }
+    }
+}
+
+/**
+ * Calcula celdas entre cuadradas (1:1) y 4:5 (aspect 0.80..1.0), sin separación entre ellas,
+ * centradas dentro del área disponible entre encabezado y pie.
+ */
+fun computeCollageFrame(
+    availWidth: Float,
+    availHeight: Float,
+    cols: Int,
+    rows: Int
+): CollageLayoutFrame {
+    val safeCols = cols.coerceAtLeast(1)
+    val safeRows = rows.coerceAtLeast(1)
+    val safeW = availWidth.coerceAtLeast(1f)
+    val safeH = availHeight.coerceAtLeast(1f)
+    val maxCellW = safeW / safeCols
+    val maxCellH = safeH / safeRows
+    val cellW: Float
+    val cellH: Float
+    if (maxCellH < maxCellW) {
+        cellW = maxCellH
+        cellH = maxCellH
+    } else {
+        cellW = maxCellW
+        cellH = minOf(maxCellH, maxCellW / 0.80f).coerceAtLeast(cellW)
+    }
+    val totalW = cellW * safeCols
+    val totalH = cellH * safeRows
+    return CollageLayoutFrame(
+        left = ((safeW - totalW) / 2f).coerceAtLeast(0f),
+        top = ((safeH - totalH) / 2f).coerceAtLeast(0f),
+        width = totalW,
+        height = totalH,
+        cellWidth = cellW,
+        cellHeight = cellH
+    )
+}
+
+fun chooseWatermarkCorner(
+    hasStockTopLeft: Boolean,
+    hasOfferTopRight: Boolean,
+    hasPriceBottomRight: Boolean,
+    hasNameBottom: Boolean
+): WatermarkCorner = when {
+    !hasOfferTopRight -> WatermarkCorner.TOP_RIGHT
+    !hasStockTopLeft -> WatermarkCorner.TOP_LEFT
+    !hasNameBottom && !hasPriceBottomRight -> WatermarkCorner.BOTTOM_RIGHT
+    !hasNameBottom -> WatermarkCorner.BOTTOM_LEFT
+    else -> WatermarkCorner.TOP_RIGHT
+}
+
 /**
  * Nunca expone la cantidad numérica exacta de stock por defecto.
  */
 fun resolveSocialStockBadgeText(product: KazitaProduct, display: SocialStockDisplay): String? =
     when (display) {
         SocialStockDisplay.NONE -> null
-        SocialStockDisplay.AVAILABLE -> if (product.stock > 0) "Disponible" else if (product.allowPreOrderWithoutStock) "Por encargo" else null
+        SocialStockDisplay.AVAILABLE -> when {
+            product.stock > 0 -> "Disponible"
+            product.allowPreOrderWithoutStock -> "Por encargo"
+            else -> "Agotado"
+        }
         SocialStockDisplay.LAST_UNITS -> when {
-            product.stock <= 0 -> if (product.allowPreOrderWithoutStock) "Por encargo" else null
+            product.stock <= 0 -> if (product.allowPreOrderWithoutStock) "Por encargo" else "Agotado"
             product.stock <= product.minStock -> "Últimas unidades"
             else -> "Disponible"
         }
@@ -2411,7 +2883,7 @@ fun buildSocialPostWhatsappText(
     val cleanUrl = catalogUrl.trim()
     val sb = StringBuilder()
     sb.append("¡Hola! 😊 Mirá lo que tenemos en *").append(cleanStore).append("*:\n")
-    products.take(12).forEach { prod ->
+    products.take(MAX_SOCIAL_POST_PRODUCTS).forEach { prod ->
         val eff = prod.resolveEffectivePriceWithOverride(offerOverrides[prod.id], nowMs)
         sb.append("• ").append(prod.name.trim())
         if (showPrices && eff.effectivePrice > 0.0) {
@@ -2861,4 +3333,286 @@ fun computeCashRegisterBreakdown(
 
 fun computeCashDifference(countedCash: Double, expectedCash: Double): Double =
     countedCash.coerceAtLeast(0.0) - expectedCash
+
+// ==================== G. LIMPIEZA DE ENCARGOS NO VENDIDOS Y VENTAS INCOMPLETAS ====================
+
+enum class PreOrderCleanupAgeFilter(val label: String, val minDays: Int) {
+    ALL("Todos", 0),
+    DAYS_7("7+ días", 7),
+    DAYS_15("15+ días", 15),
+    DAYS_30("30+ días", 30),
+    DAYS_60("60+ días", 60)
+}
+
+enum class PreOrderDepositDisposition(val label: String) {
+    RETURN_TO_CLIENT("Devolver la seña"),
+    KEEP_AS_INCOME("Conservar la seña como ingreso")
+}
+
+enum class IncompleteSaleCategory(val label: String) {
+    FAILED_OFFLINE("Falló al sincronizar"),
+    BROKEN_OR_EMPTY("Venta incompleta o dañada"),
+    ON_CREDIT_BALANCE("Con saldo pendiente (A cuenta)")
+}
+
+data class CleanupSaleCandidate(
+    val id: String,
+    val category: IncompleteSaleCategory,
+    val title: String,
+    val subtitle: String,
+    val totalAmount: Double,
+    val amountPaid: Double,
+    val balancePending: Double,
+    val createdAtMs: Long,
+    val isOfflinePending: Boolean,
+    val hasRecordedPayments: Boolean,
+    val cloudSale: KazitaSale? = null,
+    val failedOfflineSale: PendingOfflineSaleRecord? = null
+) {
+    val isSafeToPreselect: Boolean
+        get() = category != IncompleteSaleCategory.ON_CREDIT_BALANCE
+}
+
+data class CleanupOperationChunk<out T>(
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val estimatedOps: Int,
+    val items: List<T>
+)
+
+data class PendingCleanupRequest(
+    val storeId: String,
+    val preOrderIds: List<String>,
+    val cloudSaleIds: List<String>,
+    val failedOfflineSaleIds: List<String>,
+    val depositDisposition: PreOrderDepositDisposition,
+    val returnStockToInventory: Boolean
+)
+
+sealed class PendingCleanupState {
+    data object Idle : PendingCleanupState()
+    data class Running(
+        val processedCount: Int,
+        val totalCount: Int,
+        val currentBatchIndex: Int,
+        val totalBatches: Int
+    ) : PendingCleanupState()
+
+    data class Failed(
+        val errorMessage: String,
+        val failedBatchIndex: Int,
+        val totalBatches: Int,
+        val remainingPreOrderIds: List<String>,
+        val remainingCloudSaleIds: List<String>,
+        val remainingFailedOfflineSaleIds: List<String>,
+        val depositDisposition: PreOrderDepositDisposition,
+        val returnStockToInventory: Boolean
+    ) : PendingCleanupState()
+
+    data class Success(
+        val deletedPreOrders: Int,
+        val deletedCloudSales: Int,
+        val deletedOfflineSales: Int,
+        val returnedDepositsTotal: Double,
+        val keptDepositsTotal: Double
+    ) : PendingCleanupState()
+}
+
+fun requiresTypedCleanupConfirmation(selectedCount: Int): Boolean = selectedCount > 10
+
+fun isValidCleanupConfirmationText(input: String): Boolean = input.trim() == "ELIMINAR"
+
+fun filterUnsoldPreOrdersForCleanup(
+    preOrders: List<KazitaPreOrder>,
+    ageFilter: PreOrderCleanupAgeFilter = PreOrderCleanupAgeFilter.ALL,
+    onlyWithoutDeposit: Boolean = false,
+    query: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): List<KazitaPreOrder> {
+    val q = query.trim().lowercase()
+    val minAgeMs = ageFilter.minDays.toLong() * MILLIS_PER_DAY
+    return preOrders
+        .filter { po ->
+            if (po.status == PreOrderStatus.ENTREGADO) return@filter false
+            if (onlyWithoutDeposit && po.depositAmount > 0.01) return@filter false
+            if (minAgeMs > 0L) {
+                val ageMs = (nowMs - po.createdAtMs).coerceAtLeast(0L)
+                if (ageMs < minAgeMs) return@filter false
+            }
+            if (q.isNotBlank()) {
+                val matches = po.productName.lowercase().contains(q) ||
+                    po.customerName.lowercase().contains(q) ||
+                    po.customerPhone.lowercase().contains(q) ||
+                    po.sellerName.lowercase().contains(q)
+                if (!matches) return@filter false
+            }
+            true
+        }
+        .sortedBy { it.createdAtMs }
+}
+
+fun isBrokenOrMalformedSale(sale: KazitaSale): Boolean {
+    val hasNoItems = sale.lineItems.isEmpty() && sale.itemsSummary.isBlank()
+    val hasNonPositiveTotal = sale.totalAmount <= 0.01 || sale.totalAmount.isNaN() || sale.totalAmount.isInfinite()
+    val hasBrokenAmounts = sale.amountPaid.isNaN() || sale.balancePending.isNaN() ||
+        sale.amountPaid < -0.01 || sale.balancePending < -0.01
+    val hasMissingMeta = sale.sellerEmail.isBlank() && sale.sellerName.isBlank()
+    return hasNoItems || hasNonPositiveTotal || hasBrokenAmounts || hasMissingMeta
+}
+
+fun classifySalesForCleanup(
+    sales: List<KazitaSale>,
+    failedOfflineSales: List<PendingOfflineSaleRecord>,
+    includeOnCreditBalanceSales: Boolean = false,
+    query: String = ""
+): List<CleanupSaleCandidate> {
+    val q = query.trim().lowercase()
+    val candidates = mutableListOf<CleanupSaleCandidate>()
+
+    failedOfflineSales.forEach { offline ->
+        val summary = offline.lines
+            .joinToString(", ") { "${it.quantity}x ${it.productName}" }
+            .ifBlank { "Venta sin detalle" }
+        val subtitle = buildString {
+            append(IncompleteSaleCategory.FAILED_OFFLINE.label)
+            if (offline.clientName.isNotBlank()) append(" · ${offline.clientName}")
+            if (offline.errorMessage.isNotBlank()) append(" · ${offline.errorMessage.take(60)}")
+        }
+        candidates += CleanupSaleCandidate(
+            id = "offline:${offline.localId}",
+            category = IncompleteSaleCategory.FAILED_OFFLINE,
+            title = summary,
+            subtitle = subtitle,
+            totalAmount = offline.totalAmount.coerceAtLeast(0.0),
+            amountPaid = offline.amountPaid.coerceAtLeast(0.0),
+            balancePending = (offline.totalAmount - offline.amountPaid).coerceAtLeast(0.0),
+            createdAtMs = offline.createdAtMs,
+            isOfflinePending = true,
+            hasRecordedPayments = false,
+            failedOfflineSale = offline
+        )
+    }
+
+    sales.forEach { sale ->
+        val broken = isBrokenOrMalformedSale(sale)
+        val status = sale.resolvedPaymentStatus()
+        val balancePending = sale.resolvedBalancePending()
+        val amountPaid = sale.resolvedAmountPaid()
+        val category = when {
+            broken -> IncompleteSaleCategory.BROKEN_OR_EMPTY
+            status == SalePaymentStatus.PENDIENTE || status == SalePaymentStatus.PARCIAL -> {
+                if (!includeOnCreditBalanceSales) return@forEach
+                IncompleteSaleCategory.ON_CREDIT_BALANCE
+            }
+            else -> return@forEach
+        }
+        val title = sale.itemsSummary.ifBlank {
+            sale.resolvedLineItems().joinToString(", ") { "${it.quantity}x ${it.productName}" }
+        }.ifBlank { "${sale.shortReceiptCode()} (Sin detalle)" }
+        val subtitle = buildString {
+            append(sale.shortReceiptCode())
+            append(" · ")
+            append(category.label)
+            if (sale.clientName.isNotBlank()) append(" · ${sale.clientName}")
+            if (balancePending > 0.01) append(" · Resta ${formatCurrency(balancePending)}")
+        }
+        candidates += CleanupSaleCandidate(
+            id = "sale:${sale.id}",
+            category = category,
+            title = title,
+            subtitle = subtitle,
+            totalAmount = sale.totalAmount.coerceAtLeast(0.0),
+            amountPaid = amountPaid,
+            balancePending = balancePending,
+            createdAtMs = sale.createdAtMs,
+            isOfflinePending = false,
+            hasRecordedPayments = amountPaid > 0.01,
+            cloudSale = sale
+        )
+    }
+
+    return candidates
+        .filter { item ->
+            if (q.isBlank()) true
+            else item.title.lowercase().contains(q) ||
+                item.subtitle.lowercase().contains(q) ||
+                (item.cloudSale?.clientName?.lowercase()?.contains(q) == true) ||
+                (item.cloudSale?.sellerName?.lowercase()?.contains(q) == true) ||
+                (item.failedOfflineSale?.clientName?.lowercase()?.contains(q) == true)
+        }
+        .sortedWith(
+            compareBy<CleanupSaleCandidate> {
+                when (it.category) {
+                    IncompleteSaleCategory.FAILED_OFFLINE -> 0
+                    IncompleteSaleCategory.BROKEN_OR_EMPTY -> 1
+                    IncompleteSaleCategory.ON_CREDIT_BALANCE -> 2
+                }
+            }.thenByDescending { it.createdAtMs }
+        )
+}
+
+fun <T> chunkCleanupItemsByOpCost(
+    items: List<T>,
+    opCostOf: (T) -> Int,
+    maxOpsPerBatch: Int = MAX_DELETE_BATCH_OPS
+): List<CleanupOperationChunk<T>> {
+    if (items.isEmpty()) return emptyList()
+    val safeLimit = maxOpsPerBatch.coerceIn(1, MAX_DELETE_BATCH_OPS)
+    val rawGroups = mutableListOf<Pair<Int, List<T>>>()
+    var currentGroup = mutableListOf<T>()
+    var currentOps = 0
+    for (item in items) {
+        val cost = opCostOf(item).coerceIn(1, safeLimit)
+        if (currentGroup.isNotEmpty() && currentOps + cost > safeLimit) {
+            rawGroups += currentOps to currentGroup.toList()
+            currentGroup = mutableListOf()
+            currentOps = 0
+        }
+        currentGroup += item
+        currentOps += cost
+    }
+    if (currentGroup.isNotEmpty()) {
+        rawGroups += currentOps to currentGroup.toList()
+    }
+    val total = rawGroups.size
+    return rawGroups.mapIndexed { idx, (ops, group) ->
+        CleanupOperationChunk(
+            chunkIndex = idx,
+            totalChunks = total,
+            estimatedOps = ops,
+            items = group
+        )
+    }
+}
+
+fun buildCleanupAuditSummary(
+    deletedPreOrdersCount: Int,
+    deletedSalesCount: Int,
+    deletedOfflineSalesCount: Int,
+    depositsTotal: Double,
+    depositDisposition: PreOrderDepositDisposition,
+    stockReturned: Boolean,
+    actorEmail: String
+): String {
+    val parts = mutableListOf<String>()
+    if (deletedPreOrdersCount > 0) {
+        val depNote = if (depositsTotal > 0.01) {
+            val action = if (depositDisposition == PreOrderDepositDisposition.RETURN_TO_CLIENT) {
+                "señas devueltas"
+            } else {
+                "señas conservadas como ingreso"
+            }
+            " (${formatCurrency(depositsTotal)} $action)"
+        } else ""
+        parts += "$deletedPreOrdersCount encargo(s)$depNote"
+    }
+    val totalSales = deletedSalesCount + deletedOfflineSalesCount
+    if (totalSales > 0) {
+        val stockNote = if (stockReturned) " con devolución de stock" else " sin devolver stock"
+        parts += "$totalSales venta(s)$stockNote"
+    }
+    val body = parts.joinToString(" y ").ifBlank { "0 elementos" }
+    return "Limpieza de pendientes: $body por ${actorEmail.trim().lowercase()}.".take(300)
+}
+
 

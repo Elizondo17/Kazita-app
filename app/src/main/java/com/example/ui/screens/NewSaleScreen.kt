@@ -61,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -134,7 +135,8 @@ private fun decodeCartQtyMap(raw: String): Map<String, Int> {
 fun NewSaleScreen(
     viewModel: KazitaViewModel,
     onSaleCompleted: () -> Unit,
-    isExpandedCounterMode: Boolean = false
+    isExpandedCounterMode: Boolean = false,
+    onCartActiveChanged: (Boolean) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
@@ -262,6 +264,12 @@ fun NewSaleScreen(
             val maxQty = prod.stock.coerceAtLeast(0)
             CartLineItem(prod, qty.coerceAtMost(maxQty))
         } else null
+    }
+    LaunchedEffect(cartLines.isNotEmpty()) {
+        onCartActiveChanged(cartLines.isNotEmpty())
+    }
+    DisposableEffect(Unit) {
+        onDispose { onCartActiveChanged(false) }
     }
     val cartTotalUnits = cartLines.sumOf { it.quantity }
     val cartSubtotal = cartLines.sumOf { it.subtotal }
@@ -1468,6 +1476,7 @@ fun NewSaleScreen(
         ShareReceiptDialog(
             sale = targetReceipt,
             storeName = store?.name.orEmpty(),
+            kazitaBrandHidden = store?.kazitaBrandHidden == true,
             onDismiss = { receiptDialogSale = null }
         )
     }

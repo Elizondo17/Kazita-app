@@ -2252,7 +2252,7 @@ test("Superuser ONLY can archive/restore store and delete complete store (subcol
   await assertFails(ownerDb.collection("stores").doc(storeId).delete());
   await assertFails(adminDb.collection("stores").doc(storeId).delete());
   await assertFails(sellerDb.collection("stores").doc(storeId).delete());
-  await assertFails(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale1").delete());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale1").delete());
   await assertFails(ownerDb.collection("stores").doc(storeId).collection("audit_logs").doc("aud1").delete());
   await assertFails(ownerDb.collection("store_codes").doc(storeCode).delete());
   await assertFails(ownerDb.collection("store_codes").get());
@@ -4459,6 +4459,196 @@ test("Fase 6: Client reactivation/purchase stats rules, manager-only expenses/ca
     })
   );
 });
+
+test("Part G & H: Manager-only cleanup of pre_orders/sales/payments, stock return, client stats adjustment, platform audit log, and kazitaBrandHidden", async () => {
+  const storeId = "store_cleanup_g";
+  const otherStoreId = "store_other_g";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc({ kazitaBrandHidden: false }));
+    await db.collection("stores").doc(otherStoreId).set(
+      buildStoreDoc({
+        name: "Otra Tienda",
+        storeCode: "OTR888",
+        ownerEmail: CO_OWNER_MODA_EMAIL,
+        ownerEmails: [CO_OWNER_MODA_EMAIL],
+        adminEmails: [],
+        sellerEmails: [],
+        memberEmails: [CO_OWNER_MODA_EMAIL],
+        currentAdminsCount: 0,
+        currentSellersCount: 0,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_1").set(
+      buildProductDoc(storeId, { stock: 4, inStock: true, visible: true })
+    );
+    await db.collection("stores").doc(storeId).collection("clients").doc("cli_1").set(
+      buildClientDoc(storeId, {
+        creditBalance: 15000,
+        purchaseCount: 3,
+        totalSpent: 90000,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").set(
+      buildPreOrderDoc(storeId, { statusRaw: "PENDIENTE_SENA", depositAmount: 5000 })
+    );
+    await db.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").set({
+      storeId,
+      sellerId: "mem_seller_1",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "2 x Campera Urbana",
+      totalAmount: 45000,
+      paymentMethodRaw: "EFECTIVO",
+      paymentStatusRaw: "PARCIAL",
+      amountPaid: 30000,
+      balancePending: 15000,
+      clientId: "cli_1",
+      clientName: "Lucía Fernández",
+      clientPhone: "+5491133334444",
+      sellerProfitEarned: 4500,
+      createdAtMs: Date.now() - 2000,
+      updatedAtMs: Date.now() - 2000,
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    });
+    await db.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").collection("payments").doc("pay_1").set({
+      storeId,
+      saleId: "sale_clean_1",
+      clientId: "cli_1",
+      saleSellerEmail: SELLER_MODA_EMAIL,
+      entryType: "PAYMENT",
+      amount: 30000,
+      paymentMethodRaw: "EFECTIVO",
+      note: "Seña inicial",
+      voidedPaymentId: "",
+      recordedByUid: "uid-owner",
+      recordedByEmail: OWNER_MODA_EMAIL,
+      recordedByName: "Carla Dueña",
+      createdAtMs: Date.now() - 1800,
+      createdAt: pastDate(1800),
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const otherOwnerDb = testEnv.authenticatedContext("uid-other-owner", { email: CO_OWNER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // 1) Seller & cross-store manager are DENIED deleting pre_orders, sales, payments, incrementing stock, or logging cleanup
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").delete());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").delete());
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").collection("payments").doc("pay_1").delete()
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_1").update({
+      stock: 6,
+      inStock: true,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("platform_audit_logs").doc("paud_seller").set({
+      storeId: "PLATFORM",
+      actorUid: "uid-s1",
+      actorEmail: SELLER_MODA_EMAIL,
+      actorRole: "SELLER",
+      actionType: "CLEANUP_PENDING_ITEMS",
+      targetId: storeId,
+      summary: "Intento de limpieza por vendedor",
+      createdAtMs: Date.now() - 100,
+      createdAt: pastDate(100),
+    })
+  );
+  await assertFails(otherOwnerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").delete());
+  await assertFails(
+    otherOwnerDb.collection("platform_audit_logs").doc("paud_cross").set({
+      storeId: "PLATFORM",
+      actorUid: "uid-other-owner",
+      actorEmail: CO_OWNER_MODA_EMAIL,
+      actorRole: "OWNER",
+      actionType: "CLEANUP_PENDING_ITEMS",
+      targetId: storeId,
+      summary: "Intento cruzado de otra tienda",
+      createdAtMs: Date.now() - 100,
+      createdAt: pastDate(100),
+    })
+  );
+
+  // 2) Admin CAN delete pre-order & emit CLEANUP_PENDING_ITEMS platform audit log, but CANNOT create non-cleanup platform logs or read platform logs
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").delete());
+  await assertSucceeds(
+    adminDb.collection("platform_audit_logs").doc("paud_admin_ok").set({
+      storeId: "PLATFORM",
+      actorUid: "uid-admin",
+      actorEmail: ADMIN_MODA_EMAIL,
+      actorRole: "ADMIN",
+      actionType: "CLEANUP_PENDING_ITEMS",
+      targetId: storeId,
+      summary: "Limpieza de pendientes: 1 encargo por admin.moda@gmail.com",
+      createdAtMs: Date.now() - 90,
+      createdAt: pastDate(90),
+    })
+  );
+  await assertFails(
+    adminDb.collection("platform_audit_logs").doc("paud_admin_bad").set({
+      storeId: "PLATFORM",
+      actorUid: "uid-admin",
+      actorEmail: ADMIN_MODA_EMAIL,
+      actorRole: "ADMIN",
+      actionType: "STORE_DELETED",
+      targetId: storeId,
+      summary: "Acción no autorizada",
+      createdAtMs: Date.now() - 80,
+      createdAt: pastDate(80),
+    })
+  );
+  await assertFails(adminDb.collection("platform_audit_logs").get());
+
+  // 3) Owner CAN delete sale + payment subcollection, return stock (> previous), and decrement client balance/purchaseCount/totalSpent atomically
+  const now = pastDate(50);
+  const nowMs = Date.now() - 50;
+  const cleanupBatch = ownerDb.batch();
+  cleanupBatch.delete(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").collection("payments").doc("pay_1")
+  );
+  cleanupBatch.delete(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1"));
+  cleanupBatch.update(ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_1"), {
+    stock: 6,
+    inStock: true,
+    updatedAtMs: nowMs,
+    updatedAt: now,
+  });
+  cleanupBatch.update(ownerDb.collection("stores").doc(storeId).collection("clients").doc("cli_1"), {
+    creditBalance: 0,
+    purchaseCount: 2,
+    totalSpent: 45000,
+    updatedAtMs: nowMs,
+    updatedAt: now,
+  });
+  await assertSucceeds(cleanupBatch.commit());
+
+  // 4) Superuser CAN toggle kazitaBrandHidden and read platform_audit_logs; Owner CANNOT change kazitaBrandHidden
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      kazitaBrandHidden: true,
+      updatedAtMs: Date.now() - 30,
+      updatedAt: pastDate(30),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      kazitaBrandHidden: true,
+      updatedAtMs: Date.now() - 20,
+      updatedAt: pastDate(20),
+    })
+  );
+  await assertSucceeds(superDb.collection("platform_audit_logs").get());
+});
+
 
 
 

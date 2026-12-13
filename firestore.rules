@@ -63,7 +63,7 @@ service cloud.firestore {
                'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
                'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
                'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors',
+               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'kazitaBrandHidden',
                'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
@@ -98,6 +98,7 @@ service cloud.firestore {
              data.primaryColorHex is int &&
              data.accentColorHex is int &&
              data.useLogoColors is bool &&
+             (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -288,10 +289,10 @@ service cloud.firestore {
              isActiveStoreManagerOrFlagData(storeDoc(storeId), flag);
     }
 
-    function validStoreUpdateTimestamp() {
+    function validStoreUpdateTimestampWithChanged(changed) {
       return request.resource.data.updatedAt is timestamp &&
              request.resource.data.updatedAt <= request.time &&
-             (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
+             (!('updatedAtMs' in changed) ||
               (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0));
     }
 
@@ -299,13 +300,13 @@ service cloud.firestore {
       return isSuper() || (isStoreNotExpiredData(prev) && isStoreManagerInData(prev, authEmail()));
     }
 
-    function canUpdateStoreAppearanceOrCleanup(next, changed) {
+    function canManagerUpdateStoreAppearanceBody(changed, next, prev) {
       return (
                (changed.hasOnly(['name', 'updatedAtMs', 'updatedAt']) &&
                 'name' in changed && next.name is string && next.name.size() >= 2 && next.name.size() <= 60) ||
                (changed.hasOnly(['ownerName', 'updatedAtMs', 'updatedAt']) &&
                 'ownerName' in changed && next.ownerName is string && next.ownerName.size() >= 2 && next.ownerName.size() <= 60 &&
-                isPrimaryStoreOwnerInData(resource.data, authEmail())) ||
+                isPrimaryStoreOwnerInData(prev, authEmail())) ||
                (changed.hasOnly(['logoPresetId', 'customLogoUri', 'updatedAtMs', 'updatedAt']) &&
                 (!('logoPresetId' in changed) || (next.logoPresetId is string && next.logoPresetId.size() <= 40)) &&
                 (!('customLogoUri' in changed) || (next.customLogoUri is string && next.customLogoUri.size() <= 500))) ||
@@ -319,7 +320,7 @@ service cloud.firestore {
                 !('pinCode' in next) &&
                 !('showStockQuantityInCatalog' in next))
              ) &&
-             isStoreManagerOrSuperOnDoc(resource.data);
+             isStoreManagerOrSuperOnDoc(prev);
     }
 
     function storePrevCount(prev, countKey, listKey) {
@@ -408,10 +409,7 @@ service cloud.firestore {
              );
     }
 
-    function canUpdateStoreTeam() {
-      let changed = request.resource.data.diff(resource.data).affectedKeys();
-      let next = request.resource.data;
-      let prev = resource.data;
+    function canUpdateStoreTeamBody(changed, next, prev) {
       let isSuperCaller = isSuper();
       let isPrimaryOwnerCaller = isPrimaryStoreOwnerInData(prev, authEmail());
       let isOwnerCaller = isSuperCaller || isStoreOwnerInData(prev, authEmail());
@@ -419,8 +417,7 @@ service cloud.firestore {
       let maxO = ('maxOwners' in prev && prev.maxOwners is int) ? prev.maxOwners : 20;
       let maxA = ('maxAdmins' in prev && prev.maxAdmins is int) ? prev.maxAdmins : 50;
       let maxS = ('maxSellers' in prev && prev.maxSellers is int) ? prev.maxSellers : 150;
-      return changed.size() > 0 &&
-             (isOwnerCaller || isAdminCaller) &&
+      return (isOwnerCaller || isAdminCaller) &&
              (!('memberEmails' in changed) ||
               (next.memberEmails is list && next.memberEmails.size() >= 1 && next.memberEmails.size() <= 220)) &&
              validStoreOwnerListUpdate(next, prev, changed, maxO, isSuperCaller, isOwnerCaller, isPrimaryOwnerCaller) &&
@@ -437,20 +434,9 @@ service cloud.firestore {
              );
     }
 
-    function canSuperUpdateStore() {
-      let changed = request.resource.data.diff(resource.data).affectedKeys();
-      let next = request.resource.data;
+    function canSuperUpdateStoreBody(changed, next) {
       let maxO = ('maxOwners' in next && next.maxOwners is int) ? next.maxOwners : 20;
-      return changed.size() > 0 &&
-             changed.hasOnly([
-               'active', 'maxOwners', 'maxAdmins', 'maxSellers',
-               'ownerEmail', 'ownerName', 'ownerUid',
-               'ownerEmails', 'memberEmails', 'currentOwnersCount',
-               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
-               'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
-             (!('active' in changed) || next.active is bool) &&
+      return (!('active' in changed) || next.active is bool) &&
              (!('maxOwners' in changed) || (next.maxOwners is int && next.maxOwners >= 1 && next.maxOwners <= 20)) &&
              (!('maxAdmins' in changed) || (next.maxAdmins is int && next.maxAdmins >= 0 && next.maxAdmins <= 50)) &&
              (!('maxSellers' in changed) || (next.maxSellers is int && next.maxSellers >= 0 && next.maxSellers <= 150)) &&
@@ -469,7 +455,40 @@ service cloud.firestore {
              (!('blockedAtMs' in changed) || (next.blockedAtMs is int && next.blockedAtMs >= 0)) &&
              (!('blockMessage' in changed) || (next.blockMessage is string && next.blockMessage.size() <= 300)) &&
              (!('lastPaymentAtMs' in changed) || (next.lastPaymentAtMs is int && next.lastPaymentAtMs >= 0)) &&
-             (!('lastPaymentAmount' in changed) || (next.lastPaymentAmount is number && next.lastPaymentAmount >= 0));
+             (!('lastPaymentAmount' in changed) || (next.lastPaymentAmount is number && next.lastPaymentAmount >= 0)) &&
+             (!('kazitaBrandHidden' in changed) || next.kazitaBrandHidden is bool);
+    }
+
+    function canUpdateStoreDoc(storeId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let next = request.resource.data;
+      let prev = resource.data;
+      return isSignedIn() &&
+             isValidId(storeId) &&
+             changed.size() > 0 &&
+             validStoreUpdateTimestampWithChanged(changed) &&
+             (
+               (changed.hasOnly([
+                  'name', 'ownerName', 'logoPresetId', 'customLogoUri', 'paletteId',
+                  'primaryColorHex', 'accentColorHex', 'useLogoColors',
+                  'pinCode', 'showStockQuantityInCatalog',
+                  'updatedAtMs', 'updatedAt'
+                ]) && canManagerUpdateStoreAppearanceBody(changed, next, prev)) ||
+               (changed.hasOnly([
+                  'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
+                  'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
+                  'updatedAtMs', 'updatedAt'
+                ]) && canUpdateStoreTeamBody(changed, next, prev)) ||
+               (changed.hasOnly([
+                  'active', 'maxOwners', 'maxAdmins', 'maxSellers',
+                  'ownerEmail', 'ownerName', 'ownerUid',
+                  'ownerEmails', 'memberEmails', 'currentOwnersCount',
+                  'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
+                  'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
+                  'kazitaBrandHidden',
+                  'updatedAtMs', 'updatedAt'
+                ]) && isSuper() && canSuperUpdateStoreBody(changed, next))
+             );
     }
 
     function isValidUserAccessDoc(data, uid) {
@@ -626,14 +645,16 @@ service cloud.firestore {
              canMemberSelfUpdateActive(storeDoc(storeId), changed);
     }
 
-    function canManagerRoleUpdateMember(s, changed) {
+    function canManagerRoleUpdateMember(storeId, changed) {
+      let s = storeDoc(storeId);
+      let email = authEmail();
       return isStoreNotExpiredData(s) &&
              (
-               (isStoreOwnerInData(s, authEmail()) &&
+               (isStoreOwnerInData(s, email) &&
                 (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
                  (memberRoleRaw(resource.data) in ['ADMIN', 'SELLER'] &&
                   (!('roleRaw' in changed) || request.resource.data.roleRaw in ['ADMIN', 'SELLER'])))) ||
-               (emailMatchInList(s, 'adminEmails', authEmail(), request.auth.token.email) &&
+               (emailMatchInList(s, 'adminEmails', email, request.auth.token.email) &&
                 (changed.hasOnly(['todaySalesTotal', 'todayFixedProfitTotal', 'updatedAtMs', 'updatedAt']) ||
                  (memberRoleRaw(resource.data) == 'SELLER' &&
                   !changed.hasAny(['roleRaw', 'sellerCode', 'catalogCode']))))
@@ -651,7 +672,7 @@ service cloud.firestore {
              (
                isSuper() ||
                (exists(/databases/$(database)/documents/stores/$(storeId)) &&
-                canManagerRoleUpdateMember(storeDoc(storeId), changed))
+                canManagerRoleUpdateMember(storeId, changed))
              );
     }
 
@@ -1192,7 +1213,7 @@ service cloud.firestore {
     }
 
     function isSellerOwnerOfClient(c) {
-      return c.createdBy != '' && c.createdBy == request.auth.uid;
+      return ('createdBy' in c) && c.createdBy is string && c.createdBy != '' && c.createdBy == request.auth.uid;
     }
 
     // ==================== VERIFIED USERS ====================
@@ -1314,25 +1335,7 @@ service cloud.firestore {
       match /{document=**} {
         allow delete: if isSuper();
       }
-      allow update: if isSuper() && isValidId(storeId) && validStoreUpdateTimestamp() &&
-                       canSuperUpdateStore();
-      allow update: if isSignedIn() && isValidId(storeId) &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                         'name', 'ownerName', 'logoPresetId', 'customLogoUri', 'paletteId',
-                         'primaryColorHex', 'accentColorHex', 'useLogoColors',
-                         'pinCode', 'showStockQuantityInCatalog',
-                         'updatedAtMs', 'updatedAt'
-                       ]) &&
-                       validStoreUpdateTimestamp() &&
-                       canUpdateStoreAppearanceOrCleanup(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
-      allow update: if isSignedIn() && isValidId(storeId) &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                         'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
-                         'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
-                         'updatedAtMs', 'updatedAt'
-                       ]) &&
-                       validStoreUpdateTimestamp() &&
-                       canUpdateStoreTeam();
+      allow update: if canUpdateStoreDoc(storeId);
 
       match /private/{docId} {
         allow get: if isSuper() ||
@@ -1375,6 +1378,54 @@ service cloud.firestore {
                          storeQuotaBoundsAfterValid(storeId);
       }
 
+      function canUpdateProductDoc(storeId) {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        let prev = resource.data;
+        let isStockOnly = changed.hasOnly(['stock', 'inStock', 'updatedAt', 'updatedAtMs']);
+        let isOfferOnly = !isStockOnly && changed.hasOnly(['offer', 'updatedAt', 'updatedAtMs']);
+        return (
+                 isStockOnly &&
+                 changed.hasAll(['stock', 'updatedAt']) &&
+                 prev.active == true &&
+                 next.stock is int &&
+                 next.stock >= 0 &&
+                 next.stock <= 1000000 &&
+                 (!('inStock' in changed) || next.inStock == (next.stock > 0)) &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time &&
+                 (
+                   (next.stock < prev.stock &&
+                    (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.visible == true))) ||
+                   (next.stock > prev.stock &&
+                    (isSuper() || isActiveStoreManager(storeId)))
+                 )
+               ) ||
+               (
+                 isOfferOnly &&
+                 changed.hasAll(['updatedAt']) &&
+                 (isSuper() || isActiveStoreManager(storeId)) &&
+                 (!('offer' in next) || isValidProductOfferMap(next.offer, prev.salePrice)) &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time
+               ) ||
+               (
+                 !isStockOnly &&
+                 !isOfferOnly &&
+                 (
+                   isSuper() ||
+                   isActiveStoreOwner(storeId) ||
+                   (isActiveStoreAdminOnly(storeId) &&
+                    next.allowPreOrderWithoutStock == prev.allowPreOrderWithoutStock)
+                 ) &&
+                 next.storeId == prev.storeId &&
+                 next.createdAt == prev.createdAt &&
+                 isValidProductDoc(next, storeId)
+               );
+      }
+
       match /products/{productId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
@@ -1386,53 +1437,7 @@ service cloud.firestore {
                            isActiveStoreOwner(storeId) ||
                            (isActiveStoreAdminOnly(storeId) && request.resource.data.allowPreOrderWithoutStock == false)
                          );
-        allow update: if isValidId(productId) &&
-                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                           'stock', 'inStock', 'updatedAt', 'updatedAtMs'
-                         ]) &&
-                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                           'offer', 'updatedAt', 'updatedAtMs'
-                         ]) &&
-                         isValidProductDoc(request.resource.data, storeId) &&
-                         request.resource.data.storeId == resource.data.storeId &&
-                         request.resource.data.createdAt == resource.data.createdAt &&
-                         (
-                           isSuper() ||
-                           isActiveStoreOwner(storeId) ||
-                           (isActiveStoreAdminOnly(storeId) &&
-                            request.resource.data.allowPreOrderWithoutStock == resource.data.allowPreOrderWithoutStock)
-                         );
-        allow update: if isValidId(productId) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                           'offer', 'updatedAt', 'updatedAtMs'
-                         ]) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['updatedAt']) &&
-                         (!('offer' in request.resource.data) ||
-                          isValidProductOfferMap(request.resource.data.offer, resource.data.salePrice)) &&
-                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                         request.resource.data.updatedAt is timestamp &&
-                         request.resource.data.updatedAt <= request.time &&
-                         (isSuper() || isActiveStoreManager(storeId));
-        allow update: if isValidId(productId) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                           'stock', 'inStock', 'updatedAt', 'updatedAtMs'
-                         ]) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['stock', 'updatedAt']) &&
-                         resource.data.active == true &&
-                         request.resource.data.stock is int &&
-                         request.resource.data.stock < resource.data.stock &&
-                         request.resource.data.stock >= 0 &&
-                         (!('inStock' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          request.resource.data.inStock == (request.resource.data.stock > 0)) &&
-                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                         request.resource.data.updatedAt is timestamp &&
-                         request.resource.data.updatedAt <= request.time &&
-                         (
-                           isSuper() ||
-                           isActiveStoreManagerOrFlag(storeId, resource.data.visible == true)
-                         );
+        allow update: if isValidId(productId) && canUpdateProductDoc(storeId);
         allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
 
         match /private/{docId} {
@@ -1449,6 +1454,34 @@ service cloud.firestore {
         }
       }
 
+      function canUpdateSaleDoc(storeId) {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        let prev = resource.data;
+        return (
+                 (
+                   changed.hasOnly(['amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt']) &&
+                   next.amountPaid is number &&
+                   next.amountPaid >= 0 &&
+                   next.amountPaid <= prev.totalAmount + 0.01 &&
+                   next.balancePending is number &&
+                   next.balancePending >= 0 &&
+                   next.balancePending <= prev.totalAmount + 0.01 &&
+                   next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']
+                 ) ||
+                 (
+                   changed.hasOnly(['clientId', 'clientName', 'clientPhone', 'updatedAtMs', 'updatedAt']) &&
+                   next.clientId is string && next.clientId.size() <= 120 &&
+                   next.clientName is string && next.clientName.size() <= 80 &&
+                   next.clientPhone is string && next.clientPhone.size() <= 40
+                 )
+               ) &&
+               (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+               next.updatedAt is timestamp &&
+               next.updatedAt <= request.time &&
+               (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.sellerEmail == authEmail()));
+      }
+
       match /sales/{saleId} {
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
@@ -1457,39 +1490,8 @@ service cloud.firestore {
                          isValidSaleDoc(request.resource.data, storeId) &&
                          (isSuper() ||
                           isActiveStoreManagerOrFlag(storeId, request.resource.data.sellerEmail == authEmail()));
-        allow update: if isValidId(saleId) &&
-                         (
-                           (
-                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt'
-                             ]) &&
-                             request.resource.data.amountPaid is number &&
-                             request.resource.data.amountPaid >= 0 &&
-                             request.resource.data.amountPaid <= resource.data.totalAmount + 0.01 &&
-                             request.resource.data.balancePending is number &&
-                             request.resource.data.balancePending >= 0 &&
-                             request.resource.data.balancePending <= resource.data.totalAmount + 0.01 &&
-                             request.resource.data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']
-                           ) ||
-                           (
-                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'clientId', 'clientName', 'clientPhone', 'updatedAtMs', 'updatedAt'
-                             ]) &&
-                             request.resource.data.clientId is string &&
-                             request.resource.data.clientId.size() <= 120 &&
-                             request.resource.data.clientName is string &&
-                             request.resource.data.clientName.size() <= 80 &&
-                             request.resource.data.clientPhone is string &&
-                             request.resource.data.clientPhone.size() <= 40
-                           )
-                         ) &&
-                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                         request.resource.data.updatedAt is timestamp &&
-                         request.resource.data.updatedAt <= request.time &&
-                         (isSuper() ||
-                          isActiveStoreManagerOrFlag(storeId, resource.data.sellerEmail == authEmail()));
-        allow delete: if isSuper();
+        allow update: if isValidId(saleId) && canUpdateSaleDoc(storeId);
+        allow delete: if isValidId(saleId) && (isSuper() || isActiveStoreManager(storeId));
 
         match /payments/{paymentId} {
           allow get, list: if isSuper() ||
@@ -1505,7 +1507,7 @@ service cloud.firestore {
                               (isSuper() || isActiveStoreManager(storeId)))
                            );
           allow update: if false;
-          allow delete: if isSuper();
+          allow delete: if isValidId(saleId) && isValidId(paymentId) && (isSuper() || isActiveStoreManager(storeId));
         }
       }
 
@@ -1541,6 +1543,49 @@ service cloud.firestore {
         allow delete: if isValidId(preOrderId) && (isSuper() || isActiveStoreManager(storeId));
       }
 
+      function canUpdateClientDoc(storeId) {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        let prev = resource.data;
+        let isPartial = changed.hasOnly([
+          'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
+          'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
+        ]);
+        return (
+                 isPartial &&
+                 (isSuper() || isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(prev))) &&
+                 changed.hasAll(['updatedAt']) &&
+                 changed.hasAny([
+                   'creditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs',
+                   'purchaseCount', 'totalSpent', 'lastProductName', 'lastOrderAtMs'
+                 ]) &&
+                 (!('creditBalance' in changed) || (next.creditBalance is number && next.creditBalance >= -0.01)) &&
+                 (!('lastOrderAtMs' in changed) || (next.lastOrderAtMs is int && next.lastOrderAtMs >= 0)) &&
+                 (!('lastPurchaseAtMs' in changed) || (next.lastPurchaseAtMs is int && next.lastPurchaseAtMs >= 0)) &&
+                 (!('purchaseCount' in changed) || (next.purchaseCount is int && next.purchaseCount >= 0)) &&
+                 (!('totalSpent' in changed) || (next.totalSpent is number && next.totalSpent >= 0)) &&
+                 (!('lastProductName' in changed) || (next.lastProductName is string && next.lastProductName.size() <= 100)) &&
+                 (!('lastContactedAtMs' in changed) || (next.lastContactedAtMs is int && next.lastContactedAtMs >= 0)) &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time
+               ) ||
+               (
+                 !isPartial &&
+                 (isSuper() ||
+                  isActiveStoreManager(storeId) ||
+                  (isActiveStoreSellerList(storeId) &&
+                   isSellerOwnerOfClient(prev) &&
+                   next.createdBy == prev.createdBy &&
+                   next.vendedorId == prev.vendedorId &&
+                   next.sellerEmail == prev.sellerEmail &&
+                   next.sellerId == prev.sellerId)) &&
+                 next.storeId == prev.storeId &&
+                 next.createdAt == prev.createdAt &&
+                 isValidClientDoc(next, storeId)
+               );
+      }
+
       match /clients/{clientId} {
         // Regla estricta: vendedor solo lee, crea, edita y elimina clientes con createdBy == su uid; dueño/admin/super ven todos los de la tienda.
         allow get, list: if isSuper() ||
@@ -1553,56 +1598,7 @@ service cloud.firestore {
                           (isActiveStoreSellerList(storeId) &&
                            request.resource.data.createdBy == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
-        allow update: if isValidId(clientId) &&
-                         (
-                           (
-                             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
-                               'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
-                             ]) &&
-                             request.resource.data.diff(resource.data).affectedKeys().hasAll(['updatedAt']) &&
-                             request.resource.data.diff(resource.data).affectedKeys().hasAny([
-                               'creditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs'
-                             ]) &&
-                             (!('creditBalance' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.creditBalance is number && request.resource.data.creditBalance >= -0.01)) &&
-                             (!('lastOrderAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.lastOrderAtMs is int && request.resource.data.lastOrderAtMs >= 0)) &&
-                             (!('lastPurchaseAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.lastPurchaseAtMs is int && request.resource.data.lastPurchaseAtMs >= 0)) &&
-                             (!('purchaseCount' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.purchaseCount is int && request.resource.data.purchaseCount >= 0)) &&
-                             (!('totalSpent' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.totalSpent is number && request.resource.data.totalSpent >= 0)) &&
-                             (!('lastProductName' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.lastProductName is string && request.resource.data.lastProductName.size() <= 100)) &&
-                             (!('lastContactedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.lastContactedAtMs is int && request.resource.data.lastContactedAtMs >= 0)) &&
-                             (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                              (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                             request.resource.data.updatedAt is timestamp &&
-                             request.resource.data.updatedAt <= request.time &&
-                             (isSuper() ||
-                              isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(resource.data)))
-                           ) ||
-                           (
-                             !request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                               'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
-                               'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
-                             ]) &&
-                             isValidClientDoc(request.resource.data, storeId) &&
-                             request.resource.data.storeId == resource.data.storeId &&
-                             request.resource.data.createdAt == resource.data.createdAt &&
-                             (isSuper() ||
-                              isActiveStoreManager(storeId) ||
-                              (isActiveStoreSellerList(storeId) &&
-                               isSellerOwnerOfClient(resource.data) &&
-                               request.resource.data.createdBy == resource.data.createdBy &&
-                               request.resource.data.vendedorId == resource.data.vendedorId &&
-                               request.resource.data.sellerEmail == resource.data.sellerEmail &&
-                               request.resource.data.sellerId == resource.data.sellerId))
-                           )
-                         );
+        allow update: if isValidId(clientId) && canUpdateClientDoc(storeId);
         allow delete: if isValidId(clientId) &&
                          (isSuper() ||
                           isActiveStoreManager(storeId) ||
@@ -1619,44 +1615,52 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      function canUpdateDiscountCode(storeId) {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        let prev = resource.data;
+        return (
+                 !changed.hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                 !changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                 isValidDiscountCodeDoc(next, storeId) &&
+                 next.storeId == prev.storeId &&
+                 next.createdAt == prev.createdAt &&
+                 next.createdAtMs == prev.createdAtMs &&
+                 next.usedCount == prev.usedCount &&
+                 (isSuper() || isActiveStoreManager(storeId))
+               ) ||
+               (
+                 changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                 changed.hasAll(['active', 'updatedAt']) &&
+                 next.active is bool &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time &&
+                 (isSuper() || isActiveStoreManager(storeId))
+               ) ||
+               (
+                 changed.hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                 changed.hasAll(['usedCount', 'updatedAt']) &&
+                 prev.active == true &&
+                 next.usedCount is int &&
+                 next.usedCount == prev.usedCount + 1 &&
+                 (prev.maxUses == 0 || next.usedCount <= prev.maxUses) &&
+                 (!('startsAtMs' in prev) || prev.startsAtMs == 0 || request.time.toMillis() >= prev.startsAtMs) &&
+                 (!('endsAtMs' in prev) || prev.endsAtMs == 0 || request.time.toMillis() <= prev.endsAtMs) &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time &&
+                 (isSuper() || isActiveStoreTeamMember(storeId))
+               );
+      }
+
       match /discount_codes/{codeId} {
         allow get, list: if isSuper() || isActiveStoreTeamMember(storeId);
         allow create: if codeId.matches('^[A-Z0-9]{4,12}$') &&
                          isValidDiscountCodeDoc(request.resource.data, storeId) &&
                          request.resource.data.usedCount == 0 &&
                          (isSuper() || isActiveStoreManager(storeId));
-        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
-                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
-                         !request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
-                         isValidDiscountCodeDoc(request.resource.data, storeId) &&
-                         request.resource.data.storeId == resource.data.storeId &&
-                         request.resource.data.createdAt == resource.data.createdAt &&
-                         request.resource.data.createdAtMs == resource.data.createdAtMs &&
-                         request.resource.data.usedCount == resource.data.usedCount &&
-                         (isSuper() || isActiveStoreManager(storeId));
-        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['active', 'updatedAt']) &&
-                         request.resource.data.active is bool &&
-                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                         request.resource.data.updatedAt is timestamp &&
-                         request.resource.data.updatedAt <= request.time &&
-                         (isSuper() || isActiveStoreManager(storeId));
-        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasAll(['usedCount', 'updatedAt']) &&
-                         resource.data.active == true &&
-                         request.resource.data.usedCount is int &&
-                         request.resource.data.usedCount == resource.data.usedCount + 1 &&
-                         (resource.data.maxUses == 0 || request.resource.data.usedCount <= resource.data.maxUses) &&
-                         (!('startsAtMs' in resource.data) || resource.data.startsAtMs == 0 || request.time.toMillis() >= resource.data.startsAtMs) &&
-                         (!('endsAtMs' in resource.data) || resource.data.endsAtMs == 0 || request.time.toMillis() <= resource.data.endsAtMs) &&
-                         (!('updatedAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                          (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0)) &&
-                         request.resource.data.updatedAt is timestamp &&
-                         request.resource.data.updatedAt <= request.time &&
-                         (isSuper() || isActiveStoreTeamMember(storeId));
+        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') && canUpdateDiscountCode(storeId);
         allow delete: if codeId.matches('^[A-Z0-9]{4,12}$') && (isSuper() || isActiveStoreManager(storeId));
       }
 
@@ -1728,10 +1732,15 @@ service cloud.firestore {
     match /platform_audit_logs/{logId} {
       allow get, list: if isSuper();
       allow create: if isValidId(logId) &&
-                       isSuper() &&
                        request.resource.data.actorUid == request.auth.uid &&
                        request.resource.data.actorEmail == authEmail() &&
-                       isValidAuditLogDoc(request.resource.data, 'PLATFORM');
+                       isValidAuditLogDoc(request.resource.data, 'PLATFORM') &&
+                       (
+                         isSuper() ||
+                         (request.resource.data.actionType == 'CLEANUP_PENDING_ITEMS' &&
+                          isValidId(request.resource.data.targetId) &&
+                          isActiveStoreManager(request.resource.data.targetId))
+                       );
       allow update, delete: if false;
     }
 

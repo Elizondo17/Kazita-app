@@ -26,22 +26,31 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.R
 import com.example.data.model.KazitaProduct
+import com.example.data.model.MAX_SOCIAL_POST_PRODUCTS
 import com.example.data.model.ProductOffer
+import com.example.data.model.SocialPhotoFraming
 import com.example.data.model.SocialPostFormat
+import com.example.data.model.SocialPostGridSpec
 import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SocialPostTemplate
+import com.example.data.model.SocialPriceTagStyle
 import com.example.data.model.StoreSummary
-import com.example.data.model.chunkSocialPostPages
-import com.example.data.model.computeSocialPostGridSpec
+import com.example.data.model.WatermarkCorner
+import com.example.data.model.chooseWatermarkCorner
+import com.example.data.model.chunkCollagePages
+import com.example.data.model.computeCollageFrame
 import com.example.data.model.formatCurrency
+import com.example.data.model.resolveCollageGridForPage
 import com.example.data.model.resolveSocialStockBadgeText
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -161,58 +170,117 @@ object SocialPostGenerator {
 
     suspend fun generateSocialPostBitmaps(
         context: Context,
-        request: SocialPostRenderRequest
+        request: SocialPostRenderRequest,
+        onlyPageIndex: Int? = null
     ): List<Bitmap> = withContext(Dispatchers.IO) {
-        val pages = chunkSocialPostPages(request.products, maxTotal = 12, maxPerPage = 9)
+        val format = request.prefs.format()
+        val pages = chunkCollagePages(
+            products = request.products,
+            format = format,
+            chosenOption = request.prefs.gridOption(),
+            maxTotal = MAX_SOCIAL_POST_PRODUCTS
+        )
         if (pages.isEmpty()) return@withContext emptyList()
 
-        val photoBitmaps = hashMapOf<String, Bitmap?>()
-        pages.flatten().forEach { prod ->
-            val url = prod.photoUrl.trim()
-            if (url.isNotBlank() && !photoBitmaps.containsKey(url)) {
-                photoBitmaps[url] = loadDownsampledBitmap(context, url, 512)
-            }
+        val targetPageIndices = if (onlyPageIndex != null) {
+            if (onlyPageIndex in pages.indices) listOf(onlyPageIndex) else listOf(0)
+        } else {
+            pages.indices.toList()
         }
+
+        // Compute optimal cell size so intermediate downloaded photos match cell resolution cleanly
+        val firstGrid = resolveCollageGridForPage(
+            itemCount = pages.first().size,
+            format = format,
+            chosenOption = request.prefs.gridOption()
+        )
+        val approxCellPx = ((format.widthPx - 108) / firstGrid.columns.coerceAtLeast(1)).coerceIn(280, 960)
+
+        val neededUrls = targetPageIndices
+            .flatMap { idx -> pages[idx] }
+            .map { it.photoUrl.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        val photoBitmaps = hashMapOf<String, Bitmap?>()
         val logoUrl = request.store.customLogoUri.trim()
-        val logoBitmap = if (logoUrl.isNotBlank()) loadDownsampledBitmap(context, logoUrl, 192) else null
+        var logoBitmap: Bitmap? = null
+        var qrBitmap: Bitmap? = null
+        var brandFillerQrBitmap: Bitmap? = null
 
-        val qrBitmap = if (request.prefs.includeQr && request.catalogUrl.isNotBlank()) {
-            createQrCodeBitmap(
-                content = request.catalogUrl,
-                sizePx = 220,
-                darkColor = Color.parseColor("#0F172A")
-            )
-        } else null
+        try {
+            neededUrls.forEach { url ->
+                photoBitmaps[url] = loadDownsampledBitmap(context, url, approxCellPx)
+            }
+            logoBitmap = if (logoUrl.isNotBlank()) loadDownsampledBitmap(context, logoUrl, 240) else null
 
-        pages.mapIndexed { pageIdx, pageProducts ->
-            renderSinglePageBitmap(
-                request = request,
-                pageProducts = pageProducts,
-                pageIndex = pageIdx,
-                totalPages = pages.size,
-                photoBitmaps = photoBitmaps,
-                logoBitmap = logoBitmap,
-                qrBitmap = qrBitmap
-            )
+            // QR >= 15% of 1080px image width -> 174px inside >= 192px white quiet box
+            qrBitmap = if (request.prefs.includeQr && request.catalogUrl.isNotBlank()) {
+                createQrCodeBitmap(
+                    content = request.catalogUrl,
+                    sizePx = 220,
+                    darkColor = Color.parseColor("#0F172A")
+                )
+            } else null
+
+            // Secondary high-contrast QR for brand filler cells if catalogUrl present
+            brandFillerQrBitmap = if (request.prefs.fillEmptyWithBrand && request.catalogUrl.isNotBlank()) {
+                qrBitmap ?: createQrCodeBitmap(
+                    content = request.catalogUrl,
+                    sizePx = 192,
+                    darkColor = Color.parseColor("#0F172A")
+                )
+            } else null
+
+            val stampLabel = context.getString(R.string.made_with_kazita_stamp)
+            val consultanosLabel = context.getString(R.string.social_post_consultanos)
+
+            targetPageIndices.map { pageIdx ->
+                renderSinglePageBitmap(
+                    request = request,
+                    pageProducts = pages[pageIdx],
+                    pageIndex = pageIdx,
+                    totalPages = pages.size,
+                    photoBitmaps = photoBitmaps,
+                    logoBitmap = logoBitmap,
+                    qrBitmap = qrBitmap,
+                    brandFillerQrBitmap = brandFillerQrBitmap,
+                    stampLabel = stampLabel,
+                    consultanosLabel = consultanosLabel
+                )
+            }
+        } finally {
+            photoBitmaps.values.forEach { bmp ->
+                if (bmp != null && !bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+            if (logoBitmap != null && !logoBitmap.isRecycled) runCatching { logoBitmap.recycle() }
+            if (qrBitmap != null && !qrBitmap.isRecycled) runCatching { qrBitmap.recycle() }
+            if (brandFillerQrBitmap != null && brandFillerQrBitmap !== qrBitmap && !brandFillerQrBitmap.isRecycled) {
+                runCatching { brandFillerQrBitmap.recycle() }
+            }
         }
     }
 
     suspend fun generateSocialPostFiles(
         context: Context,
-        request: SocialPostRenderRequest
+        request: SocialPostRenderRequest,
+        onlyPageIndex: Int? = null
     ): List<File> = withContext(Dispatchers.IO) {
-        val bitmaps = generateSocialPostBitmaps(context, request)
+        val bitmaps = generateSocialPostBitmaps(context, request, onlyPageIndex = onlyPageIndex)
         val outDir = File(context.cacheDir, "social_posts").apply { mkdirs() }
-        // Clean old generated files so cache doesn't grow indefinitely
         outDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
 
         val stamp = System.currentTimeMillis()
         bitmaps.mapIndexed { idx, bmp ->
-            val file = File(outDir, "kazita_post_${stamp}_${idx + 1}.png")
-            FileOutputStream(file).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            val partNum = (onlyPageIndex ?: idx) + 1
+            val file = File(outDir, "kazita_post_${stamp}_${partNum}.png")
+            try {
+                FileOutputStream(file).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+            } finally {
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
             }
-            bmp.recycle()
             file
         }
     }
@@ -224,7 +292,10 @@ object SocialPostGenerator {
         totalPages: Int,
         photoBitmaps: Map<String, Bitmap?>,
         logoBitmap: Bitmap?,
-        qrBitmap: Bitmap?
+        qrBitmap: Bitmap?,
+        brandFillerQrBitmap: Bitmap?,
+        stampLabel: String,
+        consultanosLabel: String
     ): Bitmap {
         val format = request.prefs.format()
         val template = request.prefs.template()
@@ -251,20 +322,19 @@ object SocialPostGenerator {
         canvas.drawCircle(w * 0.06f, h * 0.88f, w * 0.24f, decorPaint)
 
         // Safe margins (Stories get extra top/bottom clearance for platform overlays)
-        val marginH = 54f
-        val topSafe = if (format == SocialPostFormat.STORY_9_16) 110f else 48f
-        val bottomSafe = if (format == SocialPostFormat.STORY_9_16) 120f else 48f
+        val marginH = 44f
+        val topSafe = if (format == SocialPostFormat.STORY_9_16) 96f else 42f
+        val bottomSafe = if (format == SocialPostFormat.STORY_9_16) 104f else 42f
         val contentWidth = w - marginH * 2f
 
-        // 2. Header section: Store Logo + Store Name + Parte X de Y + Headline + Promo validity
+        // 2. Existing Header section (preserved)
         var cursorY = topSafe
         val headerRowHeight = 76f
         val avatarSize = 68f
         val cleanStoreName = request.store.name.trim().ifBlank { "Kazita" }
 
-        // Avatar circle / logo
         val avatarRect = RectF(marginH, cursorY, marginH + avatarSize, cursorY + avatarSize)
-        if (logoBitmap != null) {
+        if (logoBitmap != null && !logoBitmap.isRecycled) {
             canvas.save()
             val clipPath = Path().apply {
                 addRoundRect(avatarRect, 18f, 18f, Path.Direction.CW)
@@ -316,9 +386,7 @@ object SocialPostGenerator {
 
         if (totalPages > 1) {
             val partLabel = "Parte ${pageIndex + 1} de $totalPages"
-            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pal.badgeOfferBg
-            }
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.badgeOfferBg }
             val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = pal.badgeOfferText
                 textSize = 20f
@@ -331,7 +399,7 @@ object SocialPostGenerator {
             canvas.drawText(partLabel, pillRect.centerX(), pillRect.centerY() + 7f, pillTextPaint)
         }
 
-        cursorY += headerRowHeight + 14f
+        cursorY += headerRowHeight + 12f
 
         val promoValidity = request.prefs.promoValidity.trim()
         if (promoValidity.isNotBlank()) {
@@ -346,54 +414,65 @@ object SocialPostGenerator {
                 cursorY + 22f,
                 valTextPaint
             )
-            cursorY += 36f
+            cursorY += 34f
         }
 
-        // 3. Reserve footer height
+        // 3. Reserve existing Footer height (adjusted cleanly for >= 15% QR and H6 stamp)
         val promoCodeNote = request.prefs.promoCodeNote.trim()
-        val promoBannerHeight = if (promoCodeNote.isNotBlank()) 56f else 0f
-        val footerHeight = if (qrBitmap != null) 184f else 132f
+        val promoBannerHeight = if (promoCodeNote.isNotBlank()) 52f else 0f
+        val showKazitaStamp = !request.store.kazitaBrandHidden
+        val footerHeight = if (qrBitmap != null) 216f else if (showKazitaStamp) 158f else 132f
         val footerTop = h - bottomSafe - footerHeight
         val gridTop = cursorY + 8f
-        val gridBottom = footerTop - promoBannerHeight - 20f
+        val gridBottom = footerTop - promoBannerHeight - 16f
 
-        // 4. Adaptive Product Grid
-        val spec = computeSocialPostGridSpec(pageProducts.size)
-        val gap = if (spec.columns == 3 || spec.rows >= 3) 20f else 26f
+        // 4. H1-H5 Tight Collage Grid centered between header & footer
         val availGridH = (gridBottom - gridTop).coerceAtLeast(240f)
-        val cellW = (contentWidth - gap * (spec.columns - 1)) / spec.columns
-        val cellH = (availGridH - gap * (spec.rows - 1)) / spec.rows
+        val spec = resolveCollageGridForPage(
+            itemCount = pageProducts.size,
+            format = format,
+            chosenOption = request.prefs.gridOption()
+        )
+        val frame = computeCollageFrame(
+            availWidth = contentWidth,
+            availHeight = availGridH,
+            cols = spec.columns,
+            rows = spec.rows
+        )
+        val collageLeft = marginH + frame.left
+        val collageTop = gridTop + frame.top
+        val collageRect = RectF(
+            collageLeft,
+            collageTop,
+            collageLeft + frame.width,
+            collageTop + frame.height
+        )
 
-        pageProducts.forEachIndexed { idx, prod ->
-            val col = idx % spec.columns
-            val row = idx / spec.columns
-            val left = marginH + col * (cellW + gap)
-            val top = gridTop + row * (cellH + gap)
-            val cardRect = RectF(left, top, left + cellW, top + cellH)
-            drawProductCard(
-                canvas = canvas,
-                rect = cardRect,
-                product = prod,
-                template = template,
-                pal = pal,
-                request = request,
-                photoBitmap = photoBitmaps[prod.photoUrl.trim()],
-                isSingleHero = pageProducts.size == 1,
-                compact = spec.columns >= 3 || spec.rows >= 3
-            )
-        }
+        drawCollageBlock(
+            canvas = canvas,
+            collageRect = collageRect,
+            spec = spec,
+            cellW = frame.cellWidth,
+            cellH = frame.cellHeight,
+            pageProducts = pageProducts,
+            request = request,
+            pal = pal,
+            cleanStoreName = cleanStoreName,
+            photoBitmaps = photoBitmaps,
+            logoBitmap = logoBitmap,
+            brandFillerQrBitmap = brandFillerQrBitmap,
+            consultanosLabel = consultanosLabel
+        )
 
-        // 5. Optional discount code strip above footer
+        // 5. Optional discount code strip above footer (preserved)
         if (promoCodeNote.isNotBlank()) {
-            val stripTop = footerTop - promoBannerHeight - 8f
+            val stripTop = footerTop - promoBannerHeight - 6f
             val stripRect = RectF(marginH, stripTop, w - marginH, stripTop + promoBannerHeight - 8f)
-            val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pal.badgeOfferBg
-            }
+            val stripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.badgeOfferBg }
             canvas.drawRoundRect(stripRect, 16f, 16f, stripPaint)
             val stripTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = pal.badgeOfferText
-                textSize = 23f
+                textSize = 22f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
@@ -405,28 +484,27 @@ object SocialPostGenerator {
             )
         }
 
-        // 6. Footer CTA + optional WhatsApp + optional link + optional QR
+        // 6. Existing Footer CTA + phone + link + >=15% QR + H6 stamp
         val footerRect = RectF(marginH, footerTop, w - marginH, footerTop + footerHeight)
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = pal.footerBg
-        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.footerBg }
         canvas.drawRoundRect(footerRect, 24f, 24f, footerPaint)
 
-        val qrBoxSize = if (qrBitmap != null) 144f else 0f
-        val footerTextMaxW = footerRect.width() - 52f - (if (qrBitmap != null) qrBoxSize + 24f else 0f)
+        // >= 15% of 1080px image width => qrDrawBox >= 166px (plus 8px quiet-zone pad => 182px white box)
+        val qrWhiteBoxSize = if (qrBitmap != null) max(180f, w * 0.168f) else 0f
+        val footerTextMaxW = footerRect.width() - 52f - (if (qrBitmap != null) qrWhiteBoxSize + 24f else 0f)
         val ctaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = pal.footerText
             textSize = if (qrBitmap != null) 28f else 30f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val metaFooterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, Color.red(pal.footerText), Color.green(pal.footerText), Color.blue(pal.footerText))
+            color = Color.argb(225, Color.red(pal.footerText), Color.green(pal.footerText), Color.blue(pal.footerText))
             textSize = 22f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         }
 
         val ctaText = request.prefs.ctaText.trim().ifBlank { "Consultá por WhatsApp 📲" }
-        var fy = footerRect.top + (if (qrBitmap != null) 54f else 48f)
+        var fy = footerRect.top + (if (qrBitmap != null) 50f else 44f)
         canvas.drawText(
             ellipsize(ctaText, ctaPaint, footerTextMaxW),
             footerRect.left + 26f,
@@ -453,207 +531,859 @@ object SocialPostGenerator {
             )
         }
 
-        if (qrBitmap != null) {
+        if (qrBitmap != null && !qrBitmap.isRecycled) {
             val qrBgRect = RectF(
-                footerRect.right - 20f - qrBoxSize,
-                footerRect.centerY() - qrBoxSize / 2f,
-                footerRect.right - 20f,
-                footerRect.centerY() + qrBoxSize / 2f
+                footerRect.right - 18f - qrWhiteBoxSize,
+                footerRect.centerY() - qrWhiteBoxSize / 2f,
+                footerRect.right - 18f,
+                footerRect.centerY() + qrWhiteBoxSize / 2f
             )
             val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
             canvas.drawRoundRect(qrBgRect, 14f, 14f, whitePaint)
+            val qrPad = 8f
             val qrDrawRect = RectF(
-                qrBgRect.left + 8f,
-                qrBgRect.top + 8f,
-                qrBgRect.right - 8f,
-                qrBgRect.bottom - 8f
+                qrBgRect.left + qrPad,
+                qrBgRect.top + qrPad,
+                qrBgRect.right - qrPad,
+                qrBgRect.bottom - qrPad
             )
-            canvas.drawBitmap(qrBitmap, null, qrDrawRect, null)
+            canvas.drawBitmap(qrBitmap, null, qrDrawRect, Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+
+        // H6: "Hecho con Kazita" stamp in the footer corner opposite the QR (~9% width, 80% opacity)
+        if (showKazitaStamp) {
+            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(204, Color.red(pal.footerText), Color.green(pal.footerText), Color.blue(pal.footerText))
+                textSize = 13.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val targetStampW = w * 0.092f // ~99px (~9% of 1080px)
+            while (badgeTextPaint.measureText(stampLabel) > targetStampW && badgeTextPaint.textSize > 10f) {
+                badgeTextPaint.textSize -= 0.5f
+            }
+            val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(38, Color.red(pal.footerText), Color.green(pal.footerText), Color.blue(pal.footerText))
+            }
+            val textW = badgeTextPaint.measureText(stampLabel)
+            val pillW = textW + 18f
+            val pillH = 24f
+            // QR is on bottom-right when present, so place stamp cleanly in bottom-left opposite QR
+            val stampLeft = footerRect.left + 24f
+            val stampBottom = footerRect.bottom - 14f
+            val stampRect = RectF(stampLeft, stampBottom - pillH, stampLeft + pillW, stampBottom)
+            canvas.drawRoundRect(stampRect, 8f, 8f, badgeBgPaint)
+            canvas.drawText(
+                stampLabel,
+                stampRect.left + 9f,
+                stampRect.centerY() + badgeTextPaint.textSize * 0.34f,
+                badgeTextPaint
+            )
         }
 
         return bmp
     }
 
-    private fun drawProductCard(
+    private fun drawCollageBlock(
         canvas: Canvas,
-        rect: RectF,
-        product: KazitaProduct,
-        template: SocialPostTemplate,
-        pal: TemplatePalette,
+        collageRect: RectF,
+        spec: SocialPostGridSpec,
+        cellW: Float,
+        cellH: Float,
+        pageProducts: List<KazitaProduct>,
         request: SocialPostRenderRequest,
+        pal: TemplatePalette,
+        cleanStoreName: String,
+        photoBitmaps: Map<String, Bitmap?>,
+        logoBitmap: Bitmap?,
+        brandFillerQrBitmap: Bitmap?,
+        consultanosLabel: String
+    ) {
+        val outerRadius = 24f
+        val dividerColor = Color.parseColor("#111827")
+        val dividerWidth = 2.5f
+        val outerClip = Path().apply {
+            addRoundRect(collageRect, outerRadius, outerRadius, Path.Direction.CW)
+        }
+
+        canvas.save()
+        canvas.clipPath(outerClip)
+
+        // Base neutral background inside collage frame
+        canvas.drawRect(collageRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.cardBg })
+
+        val totalSlots = spec.columns * spec.rows
+        val count = pageProducts.size.coerceAtMost(totalSlots)
+
+        // Draw occupied product cells
+        for (idx in 0 until count) {
+            val col = idx % spec.columns
+            val row = idx / spec.columns
+            val cellRect = RectF(
+                collageRect.left + col * cellW,
+                collageRect.top + row * cellH,
+                collageRect.left + (col + 1) * cellW,
+                collageRect.top + (row + 1) * cellH
+            )
+            val prod = pageProducts[idx]
+            drawCollageProductCell(
+                canvas = canvas,
+                cellRect = cellRect,
+                product = prod,
+                request = request,
+                pal = pal,
+                cleanStoreName = cleanStoreName,
+                photoBitmap = photoBitmaps[prod.photoUrl.trim()],
+                logoBitmap = logoBitmap,
+                compact = spec.columns >= 3 || spec.rows >= 3
+            )
+        }
+
+        // Draw leftover/empty slots on ANY page
+        if (count < totalSlots) {
+            val firstEmptyRow = count / spec.columns
+            val firstEmptyCol = count % spec.columns
+
+            if (request.prefs.fillEmptyWithBrand) {
+                // If partial row has trailing empty cells, merge those into one brand cell
+                if (firstEmptyCol > 0 && firstEmptyRow < spec.rows) {
+                    val partialRowBrandRect = RectF(
+                        collageRect.left + firstEmptyCol * cellW,
+                        collageRect.top + firstEmptyRow * cellH,
+                        collageRect.right,
+                        collageRect.top + (firstEmptyRow + 1) * cellH
+                    )
+                    drawBrandFillerCell(
+                        canvas = canvas,
+                        rect = partialRowBrandRect,
+                        request = request,
+                        cleanStoreName = cleanStoreName,
+                        logoBitmap = logoBitmap,
+                        qrBitmap = brandFillerQrBitmap,
+                        consultanosLabel = consultanosLabel
+                    )
+                    val nextRow = firstEmptyRow + 1
+                    if (nextRow < spec.rows) {
+                        val bottomRowsRect = RectF(
+                            collageRect.left,
+                            collageRect.top + nextRow * cellH,
+                            collageRect.right,
+                            collageRect.bottom
+                        )
+                        drawBrandFillerCell(
+                            canvas = canvas,
+                            rect = bottomRowsRect,
+                            request = request,
+                            cleanStoreName = cleanStoreName,
+                            logoBitmap = logoBitmap,
+                            qrBitmap = brandFillerQrBitmap,
+                            consultanosLabel = consultanosLabel
+                        )
+                    }
+                } else {
+                    val fullEmptyRect = RectF(
+                        collageRect.left,
+                        collageRect.top + firstEmptyRow * cellH,
+                        collageRect.right,
+                        collageRect.bottom
+                    )
+                    drawBrandFillerCell(
+                        canvas = canvas,
+                        rect = fullEmptyRect,
+                        request = request,
+                        cleanStoreName = cleanStoreName,
+                        logoBitmap = logoBitmap,
+                        qrBitmap = brandFillerQrBitmap,
+                        consultanosLabel = consultanosLabel
+                    )
+                }
+            } else {
+                val emptyBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = blendColors(request.store.primaryColorHex.toInt(), pal.cardBg, 0.90f)
+                }
+                for (idx in count until totalSlots) {
+                    val col = idx % spec.columns
+                    val row = idx / spec.columns
+                    val emptyRect = RectF(
+                        collageRect.left + col * cellW,
+                        collageRect.top + row * cellH,
+                        collageRect.left + (col + 1) * cellW,
+                        collageRect.top + (row + 1) * cellH
+                    )
+                    canvas.drawRect(emptyRect, emptyBg)
+                }
+            }
+        }
+
+        // H5 Optional subtle diagonal tiled watermark across collage
+        if (request.prefs.diagonalWatermark) {
+            drawDiagonalWatermarkPattern(canvas, collageRect, cleanStoreName)
+        }
+
+        // Thin dark divider lines (2.5 px) between cells (skipping interior dividers of merged brand blocks)
+        val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = dividerColor
+            strokeWidth = dividerWidth
+            style = Paint.Style.STROKE
+        }
+        for (r in 0 until spec.rows) {
+            val rowTop = collageRect.top + r * cellH
+            val rowBottom = collageRect.top + (r + 1) * cellH
+            val occupiedInRow = ((count - r * spec.columns).coerceIn(0, spec.columns))
+            val isMergedEmptyRow = request.prefs.fillEmptyWithBrand && occupiedInRow == 0
+
+            if (r > 0) {
+                val prevRowOccupied = ((count - (r - 1) * spec.columns).coerceIn(0, spec.columns))
+                val prevWasMergedEmpty = request.prefs.fillEmptyWithBrand && prevRowOccupied == 0
+                if (!(isMergedEmptyRow && prevWasMergedEmpty)) {
+                    canvas.drawLine(collageRect.left, rowTop, collageRect.right, rowTop, divPaint)
+                }
+            }
+            if (!isMergedEmptyRow) {
+                val maxDivCol = if (request.prefs.fillEmptyWithBrand && occupiedInRow in 1 until spec.columns) {
+                    occupiedInRow
+                } else {
+                    spec.columns - 1
+                }
+                for (c in 1..maxDivCol) {
+                    if (c < spec.columns) {
+                        val x = collageRect.left + c * cellW
+                        canvas.drawLine(x, rowTop, x, rowBottom, divPaint)
+                    }
+                }
+            }
+        }
+
+        canvas.restore()
+
+        // Outer rounded border stroke around the collage only
+        val outerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = dividerColor
+            strokeWidth = 3f
+            style = Paint.Style.STROKE
+        }
+        canvas.drawRoundRect(collageRect, outerRadius, outerRadius, outerBorderPaint)
+    }
+
+    private fun drawCollageProductCell(
+        canvas: Canvas,
+        cellRect: RectF,
+        product: KazitaProduct,
+        request: SocialPostRenderRequest,
+        pal: TemplatePalette,
+        cleanStoreName: String,
         photoBitmap: Bitmap?,
-        isSingleHero: Boolean,
+        logoBitmap: Bitmap?,
         compact: Boolean
     ) {
-        val corner = if (compact) 20f else 26f
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (template == SocialPostTemplate.OSCURA) Color.argb(80, 0, 0, 0) else Color.argb(26, 15, 23, 42)
-        }
-        val shadowRect = RectF(rect.left, rect.top + 6f, rect.right, rect.bottom + 8f)
-        canvas.drawRoundRect(shadowRect, corner, corner, shadowPaint)
+        val storePrimary = request.store.primaryColorHex.toInt()
+        val storeAccent = request.store.accentColorHex.toInt()
+        val minSide = min(cellRect.width(), cellRect.height())
 
-        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.cardBg }
-        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = pal.cardBorder
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f
-        }
-        canvas.drawRoundRect(rect, corner, corner, cardBgPaint)
-        canvas.drawRoundRect(rect, corner, corner, cardBorderPaint)
-
-        val pad = if (compact) 14f else 20f
-        val innerW = rect.width() - pad * 2f
-        val imageFraction = when {
-            isSingleHero -> 0.62f
-            compact -> 0.50f
-            else -> 0.56f
-        }
-        val imgRect = RectF(
-            rect.left + pad,
-            rect.top + pad,
-            rect.right - pad,
-            rect.top + pad + ((rect.height() - pad * 2f) * imageFraction)
-        )
-
-        // Draw photo or colored initial card
         canvas.save()
-        val imgPath = Path().apply {
-            addRoundRect(imgRect, corner * 0.72f, corner * 0.72f, Path.Direction.CW)
-        }
-        canvas.clipPath(imgPath)
-        if (photoBitmap != null) {
-            drawCenterCropBitmap(canvas, photoBitmap, imgRect)
+        canvas.clipRect(cellRect)
+
+        // 1. Photo (FILL centerCrop or FIT enter with tinted backdrop) or placeholder monogram
+        if (photoBitmap != null && !photoBitmap.isRecycled) {
+            if (request.prefs.photoFraming() == SocialPhotoFraming.FIT) {
+                val softBackdrop = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = blendColors(storePrimary, Color.WHITE, 0.88f)
+                }
+                canvas.drawRect(cellRect, softBackdrop)
+                drawFitCenterBitmap(canvas, photoBitmap, cellRect)
+            } else {
+                drawCenterCropBitmap(canvas, photoBitmap, cellRect)
+            }
         } else {
-            val tintBg = blendColors(
-                request.store.primaryColorHex.toInt(),
-                if (template == SocialPostTemplate.OSCURA) Color.parseColor("#0F172A") else Color.WHITE,
-                0.78f
-            )
-            val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tintBg }
-            canvas.drawRect(imgRect, placeholderPaint)
+            val tintTop = blendColors(storePrimary, Color.WHITE, 0.68f)
+            val tintBottom = blendColors(storePrimary, Color.WHITE, 0.86f)
+            val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cellRect.left, cellRect.top, cellRect.right, cellRect.bottom,
+                    tintTop, tintBottom, Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(cellRect, placeholderPaint)
             val letter = product.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "P"
             val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (template == SocialPostTemplate.OSCURA) Color.WHITE else request.store.primaryColorHex.toInt()
-                textSize = min(imgRect.width(), imgRect.height()) * 0.36f
+                color = storePrimary
+                textSize = minSide * 0.36f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             canvas.drawText(
                 letter,
-                imgRect.centerX(),
-                imgRect.centerY() + (letterPaint.textSize * 0.35f),
+                cellRect.centerX(),
+                cellRect.centerY() + (letterPaint.textSize * 0.28f),
                 letterPaint
             )
         }
-        canvas.restore()
+
+        // Out-of-stock subtle dimming overlay
+        if (product.stock <= 0) {
+            canvas.drawRect(cellRect, Paint().apply { color = Color.argb(115, 0, 0, 0) })
+        }
 
         val eff = product.resolveEffectivePriceWithOverride(
             overrideOffer = request.offerOverrides[product.id],
             nowMs = request.nowMs
         )
-        // Offer seal on top-left of image
-        if (eff.hasActiveOffer) {
-            val sealText = if (eff.activeLabel.equals("OFERTA", ignoreCase = true)) {
-                "-${eff.discountPercent}%"
-            } else {
-                "${eff.activeLabel.uppercase()} -${eff.discountPercent}%"
+        val showProductPrice = request.prefs.showPrices &&
+            product.id !in request.hiddenPriceProductIds &&
+            eff.effectivePrice > 0.0
+        val showName = request.prefs.showNames && product.name.isNotBlank()
+        val stockText = resolveSocialStockBadgeText(product, request.prefs.stockDisplay())
+
+        // 2. Bottom dark gradient (transparent -> 62% black) when name or price tag is shown
+        if (showName || showProductPrice) {
+            val gradTop = cellRect.top + cellRect.height() * 0.50f
+            val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cellRect.left, gradTop, cellRect.left, cellRect.bottom,
+                    Color.TRANSPARENT, Color.argb(165, 0, 0, 0), Shader.TileMode.CLAMP
+                )
             }
-            val sealPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pal.badgeOfferBg }
-            val sealTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pal.badgeOfferText
-                textSize = if (compact) 17f else 21f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val maxSealW = imgRect.width() - 16f
-            val clippedSeal = ellipsize(sealText, sealTextPaint, maxSealW - 22f)
-            val sealW = (sealTextPaint.measureText(clippedSeal) + 24f).coerceAtMost(maxSealW)
-            val sealH = if (compact) 30f else 36f
-            val sealRect = RectF(imgRect.left + 10f, imgRect.top + 10f, imgRect.left + 10f + sealW, imgRect.top + 10f + sealH)
-            canvas.drawRoundRect(sealRect, 14f, 14f, sealPaint)
-            canvas.drawText(
-                clippedSeal,
-                sealRect.left + 12f,
-                sealRect.centerY() + (sealTextPaint.textSize * 0.34f),
-                sealTextPaint
-            )
+            canvas.drawRect(cellRect.left, gradTop, cellRect.right, cellRect.bottom, gradPaint)
         }
 
-        // Stock display badge (NEVER exact stock count)
-        val stockText = resolveSocialStockBadgeText(product, request.prefs.stockDisplay())
+        val edgePad = (minSide * 0.045f).coerceIn(8f, 16f)
+
+        // 3. Top-left Stock Ribbon (never numeric count)
+        var stockPillBottom = cellRect.top + edgePad
         if (!stockText.isNullOrBlank()) {
+            val isAgotado = stockText.equals("Agotado", ignoreCase = true)
             val isLast = stockText.contains("Últimas", ignoreCase = true)
-            val stockBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isLast) Color.parseColor("#FEF3C7") else pal.badgeStockBg
+            val isPreOrder = stockText.contains("encargo", ignoreCase = true)
+            val bgColor = when {
+                isAgotado -> Color.parseColor("#DC2626")
+                isLast -> Color.parseColor("#F59E0B")
+                isPreOrder -> Color.parseColor("#0F766E")
+                else -> Color.parseColor("#065F46")
             }
+            val fgColor = Color.WHITE
             val stockTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isLast) Color.parseColor("#B45309") else pal.badgeStockText
-                textSize = if (compact) 15f else 18f
+                color = fgColor
+                textSize = (minSide * 0.056f).coerceIn(13f, 22f)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            val badgeW = (stockTextPaint.measureText(stockText) + 20f).coerceAtMost(imgRect.width() - 16f)
-            val badgeH = if (compact) 26f else 32f
+            val maxW = cellRect.width() * 0.56f
+            val clipped = ellipsize(stockText, stockTextPaint, maxW - 18f)
+            val pillW = (stockTextPaint.measureText(clipped) + 18f).coerceAtMost(maxW)
+            val pillH = stockTextPaint.textSize + 12f
             val stockRect = RectF(
-                imgRect.right - 10f - badgeW,
-                imgRect.bottom - 10f - badgeH,
-                imgRect.right - 10f,
-                imgRect.bottom - 10f
+                cellRect.left + edgePad,
+                cellRect.top + edgePad,
+                cellRect.left + edgePad + pillW,
+                cellRect.top + edgePad + pillH
             )
-            canvas.drawRoundRect(stockRect, 12f, 12f, stockBg)
+            canvas.drawRoundRect(stockRect, 9f, 9f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor })
             canvas.drawText(
-                ellipsize(stockText, stockTextPaint, badgeW - 14f),
-                stockRect.left + 10f,
-                stockRect.centerY() + (stockTextPaint.textSize * 0.34f),
+                clipped,
+                stockRect.left + 9f,
+                stockRect.centerY() + stockTextPaint.textSize * 0.34f,
                 stockTextPaint
             )
+            stockPillBottom = stockRect.bottom
         }
 
-        // Product title & prices below image
-        val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = pal.bodyColor
-            textSize = when {
-                isSingleHero -> 36f
-                compact -> 21f
-                else -> 26f
+        // 4. Top-right Offer % badge (if offer active)
+        var offerBadgeBottom = cellRect.top + edgePad
+        if (eff.hasActiveOffer) {
+            val sealText = "-${eff.discountPercent}%"
+            val sealTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minSide * 0.068f).coerceIn(15f, 26f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
             }
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val lineStep = namePaint.textSize * 1.18f
-        val textTop = imgRect.bottom + (if (compact) 14f else 20f)
-        val wrappedLines = wrapTwoLines(product.name.trim(), namePaint, innerW)
-        var textY = textTop + namePaint.textSize * 0.85f
-        wrappedLines.forEach { ln ->
-            canvas.drawText(ln, rect.left + pad, textY, namePaint)
-            textY += lineStep
+            val sealW = (sealTextPaint.measureText(sealText) + 20f).coerceAtMost(cellRect.width() * 0.42f)
+            val sealH = sealTextPaint.textSize + 12f
+            val sealRect = RectF(
+                cellRect.right - edgePad - sealW,
+                cellRect.top + edgePad,
+                cellRect.right - edgePad,
+                cellRect.top + edgePad + sealH
+            )
+            val sealPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#DC2626")
+                setShadowLayer(4f, 0f, 2f, Color.argb(90, 0, 0, 0))
+            }
+            canvas.drawRoundRect(sealRect, 10f, 10f, sealPaint)
+            canvas.drawText(
+                sealText,
+                sealRect.centerX(),
+                sealRect.centerY() + sealTextPaint.textSize * 0.35f,
+                sealTextPaint
+            )
+            offerBadgeBottom = sealRect.bottom
         }
 
-        val showProductPrice = request.prefs.showPrices && product.id !in request.hiddenPriceProductIds
-        if (showProductPrice && eff.effectivePrice > 0.0) {
-            val pricePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = pal.priceColor
+        // 5. H2 Bottom-right Price Tag inside cell (3 styles + offer strikethrough)
+        var priceReserveLeft = cellRect.right - edgePad
+        if (showProductPrice) {
+            priceReserveLeft = drawPriceTagInCell(
+                canvas = canvas,
+                cellRect = cellRect,
+                edgePad = edgePad,
+                minSide = minSide,
+                effectivePrice = eff.effectivePrice,
+                basePrice = eff.basePrice,
+                hasOffer = eff.hasActiveOffer,
+                style = request.prefs.priceTagStyle(),
+                regularBgColor = if (storeAccent == 0) Color.parseColor("#EA580C") else storeAccent,
+                offerBgColor = Color.parseColor("#DC2626")
+            )
+        }
+
+        // 6. H2 Bottom-left white Product Name (1-2 lines, shadow, optional)
+        if (showName) {
+            val nameMaxW = (priceReserveLeft - (cellRect.left + edgePad) - 8f).coerceAtLeast(cellRect.width() * 0.42f)
+            val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
                 textSize = when {
-                    isSingleHero -> 42f
-                    compact -> 24f
-                    else -> 30f
+                    minSide >= 650f -> 30f
+                    compact -> (minSide * 0.072f).coerceIn(15f, 22f)
+                    else -> (minSide * 0.068f).coerceIn(18f, 26f)
                 }
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(5f, 0f, 2f, Color.argb(200, 0, 0, 0))
             }
-            val priceY = (rect.bottom - pad - 4f).coerceAtLeast(textY + 4f)
-            if (eff.hasActiveOffer) {
-                val baseText = formatCurrency(eff.basePrice)
-                val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = pal.strikeColor
-                    textSize = if (compact) 17f else 22f
-                    flags = Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
-                }
-                val newText = formatCurrency(eff.effectivePrice)
-                canvas.drawText(newText, rect.left + pad, priceY, pricePaint)
-                val strikeX = rect.left + pad + pricePaint.measureText(newText) + 12f
-                if (strikeX + strikePaint.measureText(baseText) <= rect.right - pad) {
-                    canvas.drawText(baseText, strikeX, priceY - 2f, strikePaint)
-                }
-            } else {
-                canvas.drawText(formatCurrency(eff.effectivePrice), rect.left + pad, priceY, pricePaint)
+            val lines = wrapTwoLines(product.name.trim(), namePaint, nameMaxW)
+            val lineStep = namePaint.textSize * 1.15f
+            val totalTextH = lines.size * lineStep
+            var lineY = cellRect.bottom - edgePad - totalTextH + namePaint.textSize * 0.85f
+            lines.forEach { ln ->
+                canvas.drawText(ln, cellRect.left + edgePad, lineY, namePaint)
+                lineY += lineStep
             }
+        }
+
+        // 7. H5 Per-cell anti-theft watermark with smart corner collision avoidance
+        if (request.prefs.watermarkEnabled) {
+            val corner = chooseWatermarkCorner(
+                hasStockTopLeft = !stockText.isNullOrBlank(),
+                hasOfferTopRight = eff.hasActiveOffer,
+                hasPriceBottomRight = showProductPrice,
+                hasNameBottom = showName
+            )
+            drawCellWatermark(
+                canvas = canvas,
+                cellRect = cellRect,
+                edgePad = edgePad,
+                corner = corner,
+                fraction = request.prefs.watermarkSize().widthFraction,
+                opacity = request.prefs.clampedWatermarkOpacity(),
+                logoBitmap = logoBitmap,
+                storeName = cleanStoreName,
+                topLeftOccupiedBottom = stockPillBottom,
+                topRightOccupiedBottom = offerBadgeBottom
+            )
+        }
+
+        canvas.restore()
+    }
+
+    /**
+     * Draws one of 3 price tag styles in the bottom-right of a collage cell and returns the tag's left X edge.
+     */
+    private fun drawPriceTagInCell(
+        canvas: Canvas,
+        cellRect: RectF,
+        edgePad: Float,
+        minSide: Float,
+        effectivePrice: Double,
+        basePrice: Double,
+        hasOffer: Boolean,
+        style: SocialPriceTagStyle,
+        regularBgColor: Int,
+        offerBgColor: Int
+    ): Float {
+        val priceText = formatCurrency(effectivePrice)
+        val strikeText = if (hasOffer) formatCurrency(basePrice) else ""
+        val bgColor = if (hasOffer) offerBgColor else regularBgColor
+
+        val priceTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (minSide * 0.084f).coerceIn(17f, 34f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 255, 240, 240)
+            textSize = (priceTextPaint.textSize * 0.62f).coerceIn(11f, 20f)
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
+            textAlign = Paint.Align.CENTER
+        }
+
+        val maxBadgeW = cellRect.width() * 0.60f
+        while (priceTextPaint.measureText(priceText) > maxBadgeW - 28f && priceTextPaint.textSize > 13f) {
+            priceTextPaint.textSize -= 1f
+        }
+        val priceTextW = priceTextPaint.measureText(priceText)
+        val strikeW = if (hasOffer) strikePaint.measureText(strikeText) else 0f
+        val contentW = max(priceTextW, strikeW)
+        val extraTopH = if (hasOffer) strikePaint.textSize + 3f else 0f
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = bgColor
+            setShadowLayer(6f, 0f, 2f, Color.argb(120, 0, 0, 0))
+        }
+
+        return when (style) {
+            SocialPriceTagStyle.TAG -> {
+                val notchW = (priceTextPaint.textSize * 0.65f).coerceIn(12f, 22f)
+                val boxW = (contentW + notchW + 22f).coerceAtMost(maxBadgeW)
+                val boxH = priceTextPaint.textSize + extraTopH + 18f
+                val tagRect = RectF(
+                    cellRect.right - edgePad - boxW,
+                    cellRect.bottom - edgePad - boxH,
+                    cellRect.right - edgePad,
+                    cellRect.bottom - edgePad
+                )
+                val r = 10f
+                val path = Path().apply {
+                    moveTo(tagRect.left, tagRect.centerY())
+                    lineTo(tagRect.left + notchW, tagRect.top)
+                    lineTo(tagRect.right - r, tagRect.top)
+                    quadTo(tagRect.right, tagRect.top, tagRect.right, tagRect.top + r)
+                    lineTo(tagRect.right, tagRect.bottom - r)
+                    quadTo(tagRect.right, tagRect.bottom, tagRect.right - r, tagRect.bottom)
+                    lineTo(tagRect.left + notchW, tagRect.bottom)
+                    close()
+                }
+                canvas.drawPath(path, bgPaint)
+                // Tag punched hole
+                val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 255, 255) }
+                canvas.drawCircle(
+                    tagRect.left + notchW * 0.68f,
+                    tagRect.centerY(),
+                    (boxH * 0.11f).coerceIn(3f, 5.5f),
+                    holePaint
+                )
+                val textCenterX = tagRect.left + notchW + (tagRect.width() - notchW) / 2f
+                if (hasOffer) {
+                    canvas.drawText(strikeText, textCenterX, tagRect.top + strikePaint.textSize + 6f, strikePaint)
+                    canvas.drawText(priceText, textCenterX, tagRect.bottom - 9f, priceTextPaint)
+                } else {
+                    canvas.drawText(priceText, textCenterX, tagRect.centerY() + priceTextPaint.textSize * 0.35f, priceTextPaint)
+                }
+                tagRect.left
+            }
+
+            SocialPriceTagStyle.PILL -> {
+                val boxW = (contentW + 26f).coerceAtMost(maxBadgeW)
+                val boxH = priceTextPaint.textSize + extraTopH + 18f
+                val pillRect = RectF(
+                    cellRect.right - edgePad - boxW,
+                    cellRect.bottom - edgePad - boxH,
+                    cellRect.right - edgePad,
+                    cellRect.bottom - edgePad
+                )
+                canvas.drawRoundRect(pillRect, boxH / 2f, boxH / 2f, bgPaint)
+                if (hasOffer) {
+                    canvas.drawText(strikeText, pillRect.centerX(), pillRect.top + strikePaint.textSize + 6f, strikePaint)
+                    canvas.drawText(priceText, pillRect.centerX(), pillRect.bottom - 9f, priceTextPaint)
+                } else {
+                    canvas.drawText(priceText, pillRect.centerX(), pillRect.centerY() + priceTextPaint.textSize * 0.35f, priceTextPaint)
+                }
+                pillRect.left
+            }
+
+            SocialPriceTagStyle.CIRCLE -> {
+                val diameter = max(contentW + 22f, priceTextPaint.textSize + extraTopH + 24f)
+                    .coerceIn(48f, min(maxBadgeW, cellRect.height() * 0.44f))
+                val cx = cellRect.right - edgePad - diameter / 2f
+                val cy = cellRect.bottom - edgePad - diameter / 2f
+                canvas.drawCircle(cx, cy, diameter / 2f, bgPaint)
+                if (hasOffer) {
+                    canvas.drawText(strikeText, cx, cy - priceTextPaint.textSize * 0.12f, strikePaint)
+                    canvas.drawText(priceText, cx, cy + priceTextPaint.textSize * 0.72f, priceTextPaint)
+                } else {
+                    canvas.drawText(priceText, cx, cy + priceTextPaint.textSize * 0.35f, priceTextPaint)
+                }
+                cx - diameter / 2f
+            }
+        }
+    }
+
+    private fun drawCellWatermark(
+        canvas: Canvas,
+        cellRect: RectF,
+        edgePad: Float,
+        corner: WatermarkCorner,
+        fraction: Float,
+        opacity: Float,
+        logoBitmap: Bitmap?,
+        storeName: String,
+        topLeftOccupiedBottom: Float,
+        topRightOccupiedBottom: Float
+    ) {
+        val alphaInt = (opacity.coerceIn(0.30f, 0.80f) * 255f).roundToInt()
+        val wmW = (cellRect.width() * fraction).coerceIn(32f, cellRect.width() * 0.28f)
+        val wmH = (wmW * 0.65f).coerceAtLeast(24f)
+
+        val rect = when (corner) {
+            WatermarkCorner.TOP_RIGHT -> {
+                val topY = max(cellRect.top + edgePad, topRightOccupiedBottom + 6f)
+                RectF(cellRect.right - edgePad - wmW, topY, cellRect.right - edgePad, topY + wmH)
+            }
+            WatermarkCorner.TOP_LEFT -> {
+                val topY = max(cellRect.top + edgePad, topLeftOccupiedBottom + 6f)
+                RectF(cellRect.left + edgePad, topY, cellRect.left + edgePad + wmW, topY + wmH)
+            }
+            WatermarkCorner.BOTTOM_LEFT -> RectF(
+                cellRect.left + edgePad,
+                cellRect.bottom - edgePad - wmH,
+                cellRect.left + edgePad + wmW,
+                cellRect.bottom - edgePad
+            )
+            WatermarkCorner.BOTTOM_RIGHT -> RectF(
+                cellRect.right - edgePad - wmW,
+                cellRect.bottom - edgePad - wmH,
+                cellRect.right - edgePad,
+                cellRect.bottom - edgePad
+            )
+        }
+
+        if (logoBitmap != null && !logoBitmap.isRecycled) {
+            val shadowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((alphaInt * 0.28f).roundToInt(), 0, 0, 0)
+            }
+            canvas.drawRoundRect(rect, 8f, 8f, shadowBg)
+            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = alphaInt
+            }
+            drawFitCenterBitmap(canvas, logoBitmap, rect, bmpPaint)
+        } else {
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(alphaInt, 255, 255, 255)
+                textSize = (wmW * 0.26f).coerceIn(11f, 20f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+                setShadowLayer(4f, 0f, 1.5f, Color.argb(alphaInt, 0, 0, 0))
+            }
+            val label = ellipsize(storeName, textPaint, wmW + 24f)
+            val pillW = min(textPaint.measureText(label) + 14f, cellRect.width() * 0.42f)
+            val pillRect = RectF(
+                if (corner == WatermarkCorner.TOP_RIGHT || corner == WatermarkCorner.BOTTOM_RIGHT) {
+                    rect.right - pillW
+                } else rect.left,
+                rect.top,
+                if (corner == WatermarkCorner.TOP_RIGHT || corner == WatermarkCorner.BOTTOM_RIGHT) {
+                    rect.right
+                } else rect.left + pillW,
+                rect.top + textPaint.textSize + 10f
+            )
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb((alphaInt * 0.48f).roundToInt(), 15, 23, 42)
+            }
+            canvas.drawRoundRect(pillRect, 8f, 8f, bgPaint)
+            canvas.drawText(
+                label,
+                pillRect.centerX(),
+                pillRect.centerY() + textPaint.textSize * 0.34f,
+                textPaint
+            )
+        }
+    }
+
+    private fun drawDiagonalWatermarkPattern(
+        canvas: Canvas,
+        collageRect: RectF,
+        storeName: String
+    ) {
+        canvas.save()
+        canvas.clipRect(collageRect)
+        val diagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(34, 255, 255, 255)
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(2f, 0f, 1f, Color.argb(26, 0, 0, 0))
+        }
+        val clean = storeName.ifBlank { "Kazita" }
+        val stepX = (diagPaint.measureText(clean) + 95f).coerceAtLeast(180f)
+        val stepY = 135f
+        canvas.rotate(-28f, collageRect.centerX(), collageRect.centerY())
+        val span = max(collageRect.width(), collageRect.height()) * 1.4f
+        var y = collageRect.centerY() - span / 2f
+        var rowIdx = 0
+        while (y < collageRect.centerY() + span / 2f) {
+            var x = collageRect.centerX() - span / 2f + (if (rowIdx % 2 == 0) 0f else stepX * 0.5f)
+            while (x < collageRect.centerX() + span / 2f) {
+                canvas.drawText(clean, x, y, diagPaint)
+                x += stepX
+            }
+            y += stepY
+            rowIdx++
+        }
+        canvas.restore()
+    }
+
+    private fun drawBrandFillerCell(
+        canvas: Canvas,
+        rect: RectF,
+        request: SocialPostRenderRequest,
+        cleanStoreName: String,
+        logoBitmap: Bitmap?,
+        qrBitmap: Bitmap?,
+        consultanosLabel: String
+    ) {
+        val storePrimary = request.store.primaryColorHex.toInt()
+        val storeAccent = request.store.accentColorHex.toInt()
+        val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                storePrimary,
+                blendColors(storePrimary, Color.BLACK, 0.35f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(rect, gradPaint)
+
+        val minSide = min(rect.width(), rect.height())
+        val isWide = rect.width() > rect.height() * 1.45f
+        val pad = (minSide * 0.08f).coerceIn(10f, 24f)
+
+        val showPhone = request.prefs.includePhone && request.contactWhatsapp.isNotBlank()
+        val qrSize = if (qrBitmap != null && !qrBitmap.isRecycled) {
+            (minSide * if (isWide) 0.58f else 0.36f).coerceIn(48f, 148f)
+        } else 0f
+
+        val logoSize = (minSide * if (isWide) 0.44f else 0.28f).coerceIn(40f, 120f)
+
+        if (isWide) {
+            // Horizontal brand block: [Logo] [Store Name + Consultanos + Phone] [QR]
+            val contentLeft = rect.left + pad
+            val logoRect = RectF(
+                contentLeft,
+                rect.centerY() - logoSize / 2f,
+                contentLeft + logoSize,
+                rect.centerY() + logoSize / 2f
+            )
+            drawFillerLogoOrMonogram(canvas, logoRect, logoBitmap, cleanStoreName, storePrimary)
+
+            val rightQrLeft = if (qrSize > 0f) rect.right - pad - qrSize else rect.right - pad
+            if (qrBitmap != null && qrSize > 0f) {
+                val qrBg = RectF(
+                    rightQrLeft,
+                    rect.centerY() - qrSize / 2f,
+                    rightQrLeft + qrSize,
+                    rect.centerY() + qrSize / 2f
+                )
+                canvas.drawRoundRect(qrBg, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+                val qrDraw = RectF(qrBg.left + 5f, qrBg.top + 5f, qrBg.right - 5f, qrBg.bottom - 5f)
+                canvas.drawBitmap(qrBitmap, null, qrDraw, Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+
+            val textLeft = logoRect.right + pad * 0.8f
+            val textMaxW = (rightQrLeft - textLeft - 10f).coerceAtLeast(60f)
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (rect.height() * 0.14f).coerceIn(18f, 34f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = blendColors(storeAccent, Color.WHITE, 0.25f)
+                textSize = (titlePaint.textSize * 0.72f).coerceIn(14f, 22f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val phonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(230, 255, 255, 255)
+                textSize = (subPaint.textSize * 0.86f).coerceIn(12f, 19f)
+            }
+            val startY = rect.centerY() - (if (showPhone) 16f else 4f)
+            canvas.drawText(ellipsize(cleanStoreName, titlePaint, textMaxW), textLeft, startY, titlePaint)
+            canvas.drawText(ellipsize(consultanosLabel, subPaint, textMaxW), textLeft, startY + titlePaint.textSize * 0.95f, subPaint)
+            if (showPhone) {
+                canvas.drawText(
+                    ellipsize(request.contactWhatsapp, phonePaint, textMaxW),
+                    textLeft,
+                    startY + titlePaint.textSize * 0.95f + subPaint.textSize * 1.1f,
+                    phonePaint
+                )
+            }
+        } else {
+            // Vertical / square brand block
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minSide * 0.088f).coerceIn(16f, 32f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = blendColors(storeAccent, Color.WHITE, 0.25f)
+                textSize = (titlePaint.textSize * 0.74f).coerceIn(13f, 22f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val phonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(230, 255, 255, 255)
+                textSize = (subPaint.textSize * 0.86f).coerceIn(12f, 19f)
+                textAlign = Paint.Align.CENTER
+            }
+
+            val totalH = logoSize + 12f + titlePaint.textSize + subPaint.textSize +
+                (if (showPhone) phonePaint.textSize + 8f else 0f) +
+                (if (qrSize > 0f) qrSize + 14f else 0f)
+            var cy = (rect.centerY() - totalH / 2f).coerceAtLeast(rect.top + pad)
+
+            val logoRect = RectF(
+                rect.centerX() - logoSize / 2f,
+                cy,
+                rect.centerX() + logoSize / 2f,
+                cy + logoSize
+            )
+            drawFillerLogoOrMonogram(canvas, logoRect, logoBitmap, cleanStoreName, storePrimary)
+            cy += logoSize + titlePaint.textSize + 8f
+
+            val maxTextW = rect.width() - pad * 2f
+            canvas.drawText(ellipsize(cleanStoreName, titlePaint, maxTextW), rect.centerX(), cy, titlePaint)
+            cy += subPaint.textSize + 6f
+            canvas.drawText(ellipsize(consultanosLabel, subPaint, maxTextW), rect.centerX(), cy, subPaint)
+            if (showPhone) {
+                cy += phonePaint.textSize + 6f
+                canvas.drawText(ellipsize(request.contactWhatsapp, phonePaint, maxTextW), rect.centerX(), cy, phonePaint)
+            }
+            if (qrBitmap != null && qrSize > 0f) {
+                cy += 12f
+                val availQrH = (rect.bottom - pad - cy).coerceAtMost(qrSize)
+                if (availQrH >= 42f) {
+                    val qrBg = RectF(
+                        rect.centerX() - availQrH / 2f,
+                        cy,
+                        rect.centerX() + availQrH / 2f,
+                        cy + availQrH
+                    )
+                    canvas.drawRoundRect(qrBg, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+                    val qrDraw = RectF(qrBg.left + 5f, qrBg.top + 5f, qrBg.right - 5f, qrBg.bottom - 5f)
+                    canvas.drawBitmap(qrBitmap, null, qrDraw, Paint(Paint.FILTER_BITMAP_FLAG))
+                }
+            }
+        }
+    }
+
+    private fun drawFillerLogoOrMonogram(
+        canvas: Canvas,
+        logoRect: RectF,
+        logoBitmap: Bitmap?,
+        cleanStoreName: String,
+        storePrimary: Int
+    ) {
+        if (logoBitmap != null && !logoBitmap.isRecycled) {
+            canvas.save()
+            val clip = Path().apply { addRoundRect(logoRect, 18f, 18f, Path.Direction.CW) }
+            canvas.clipPath(clip)
+            drawCenterCropBitmap(canvas, logoBitmap, logoRect)
+            canvas.restore()
+        } else {
+            canvas.drawRoundRect(logoRect, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+            val letter = cleanStoreName.firstOrNull()?.uppercaseChar()?.toString() ?: "K"
+            val initPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = storePrimary
+                textSize = logoRect.height() * 0.52f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(letter, logoRect.centerX(), logoRect.centerY() + initPaint.textSize * 0.35f, initPaint)
         }
     }
 
@@ -750,7 +1480,9 @@ object SocialPostGenerator {
                 .build()
             val result = loader.execute(req)
             if (result is SuccessResult) {
-                (result.drawable as? BitmapDrawable)?.bitmap
+                (result.drawable as? BitmapDrawable)?.bitmap?.let { orig ->
+                    orig.copy(Bitmap.Config.ARGB_8888, false) ?: orig
+                }
             } else null
         }.getOrNull()
     }
@@ -761,7 +1493,10 @@ object SocialPostGenerator {
         darkColor: Int = Color.BLACK,
         lightColor: Int = Color.WHITE
     ): Bitmap? = runCatching {
-        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val hints = mapOf(
+            EncodeHintType.MARGIN to 2,
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.Q
+        )
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         for (x in 0 until sizePx) {
@@ -787,6 +1522,26 @@ object SocialPostGenerator {
             Rect(0, top, bmp.width, top + targetH.roundToInt())
         }
         canvas.drawBitmap(bmp, srcRect, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+
+    private fun drawFitCenterBitmap(
+        canvas: Canvas,
+        bmp: Bitmap,
+        dst: RectF,
+        paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    ) {
+        val bw = bmp.width.toFloat().coerceAtLeast(1f)
+        val bh = bmp.height.toFloat().coerceAtLeast(1f)
+        val scale = min(dst.width() / bw, dst.height() / bh)
+        val drawW = bw * scale
+        val drawH = bh * scale
+        val outRect = RectF(
+            dst.centerX() - drawW / 2f,
+            dst.centerY() - drawH / 2f,
+            dst.centerX() + drawW / 2f,
+            dst.centerY() + drawH / 2f
+        )
+        canvas.drawBitmap(bmp, null, outRect, paint)
     }
 
     private fun wrapTwoLines(text: String, paint: Paint, maxW: Float): List<String> {

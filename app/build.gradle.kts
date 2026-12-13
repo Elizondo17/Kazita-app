@@ -14,12 +14,12 @@ val resolvedVersionCode = (project.findProperty("appVersionCode") as? String
     ?: System.getenv("APP_VERSION_CODE"))
     ?.trim()
     ?.toIntOrNull()
-    ?: 6
+    ?: 7
 val resolvedVersionName = (project.findProperty("appVersionName") as? String
     ?: System.getenv("APP_VERSION_NAME"))
     ?.trim()
     ?.takeIf { it.isNotBlank() }
-    ?: "1.5.0"
+    ?: "1.5.1"
 
 android {
   namespace = "com.example"

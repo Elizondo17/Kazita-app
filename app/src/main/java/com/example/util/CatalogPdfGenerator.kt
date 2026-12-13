@@ -44,7 +44,8 @@ object CatalogPdfGenerator {
     fun generateCatalogPdf(
         context: Context,
         snapshot: PublicCatalogSnapshot,
-        seller: StoreMember? = null
+        seller: StoreMember? = null,
+        kazitaBrandHidden: Boolean = false
     ): File {
         val outDir = File(context.cacheDir, "catalog_pdfs").apply { mkdirs() }
         val safeCode = snapshot.storeCode
@@ -238,11 +239,25 @@ object CatalogPdfGenerator {
                 }
 
                 canvas.drawText(
-                    "Kazita • Página $pageNum de $totalPages",
+                    "Página $pageNum de $totalPages",
                     MARGIN_H,
                     PAGE_HEIGHT - 18f,
                     footerPaint
                 )
+                if (!kazitaBrandHidden) {
+                    val stampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(204, 15, 23, 42)
+                        textSize = 9.5f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        textAlign = Paint.Align.RIGHT
+                    }
+                    canvas.drawText(
+                        context.getString(R.string.made_with_kazita_stamp),
+                        PAGE_WIDTH - MARGIN_H,
+                        PAGE_HEIGHT - 18f,
+                        stampPaint
+                    )
+                }
                 pdfDocument.finishPage(page)
             }
 

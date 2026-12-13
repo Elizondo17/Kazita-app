@@ -856,6 +856,7 @@ fun openBatteryOptimizationSettings(context: Context) {
 fun ShareReceiptDialog(
     sale: KazitaSale,
     storeName: String,
+    kazitaBrandHidden: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -916,7 +917,12 @@ fun ShareReceiptDialog(
                     scope.launch {
                         val res = runCatching {
                             withContext(Dispatchers.IO) {
-                                SaleReceiptGenerator.generateReceiptPdf(context, sale, storeName)
+                                SaleReceiptGenerator.generateReceiptPdf(
+                                    context = context,
+                                    sale = sale,
+                                    storeName = storeName,
+                                    kazitaBrandHidden = kazitaBrandHidden
+                                )
                             }
                         }
                         isGeneratingPdf = false

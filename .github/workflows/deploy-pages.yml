@@ -42,21 +42,104 @@ jobs:
           touch ./public/.nojekyll
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          export SHORT_SHA BUILD_UTC
+          REPO_SLUG="${GITHUB_REPOSITORY:-Elizondo17/Kazita-app}"
+          export SHORT_SHA BUILD_UTC REPO_SLUG
           python3 - <<'PY'
-          import os, pathlib
+          import html as html_lib, json, os, pathlib
+
           p = pathlib.Path("./public/catalogo.html")
-          html = p.read_text(encoding="utf-8")
+          catalog_html = p.read_text(encoding="utf-8")
           sha = os.environ["SHORT_SHA"]
           build_utc = os.environ["BUILD_UTC"]
-          html = html.replace(
+          catalog_html = catalog_html.replace(
               '<span id="catalogVersionLabel">v2.2.0-spark</span>',
               f'<span id="catalogVersionLabel">v2.2.0-spark ({sha})</span>'
           ).replace(
               '<span id="catalogBuildLabel">2026-12-06</span>',
               f'<span id="catalogBuildLabel">{build_utc}</span>'
           )
-          p.write_text(html, encoding="utf-8")
+          p.write_text(catalog_html, encoding="utf-8")
+
+          repo_slug = os.environ.get("REPO_SLUG", "Elizondo17/Kazita-app")
+          apk_url = f"https://github.com/{repo_slug}/releases/latest/download/Kazita.apk"
+
+          versions = []
+          try:
+              wn_path = pathlib.Path("./whats_new.json")
+              if wn_path.exists():
+                  raw_wn = json.loads(wn_path.read_text(encoding="utf-8"))
+                  if isinstance(raw_wn, list):
+                      versions = raw_wn
+                  elif isinstance(raw_wn, dict) and isinstance(raw_wn.get("versions"), list):
+                      versions = raw_wn["versions"]
+          except Exception as exc:
+              print(f"::warning::No se pudo leer whats_new.json: {exc}")
+
+          important_versions = sorted(
+              [v for v in versions if isinstance(v, dict) and v.get("important")],
+              key=lambda v: int(v.get("versionCode", 0)),
+              reverse=True
+          )
+          latest = important_versions[0] if important_versions else (versions[0] if versions else {})
+
+          latest_entries = [
+              e for e in latest.get("entries", [])
+              if isinstance(e, dict) and str(e.get("audience", "ALL")).upper() != "SUPERUSER"
+          ]
+          notes_parts = [str(e.get("title", "")).strip() for e in latest_entries if str(e.get("title", "")).strip()]
+          version_payload = {
+              "versionCode": int(latest.get("versionCode", 1) or 1),
+              "versionName": str(latest.get("versionName", "1.0.0") or "1.0.0"),
+              "date": str(latest.get("fecha", "") or ""),
+              "notes": " · ".join(notes_parts[:3]),
+              "minVersionCode": 0,
+              "downloadUrl": apk_url,
+              "whatsNew": latest_entries[:6],
+          }
+          pathlib.Path("./public/version.json").write_text(
+              json.dumps(version_payload, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8"
+          )
+
+          index_path = pathlib.Path("./public/index.html")
+          index_html = index_path.read_text(encoding="utf-8")
+          start_marker = "<!-- KAZITA_WHATS_NEW_START -->"
+          end_marker = "<!-- KAZITA_WHATS_NEW_END -->"
+          if start_marker in index_html and end_marker in index_html and important_versions:
+              public_cards = []
+              for ver in important_versions[:2]:
+                  for entry in ver.get("entries", []):
+                      if not isinstance(entry, dict):
+                          continue
+                      if str(entry.get("audience", "ALL")).upper() == "SUPERUSER":
+                          continue
+                      t = html_lib.escape(str(entry.get("title", "")))
+                      txt = html_lib.escape(str(entry.get("text", "")))
+                      if t and txt:
+                          public_cards.append(
+                              f'            <div class="whatsnew-item">\n'
+                              f'              <strong>{t}</strong>\n'
+                              f'              <span>{txt}</span>\n'
+                              f'            </div>'
+                          )
+              if public_cards:
+                  ver_name = html_lib.escape(str(latest.get("versionName", "")))
+                  ver_date = html_lib.escape(str(latest.get("fecha", "")))
+                  badge_txt = f"Versión {ver_name}" + (f" · {ver_date}" if ver_date else "")
+                  replacement = (
+                      f'{start_marker}\n'
+                      f'        <section class="section-box" id="whatsNewSection">\n'
+                      f'          <div class="section-title">🆕 Novedades</div>\n'
+                      f'          <span class="whatsnew-version-badge">{badge_txt}</span>\n'
+                      f'          <div class="whatsnew-list">\n'
+                      + "\n".join(public_cards[:4]) + "\n"
+                      f'          </div>\n'
+                      f'        </section>\n'
+                      f'        {end_marker}'
+                  )
+                  before, rest = index_html.split(start_marker, 1)
+                  _, after = rest.split(end_marker, 1)
+                  index_path.write_text(before + replacement + after, encoding="utf-8")
           PY
 
       - name: Subir artefacto de Pages
@@ -101,6 +184,7 @@ jobs:
           check_http_ok "${BASE_URL}" "Web de descarga (raíz)"
           check_http_ok "${BASE_URL}index.html" "index.html"
           check_http_ok "${BASE_URL}catalogo.html" "catalogo.html"
+          check_http_ok "${BASE_URL}version.json" "version.json"
           check_http_ok "${CATALOG_URL}" "Catálogo (/catalogo)"
 
           APK_CODE=$(curl -sS -I -o /dev/null -w "%{http_code}" "${APK_URL}" || echo "000")

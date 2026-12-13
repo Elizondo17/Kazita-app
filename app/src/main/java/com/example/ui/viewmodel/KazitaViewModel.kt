@@ -45,8 +45,10 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
 import com.example.data.model.MemberInviteWhatsappPayload
+import com.example.data.model.PendingCleanupState
 import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
+import com.example.data.model.PreOrderDepositDisposition
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.ProductOffer
 import com.example.data.model.PublicCatalogOrder
@@ -79,11 +81,16 @@ import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.VersionCheckStatus
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.WhatsNewParser
+import com.example.data.model.WhatsNewPresentation
+import com.example.data.model.WhatsNewVersion
 import com.example.data.model.buildBlockedStoreWhatsappUrl
+import com.example.data.model.buildCleanupAuditSummary
 import com.example.data.model.buildDailyClosingWhatsappText
 import com.example.data.model.buildPaymentReminderWhatsappUrl
 import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
+import com.example.data.model.buildWhatsNewPreviewPresentation
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.closingPeriodRangeMs
 import com.example.data.model.closingPreviousPeriodRangeMs
@@ -93,7 +100,9 @@ import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computeGettingStartedChecklist
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.evaluateDiscountCodeForCart
+import com.example.data.model.evaluateWhatsNewPresentation
 import com.example.data.model.extractAttendantFirstName
+import com.example.data.model.filterWhatsNewHistoryForRole
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.generateRandomCode
@@ -270,6 +279,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _storeDeletionState = MutableStateFlow<StoreDeletionState>(StoreDeletionState.Idle)
     val storeDeletionState: StateFlow<StoreDeletionState> = _storeDeletionState.asStateFlow()
 
+    private val _pendingCleanupState = MutableStateFlow<PendingCleanupState>(PendingCleanupState.Idle)
+    val pendingCleanupState: StateFlow<PendingCleanupState> = _pendingCleanupState.asStateFlow()
+
     private val _solicitudRetryState = MutableStateFlow<SolicitudActionRetryState>(SolicitudActionRetryState.Idle)
     val solicitudRetryState: StateFlow<SolicitudActionRetryState> = _solicitudRetryState.asStateFlow()
 
@@ -366,6 +378,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     internal var remoteVersionFetcherForTesting: (suspend () -> Pair<String, RemoteVersionInfo>?)? = null
     private var onboardingSuppressedForProtoSession: Boolean = false
 
+    private val _whatsNewVersions = MutableStateFlow<List<WhatsNewVersion>>(emptyList())
+    private val _whatsNewSheetPresentation = MutableStateFlow<WhatsNewPresentation?>(null)
+    val whatsNewSheetPresentation: StateFlow<WhatsNewPresentation?> = _whatsNewSheetPresentation.asStateFlow()
+    private val _whatsNewPreviewPresentation = MutableStateFlow<WhatsNewPresentation?>(null)
+    val whatsNewPreviewPresentation: StateFlow<WhatsNewPresentation?> = _whatsNewPreviewPresentation.asStateFlow()
+
+    internal var installedVersionOverrideForTesting: Pair<Int, String>? = null
+    internal var whatsNewVersionsOverrideForTesting: List<WhatsNewVersion>? = null
+
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
     private var cloudListenersJob: Job? = null
@@ -385,6 +406,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _socialPostPrefs.value = runCatching { userPrefsStore.loadSocialPostPreferences() }
                 .getOrDefault(SocialPostPreferences())
+            withContext(Dispatchers.IO) {
+                loadBundledWhatsNewVersionsIfNeeded()
+            }
         }
     }
 
@@ -580,6 +604,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 announcementGate
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, AppUpdateGateState.None)
+
+    val whatsNewHistoryVersions: StateFlow<List<WhatsNewVersion>> =
+        combine(_whatsNewVersions, _sessionUser) { versions, user ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess) {
+                emptyList()
+            } else {
+                val (installedCode, _) = effectiveInstalledVersion()
+                filterWhatsNewHistoryForRole(
+                    versions = versions.filter { installedCode <= 0 || it.versionCode <= installedCode },
+                    role = user.role
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * Visibility Rules (Phase 3):
@@ -1112,9 +1149,74 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private fun onboardingUserKey(user: KazitaSessionUser): String =
         user.uid.trim().ifBlank { normalizeGoogleEmail(user.email) }.ifBlank { "anon" }
 
+    private fun effectiveInstalledVersion(): Pair<Int, String> =
+        installedVersionOverrideForTesting ?: (BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME)
+
+    private fun loadBundledWhatsNewVersionsIfNeeded(): List<WhatsNewVersion> {
+        whatsNewVersionsOverrideForTesting?.let { overrideList ->
+            _whatsNewVersions.value = overrideList
+            return overrideList
+        }
+        val current = _whatsNewVersions.value
+        if (current.isNotEmpty()) return current
+        val loaded = WhatsNewParser.loadFromAssets(getApplication())
+        _whatsNewVersions.value = loaded
+        return loaded
+    }
+
+    private suspend fun evaluateAndEmitWhatsNewForUser(
+        user: KazitaSessionUser,
+        seenOnboarding: Boolean,
+        shouldShowOnboardingNow: Boolean,
+        suppressAutoPopup: Boolean
+    ) {
+        val versions = whatsNewVersionsOverrideForTesting ?: withContext(Dispatchers.IO) {
+            loadBundledWhatsNewVersionsIfNeeded()
+        }
+        val uidKey = onboardingUserKey(user)
+        val (installedCode, installedName) = effectiveInstalledVersion()
+        val lastSeenWhatsNew = userPrefsStore.loadLastSeenWhatsNewVersionCode(uidKey)
+        val outcome = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = installedCode,
+            installedVersionName = installedName,
+            lastSeenVersionCode = lastSeenWhatsNew,
+            hasSeenOnboarding = seenOnboarding,
+            role = user.role
+        )
+        if (outcome.shouldSeedInstalledVersion) {
+            userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+        }
+        _whatsNewSheetPresentation.value = if (!suppressAutoPopup && !shouldShowOnboardingNow) {
+            outcome.presentation
+        } else {
+            null
+        }
+    }
+
+    internal suspend fun refreshWhatsNewForCurrentUserNow(bypassProtoSuppression: Boolean = true) {
+        val user = _sessionUser.value ?: return
+        if (user.isPendingAccessReview || user.isRejectedAccess) {
+            _whatsNewSheetPresentation.value = null
+            return
+        }
+        val uidKey = onboardingUserKey(user)
+        val seen = userPrefsStore.hasSeenOnboarding(uidKey)
+        val shouldShowOnboarding = !onboardingSuppressedForProtoSession &&
+            user.role != KazitaRole.SUPERUSER &&
+            !seen
+        evaluateAndEmitWhatsNewForUser(
+            user = user,
+            seenOnboarding = seen,
+            shouldShowOnboardingNow = shouldShowOnboarding,
+            suppressAutoPopup = if (bypassProtoSuppression) false else onboardingSuppressedForProtoSession
+        )
+    }
+
     private fun loadUserOnboardingAndChecklistPrefs(user: KazitaSessionUser) {
         if (user.isPendingAccessReview || user.isRejectedAccess) {
             _showOnboardingTour.value = false
+            _whatsNewSheetPresentation.value = null
             return
         }
         val uidKey = onboardingUserKey(user)
@@ -1137,9 +1239,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _checklistDismissed.value = dismissed
             _catalogPublishedLocally.value = published
             _catalogSharedLocally.value = shared
-            _showOnboardingTour.value = !onboardingSuppressedForProtoSession &&
+            val shouldShowOnboarding = !onboardingSuppressedForProtoSession &&
                 user.role != KazitaRole.SUPERUSER &&
                 !seen
+            _showOnboardingTour.value = shouldShowOnboarding
+            evaluateAndEmitWhatsNewForUser(
+                user = user,
+                seenOnboarding = seen,
+                shouldShowOnboardingNow = shouldShowOnboarding,
+                suppressAutoPopup = onboardingSuppressedForProtoSession
+            )
         }
     }
 
@@ -1147,8 +1256,54 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _showOnboardingTour.value = false
         val user = _sessionUser.value ?: return
         val uidKey = onboardingUserKey(user)
+        val (installedCode, _) = effectiveInstalledVersion()
         viewModelScope.launch {
             userPrefsStore.markOnboardingSeen(uidKey)
+            if (userPrefsStore.loadLastSeenWhatsNewVersionCode(uidKey) == null) {
+                userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+            }
+        }
+    }
+
+    fun dismissWhatsNewSheet() {
+        _whatsNewSheetPresentation.value = null
+        val user = _sessionUser.value ?: return
+        val uidKey = onboardingUserKey(user)
+        val (installedCode, _) = effectiveInstalledVersion()
+        viewModelScope.launch {
+            userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+        }
+    }
+
+    fun previewWhatsNewForRole(role: KazitaRole) {
+        viewModelScope.launch {
+            val versions = whatsNewVersionsOverrideForTesting ?: withContext(Dispatchers.IO) {
+                loadBundledWhatsNewVersionsIfNeeded()
+            }
+            val (installedCode, installedName) = effectiveInstalledVersion()
+            val preview = buildWhatsNewPreviewPresentation(
+                versions = versions,
+                installedVersionCode = installedCode,
+                installedVersionName = installedName,
+                role = role
+            )
+            if (preview == null) {
+                _actionFeedback.value = "No hay novedades cargadas para ${role.label}."
+            } else {
+                _whatsNewPreviewPresentation.value = preview
+            }
+        }
+    }
+
+    fun dismissWhatsNewPreview() {
+        _whatsNewPreviewPresentation.value = null
+    }
+
+    fun resetWhatsNewSeenForTesting() {
+        val uidKey = _sessionUser.value?.let { onboardingUserKey(it) }.orEmpty()
+        viewModelScope.launch {
+            userPrefsStore.resetAllWhatsNewSeenVersions(uidKey)
+            _actionFeedback.value = getApplication<Application>().getString(R.string.whats_new_reset_done)
         }
     }
 
@@ -2332,6 +2487,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _isCheckingAccessStatus.value = false
         _showSuperuserMasterPanel.value = false
         _showOnboardingTour.value = false
+        _whatsNewSheetPresentation.value = null
+        _whatsNewPreviewPresentation.value = null
         _startScreenOption.value = StartScreenOption.AUTO
         _keepDrawerVisible.value = false
         _checklistDismissed.value = false
@@ -2970,6 +3127,46 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     persistLocal()
                     _actionFeedback.value = res.exceptionOrNull()?.message
                         ?: "Error al actualizar estado de la tienda en Firestore."
+                }
+            }
+        }
+        return true
+    }
+
+    fun setStoreKazitaBrandHidden(storeId: String, hidden: Boolean): Boolean {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el superusuario puede ocultar o mostrar el sello Kazita."
+            return false
+        }
+        val current = _stores.value.firstOrNull { it.id == storeId } ?: return false
+        if (current.kazitaBrandHidden == hidden) return true
+
+        val updated = current.copy(
+            kazitaBrandHidden = hidden,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _stores.value = _stores.value.map { if (it.id == storeId) updated else it }
+        emitPlatformAudit(
+            "KAZITA_BRAND_VISIBILITY_UPDATED",
+            storeId,
+            "${updated.name}: sello Hecho con Kazita ${if (hidden) "oculto" else "visible"}."
+        )
+        persistLocal()
+        _actionFeedback.value = if (hidden) {
+            "Sello \"Hecho con Kazita\" oculto para '${updated.name}'."
+        } else {
+            "Sello \"Hecho con Kazita\" visible para '${updated.name}'."
+        }
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.updateStoreKazitaBrandHidden(storeId = storeId, hidden = hidden)
+                if (res.isFailure) {
+                    _stores.value = _stores.value.map { if (it.id == storeId) current else it }
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo guardar el ajuste del sello Kazita en la nube."
                 }
             }
         }
@@ -6760,7 +6957,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     CatalogPdfGenerator.generateCatalogPdf(
                         context = context,
                         snapshot = snapshotToExport,
-                        seller = seller
+                        seller = seller,
+                        kazitaBrandHidden = store.kazitaBrandHidden
                     )
                 }
                 val shareMsg = buildCatalogShareText(store, seller)
@@ -7471,7 +7669,352 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         localStore.savePendingOfflineSales(emptyList())
         _mySolicitud.value = null
         _storeDeletionState.value = StoreDeletionState.Idle
+        _pendingCleanupState.value = PendingCleanupState.Idle
         _actionFeedback.value = "Datos de ejemplo restaurados."
+    }
+
+    // ==================== G. LIMPIEZA DE ENCARGOS NO VENDIDOS Y VENTAS INCOMPLETAS ====================
+
+    fun resetPendingCleanupState() {
+        _pendingCleanupState.value = PendingCleanupState.Idle
+    }
+
+    fun deleteSinglePreOrder(
+        preOrderId: String,
+        depositDisposition: PreOrderDepositDisposition = PreOrderDepositDisposition.RETURN_TO_CLIENT
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o administrador pueden eliminar encargos."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val po = _preOrders.value.firstOrNull { it.id == preOrderId && it.storeId == store.id }
+        if (po == null) {
+            _actionFeedback.value = "No encontramos ese encargo."
+            return false
+        }
+        if (po.status == PreOrderStatus.ENTREGADO) {
+            _actionFeedback.value = "Los encargos ya entregados no se eliminan desde acá."
+            return false
+        }
+        return cleanupPendingItems(
+            preOrderIds = listOf(preOrderId),
+            cloudSaleIds = emptyList(),
+            failedOfflineSaleIds = emptyList(),
+            depositDisposition = depositDisposition,
+            returnStockToInventory = true
+        )
+    }
+
+    fun deleteSingleSale(
+        saleId: String,
+        returnStockToInventory: Boolean = true
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o administrador pueden eliminar ventas."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val saleExists = _sales.value.any { it.id == saleId && it.storeId == store.id }
+        if (!saleExists) {
+            _actionFeedback.value = "No encontramos esa venta."
+            return false
+        }
+        return cleanupPendingItems(
+            preOrderIds = emptyList(),
+            cloudSaleIds = listOf(saleId),
+            failedOfflineSaleIds = emptyList(),
+            depositDisposition = PreOrderDepositDisposition.RETURN_TO_CLIENT,
+            returnStockToInventory = returnStockToInventory
+        )
+    }
+
+    fun cleanupPendingItems(
+        preOrderIds: List<String>,
+        cloudSaleIds: List<String>,
+        failedOfflineSaleIds: List<String>,
+        depositDisposition: PreOrderDepositDisposition = PreOrderDepositDisposition.RETURN_TO_CLIENT,
+        returnStockToInventory: Boolean = true
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o administrador pueden eliminar pendientes."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        val targetPoSet = preOrderIds.toSet()
+        val targetSaleSet = cloudSaleIds.toSet()
+        val targetOfflineSet = failedOfflineSaleIds.toSet()
+
+        val targetPreOrders = _preOrders.value.filter {
+            it.storeId == store.id && it.id in targetPoSet && it.status != PreOrderStatus.ENTREGADO
+        }
+        val targetSales = _sales.value.filter {
+            it.storeId == store.id && it.id in targetSaleSet
+        }
+        val targetOfflineSales = _failedOfflineSales.value.filter {
+            it.storeId == store.id && it.localId in targetOfflineSet
+        }
+
+        if (targetPreOrders.isEmpty() && targetSales.isEmpty() && targetOfflineSales.isEmpty()) {
+            _actionFeedback.value = "Elegí al menos un elemento válido para eliminar."
+            return false
+        }
+
+        // Eliminamos inmediatamente ventas fallidas offline locales (no están confirmadas en Firestore)
+        if (targetOfflineSales.isNotEmpty()) {
+            val offlineRemoveIds = targetOfflineSales.map { it.localId }.toSet()
+            _failedOfflineSales.value = _failedOfflineSales.value.filterNot { it.localId in offlineRemoveIds }
+            persistLocal()
+        }
+
+        val depositsTotal = targetPreOrders.sumOf { it.depositAmount.coerceAtLeast(0.0) }
+        val returnedDeposits = if (depositDisposition == PreOrderDepositDisposition.RETURN_TO_CLIENT) depositsTotal else 0.0
+        val keptDeposits = if (depositDisposition == PreOrderDepositDisposition.KEEP_AS_INCOME) depositsTotal else 0.0
+
+        val applyLocalChunkMutations: (
+            committedPoIds: Set<String>,
+            committedSaleIds: Set<String>,
+            restoredQty: Map<String, Int>,
+            clientDeltas: Map<String, Triple<Double, Int, Double>>
+        ) -> Unit = { poIds, saleIds, restoredQty, clientDeltas ->
+            if (poIds.isNotEmpty()) {
+                _preOrders.value = _preOrders.value.filterNot { it.id in poIds }
+            }
+            if (saleIds.isNotEmpty()) {
+                _sales.value = _sales.value.filterNot { it.id in saleIds }
+                _closingRangeSales.value = _closingRangeSales.value.filterNot { it.id in saleIds }
+                _salePayments.value = _salePayments.value.filterNot { it.saleId in saleIds }
+            }
+            if (restoredQty.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                _products.value = _products.value.map { prod ->
+                    val addQty = restoredQty[prod.id] ?: 0
+                    if (prod.storeId == store.id && addQty > 0) {
+                        val nextStock = (prod.stock + addQty).coerceIn(0, 1_000_000)
+                        prod.copy(
+                            stock = nextStock,
+                            inStock = nextStock > 0,
+                            lowStockAlertSent = if (nextStock > prod.minStock) false else prod.lowStockAlertSent,
+                            updatedAtMs = now
+                        )
+                    } else prod
+                }
+            }
+            if (clientDeltas.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                _clients.value = _clients.value.map { cli ->
+                    val delta = clientDeltas[cli.id]
+                    if (cli.storeId == store.id && delta != null) {
+                        cli.copy(
+                            creditBalance = (cli.creditBalance - delta.first).coerceAtLeast(0.0),
+                            purchaseCount = (cli.purchaseCount - delta.second).coerceAtLeast(0),
+                            totalSpent = (cli.totalSpent - delta.third).coerceAtLeast(0.0),
+                            updatedAtMs = now
+                        )
+                    } else cli
+                }
+            }
+            persistLocal()
+        }
+
+        val recordDepositCashMovementIfOpenSession: (Int, Double) -> Unit = { poCount, depSum ->
+            if (poCount > 0 && depSum > 0.01) {
+                val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen }
+                if (openSession != null) {
+                    val movType = if (depositDisposition == PreOrderDepositDisposition.RETURN_TO_CLIENT) {
+                        CashMovementType.RETIRO
+                    } else {
+                        CashMovementType.INGRESO
+                    }
+                    val note = if (depositDisposition == PreOrderDepositDisposition.RETURN_TO_CLIENT) {
+                        "Devolución de seña ($poCount encargo(s) limpiado(s))"
+                    } else {
+                        "Seña conservada como ingreso ($poCount encargo(s) limpiado(s))"
+                    }
+                    addCashMovement(movType, depSum, note)
+                }
+            }
+        }
+
+        val emitCleanupAudits: (Int, Int, Int, Double) -> String = { poCnt, cloudSaleCnt, offlineCnt, depSum ->
+            val summary = buildCleanupAuditSummary(
+                deletedPreOrdersCount = poCnt,
+                deletedSalesCount = cloudSaleCnt,
+                deletedOfflineSalesCount = offlineCnt,
+                depositsTotal = depSum,
+                depositDisposition = depositDisposition,
+                stockReturned = returnStockToInventory,
+                actorEmail = user.email
+            )
+            emitStoreAudit(store.id, "CLEANUP_PENDING_ITEMS", store.id, summary)
+            val platformEntry = AuditLogEntry(
+                id = "paud_${UUID.randomUUID().toString().take(8)}",
+                storeId = "PLATFORM",
+                actorUid = user.uid,
+                actorEmail = user.email.trim().lowercase(),
+                actorRole = user.role.name,
+                actionType = "CLEANUP_PENDING_ITEMS",
+                targetId = store.id,
+                summary = summary,
+                createdAtMs = System.currentTimeMillis()
+            )
+            _platformAuditLogs.value = (listOf(platformEntry) + _platformAuditLogs.value).take(200)
+            if (user.isCloudAuthenticated) {
+                viewModelScope.launch {
+                    cloudRepo.recordPlatformAuditLog(platformEntry)
+                }
+            }
+            summary
+        }
+
+        if (!user.isCloudAuthenticated) {
+            val localProdDeltas = linkedMapOf<String, Int>()
+            val localClientDeltas = linkedMapOf<String, Triple<Double, Int, Double>>()
+            targetSales.forEach { sale ->
+                if (returnStockToInventory) {
+                    sale.resolvedLineItems().forEach { line ->
+                        if (line.productId.isNotBlank() && line.quantity > 0) {
+                            localProdDeltas[line.productId] = (localProdDeltas[line.productId] ?: 0) + line.quantity
+                        }
+                    }
+                }
+                if (sale.clientId.isNotBlank()) {
+                    val prev = localClientDeltas[sale.clientId] ?: Triple(0.0, 0, 0.0)
+                    localClientDeltas[sale.clientId] = Triple(
+                        prev.first + sale.resolvedBalancePending(),
+                        prev.second + 1,
+                        prev.third + sale.totalAmount.coerceAtLeast(0.0)
+                    )
+                }
+            }
+            applyLocalChunkMutations(
+                targetPreOrders.map { it.id }.toSet(),
+                targetSales.map { it.id }.toSet(),
+                localProdDeltas,
+                localClientDeltas
+            )
+            recordDepositCashMovementIfOpenSession(targetPreOrders.size, depositsTotal)
+            val summary = emitCleanupAudits(targetPreOrders.size, targetSales.size, targetOfflineSales.size, depositsTotal)
+            _pendingCleanupState.value = PendingCleanupState.Success(
+                deletedPreOrders = targetPreOrders.size,
+                deletedCloudSales = targetSales.size,
+                deletedOfflineSales = targetOfflineSales.size,
+                returnedDepositsTotal = returnedDeposits,
+                keptDepositsTotal = keptDeposits
+            )
+            _actionFeedback.value = summary
+            return true
+        }
+
+        // Flujo Cloud en lotes <= 400 operaciones con seguimiento y reanudación
+        val cloudItemsTotal = targetPreOrders.size + targetSales.size
+        if (cloudItemsTotal == 0) {
+            val summary = emitCleanupAudits(0, 0, targetOfflineSales.size, 0.0)
+            _pendingCleanupState.value = PendingCleanupState.Success(
+                deletedPreOrders = 0,
+                deletedCloudSales = 0,
+                deletedOfflineSales = targetOfflineSales.size,
+                returnedDepositsTotal = 0.0,
+                keptDepositsTotal = 0.0
+            )
+            _actionFeedback.value = summary
+            return true
+        }
+
+        val remainingPoIds = targetPreOrders.map { it.id }.toMutableList()
+        val remainingSaleIds = targetSales.map { it.id }.toMutableList()
+        var committedPoCount = 0
+        var committedPoDeposits = 0.0
+        var committedSaleCount = 0
+        var lastBatchIndex = 0
+        var lastTotalBatches = 1
+
+        _pendingCleanupState.value = PendingCleanupState.Running(
+            processedCount = 0,
+            totalCount = cloudItemsTotal,
+            currentBatchIndex = 0,
+            totalBatches = 1
+        )
+
+        viewModelScope.launch {
+            val res = cloudRepo.deletePendingItemsInChunks(
+                storeId = store.id,
+                preOrders = targetPreOrders,
+                sales = targetSales,
+                returnStockToInventory = returnStockToInventory,
+                onProgress = { processed, total, batchIdx, totalBatches ->
+                    lastBatchIndex = batchIdx
+                    lastTotalBatches = totalBatches
+                    _pendingCleanupState.value = PendingCleanupState.Running(
+                        processedCount = processed,
+                        totalCount = total,
+                        currentBatchIndex = batchIdx,
+                        totalBatches = totalBatches
+                    )
+                },
+                onChunkCommitted = { poIds, saleIds, restoredQty, clientDeltas ->
+                    val poIdSet = poIds.toSet()
+                    val saleIdSet = saleIds.toSet()
+                    committedPoCount += poIds.size
+                    committedPoDeposits += targetPreOrders
+                        .filter { it.id in poIdSet }
+                        .sumOf { it.depositAmount.coerceAtLeast(0.0) }
+                    committedSaleCount += saleIds.size
+                    remainingPoIds.removeAll(poIdSet)
+                    remainingSaleIds.removeAll(saleIdSet)
+                    applyLocalChunkMutations(poIdSet, saleIdSet, restoredQty, clientDeltas)
+                }
+            )
+            if (res.isSuccess) {
+                recordDepositCashMovementIfOpenSession(committedPoCount, committedPoDeposits)
+                val summary = emitCleanupAudits(
+                    committedPoCount,
+                    committedSaleCount,
+                    targetOfflineSales.size,
+                    committedPoDeposits
+                )
+                _pendingCleanupState.value = PendingCleanupState.Success(
+                    deletedPreOrders = committedPoCount,
+                    deletedCloudSales = committedSaleCount,
+                    deletedOfflineSales = targetOfflineSales.size,
+                    returnedDepositsTotal = if (depositDisposition == PreOrderDepositDisposition.RETURN_TO_CLIENT) committedPoDeposits else 0.0,
+                    keptDepositsTotal = if (depositDisposition == PreOrderDepositDisposition.KEEP_AS_INCOME) committedPoDeposits else 0.0
+                )
+                _actionFeedback.value = summary
+            } else {
+                if (committedPoCount > 0 || committedSaleCount > 0 || targetOfflineSales.isNotEmpty()) {
+                    recordDepositCashMovementIfOpenSession(committedPoCount, committedPoDeposits)
+                    emitCleanupAudits(committedPoCount, committedSaleCount, targetOfflineSales.size, committedPoDeposits)
+                }
+                val errMsg = res.exceptionOrNull()?.message ?: "Falló el lote de limpieza."
+                _pendingCleanupState.value = PendingCleanupState.Failed(
+                    errorMessage = errMsg,
+                    failedBatchIndex = lastBatchIndex,
+                    totalBatches = lastTotalBatches,
+                    remainingPreOrderIds = remainingPoIds.toList(),
+                    remainingCloudSaleIds = remainingSaleIds.toList(),
+                    remainingFailedOfflineSaleIds = emptyList(),
+                    depositDisposition = depositDisposition,
+                    returnStockToInventory = returnStockToInventory
+                )
+                _actionFeedback.value = errMsg
+            }
+        }
+        return true
+    }
+
+    fun retryPendingCleanup(): Boolean {
+        val failed = _pendingCleanupState.value as? PendingCleanupState.Failed ?: return false
+        return cleanupPendingItems(
+            preOrderIds = failed.remainingPreOrderIds,
+            cloudSaleIds = failed.remainingCloudSaleIds,
+            failedOfflineSaleIds = failed.remainingFailedOfflineSaleIds,
+            depositDisposition = failed.depositDisposition,
+            returnStockToInventory = failed.returnStockToInventory
+        )
     }
 }
 

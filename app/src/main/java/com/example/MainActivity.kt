@@ -114,6 +114,8 @@ import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
 import com.example.data.model.StartScreenOption
+import com.example.data.model.WhatsNewDestination
+import com.example.data.model.WhatsNewVersion
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
@@ -123,6 +125,8 @@ import com.example.ui.components.KazitaTopHeader
 import com.example.ui.components.MandatoryUpdateBlockingScreen
 import com.example.ui.components.RemoteUpdateBannerCard
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.WhatsNewHistoryScreen
+import com.example.ui.components.WhatsNewModalOverlay
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.screens.AccountsReceivableScreen
 import com.example.ui.screens.AuthScreen
@@ -302,6 +306,9 @@ private fun KazitaAppContentShell(
     val isShowingCachedData by viewModel.isShowingCachedData.collectAsState()
     val startScreenOption by viewModel.startScreenOption.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
+    val whatsNewSheetPresentation by viewModel.whatsNewSheetPresentation.collectAsState()
+    val whatsNewPreviewPresentation by viewModel.whatsNewPreviewPresentation.collectAsState()
+    val whatsNewHistoryVersions by viewModel.whatsNewHistoryVersions.collectAsState()
     val brand = LocalKazitaBrand.current
 
     var currentTabName by rememberSaveable { mutableStateOf(KazitaNavTab.DASHBOARD.name) }
@@ -310,10 +317,12 @@ private fun KazitaAppContentShell(
     val preOrderSection = runCatching { PreOrderSectionTab.valueOf(preOrderSectionName) }.getOrDefault(PreOrderSectionTab.PREORDERS)
     var openedViaStandaloneClients by rememberSaveable { mutableStateOf(false) }
     var stockInSelectionMode by remember { mutableStateOf(false) }
+    var saleCartActive by remember { mutableStateOf(false) }
     var userHasManuallyNavigated by rememberSaveable { mutableStateOf(false) }
 
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showHelpScreen by rememberSaveable { mutableStateOf(false) }
+    var showWhatsNewHistoryScreen by rememberSaveable { mutableStateOf(false) }
     var showDailyClosingScreen by rememberSaveable { mutableStateOf(false) }
     var showAccountsReceivableScreen by rememberSaveable { mutableStateOf(false) }
     var showClientReactivationScreen by rememberSaveable { mutableStateOf(false) }
@@ -326,6 +335,7 @@ private fun KazitaAppContentShell(
     fun clearSubScreens() {
         showSettingsScreen = false
         showHelpScreen = false
+        showWhatsNewHistoryScreen = false
         showDailyClosingScreen = false
         showAccountsReceivableScreen = false
         showClientReactivationScreen = false
@@ -405,6 +415,7 @@ private fun KazitaAppContentShell(
             preOrderSectionName = PreOrderSectionTab.PREORDERS.name
             openedViaStandaloneClients = false
             stockInSelectionMode = false
+            saleCartActive = false
             currentTabName = resolvedStartTabName
             if (drawerState.isOpen) {
                 drawerState.close()
@@ -412,9 +423,15 @@ private fun KazitaAppContentShell(
         }
     }
 
+    LaunchedEffect(currentTabName) {
+        if (currentTab != KazitaNavTab.NEW_SALE) {
+            saleCartActive = false
+        }
+    }
+
     LaunchedEffect(sessionRouteKey, startScreenOption) {
-        val hasSubScreen = showSettingsScreen || showHelpScreen || showDailyClosingScreen ||
-            showAccountsReceivableScreen || showClientReactivationScreen ||
+        val hasSubScreen = showSettingsScreen || showHelpScreen || showWhatsNewHistoryScreen ||
+            showDailyClosingScreen || showAccountsReceivableScreen || showClientReactivationScreen ||
             showExpensesCashScreen || showSocialPostScreen || showDiscountCodesScreen
         if (session != null && !userHasManuallyNavigated && !hasSubScreen) {
             currentTabName = resolvedStartTabName
@@ -462,6 +479,77 @@ private fun KazitaAppContentShell(
         return
     }
 
+    fun navigateFromWhatsNew(dest: WhatsNewDestination, targetRole: KazitaRole, isPreview: Boolean) {
+        if (isPreview) {
+            viewModel.dismissWhatsNewPreview()
+        } else {
+            viewModel.dismissWhatsNewSheet()
+        }
+        val activeUser = session ?: return
+        if (!dest.isAllowedFor(targetRole) || dest == WhatsNewDestination.NONE) return
+        if (dest == WhatsNewDestination.SUPERUSER_PANEL) {
+            if (activeUser.role == KazitaRole.SUPERUSER) {
+                viewModel.backToSuperuserMasterPanel()
+            }
+            return
+        }
+        if (activeUser.role == KazitaRole.SUPERUSER && showMasterPanel) {
+            viewModel.openSuperuserOwnStore()
+        }
+        userHasManuallyNavigated = true
+        clearSubScreens()
+        when (dest) {
+            WhatsNewDestination.DASHBOARD -> if (activeUser.role.isStoreManager) {
+                currentTabName = KazitaNavTab.DASHBOARD.name
+            }
+            WhatsNewDestination.NEW_SALE -> currentTabName = KazitaNavTab.NEW_SALE.name
+            WhatsNewDestination.STOCK -> currentTabName = KazitaNavTab.STOCK.name
+            WhatsNewDestination.CATALOG -> currentTabName = KazitaNavTab.CATALOG.name
+            WhatsNewDestination.PRE_ORDERS -> {
+                openedViaStandaloneClients = false
+                preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+                currentTabName = KazitaNavTab.PRE_ORDERS.name
+            }
+            WhatsNewDestination.CLIENTS -> {
+                openedViaStandaloneClients = true
+                preOrderSectionName = PreOrderSectionTab.CLIENTS.name
+                currentTabName = KazitaNavTab.PRE_ORDERS.name
+            }
+            WhatsNewDestination.SOCIAL_POST -> {
+                socialPostPreselectedIds = emptyList()
+                showSocialPostScreen = true
+            }
+            WhatsNewDestination.ACCOUNTS_RECEIVABLE -> showAccountsReceivableScreen = true
+            WhatsNewDestination.CLIENT_REACTIVATION -> showClientReactivationScreen = true
+            WhatsNewDestination.DAILY_CLOSING -> if (activeUser.role.isStoreManager) {
+                showDailyClosingScreen = true
+            }
+            WhatsNewDestination.EXPENSES_CASH -> if (activeUser.role.isStoreManager) {
+                showExpensesCashScreen = true
+            }
+            WhatsNewDestination.DISCOUNT_CODES -> if (activeUser.role.isStoreManager) {
+                showDiscountCodesScreen = true
+            }
+            WhatsNewDestination.SETTINGS -> showSettingsScreen = true
+            WhatsNewDestination.SUPERUSER_PANEL, WhatsNewDestination.NONE -> Unit
+        }
+    }
+
+    fun openWhatsNewHistoryFromModal(isPreview: Boolean) {
+        if (isPreview) {
+            viewModel.dismissWhatsNewPreview()
+        } else {
+            viewModel.dismissWhatsNewSheet()
+        }
+        if (session?.role == KazitaRole.SUPERUSER && showMasterPanel) {
+            viewModel.openSuperuserOwnStore()
+        }
+        userHasManuallyNavigated = true
+        clearSubScreens()
+        showHelpScreen = true
+        showWhatsNewHistoryScreen = true
+    }
+
     if (currentUser.role == KazitaRole.SUPERUSER && showMasterPanel) {
         Scaffold(
             containerColor = brand.background,
@@ -471,6 +559,19 @@ private fun KazitaAppContentShell(
             Box(modifier = Modifier.padding(innerPadding)) {
                 SuperuserMasterScreen(viewModel = viewModel)
             }
+        }
+        val activeMasterOverlay = whatsNewPreviewPresentation ?: whatsNewSheetPresentation?.takeIf { !showOnboardingTour }
+        activeMasterOverlay?.let { presentation ->
+            WhatsNewModalOverlay(
+                presentation = presentation,
+                onDismiss = {
+                    if (presentation.isPreview) viewModel.dismissWhatsNewPreview() else viewModel.dismissWhatsNewSheet()
+                },
+                onTryDestination = { dest ->
+                    navigateFromWhatsNew(dest, presentation.targetRole, presentation.isPreview)
+                },
+                onSeeAll = { openWhatsNewHistoryFromModal(presentation.isPreview) }
+            )
         }
         return
     }
@@ -500,7 +601,7 @@ private fun KazitaAppContentShell(
 
     BackHandler(
         enabled = !drawerState.isOpen && (
-            showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
+            showWhatsNewHistoryScreen || showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
                 showAccountsReceivableScreen || showClientReactivationScreen ||
                 showExpensesCashScreen || showSocialPostScreen || showDiscountCodesScreen ||
                 currentTab != resolvedStartTab ||
@@ -508,6 +609,7 @@ private fun KazitaAppContentShell(
             )
     ) {
         when {
+            showWhatsNewHistoryScreen -> showWhatsNewHistoryScreen = false
             showSocialPostScreen -> {
                 showSocialPostScreen = false
                 socialPostPreselectedIds = emptyList()
@@ -529,7 +631,7 @@ private fun KazitaAppContentShell(
 
     BackHandler(
         enabled = !drawerState.isOpen && currentUser.role == KazitaRole.SUPERUSER &&
-            !showMasterPanel && !showSettingsScreen && !showHelpScreen &&
+            !showMasterPanel && !showWhatsNewHistoryScreen && !showSettingsScreen && !showHelpScreen &&
             !showDailyClosingScreen && !showAccountsReceivableScreen &&
             !showClientReactivationScreen && !showExpensesCashScreen &&
             !showSocialPostScreen && !showDiscountCodesScreen &&
@@ -621,7 +723,7 @@ private fun KazitaAppContentShell(
                         unselectedTextColor = brand.textPrimary
                     )
 
-                    val isSubScreenSelected = showSettingsScreen || showHelpScreen ||
+                    val isSubScreenSelected = showSettingsScreen || showHelpScreen || showWhatsNewHistoryScreen ||
                         showDailyClosingScreen || showAccountsReceivableScreen ||
                         showClientReactivationScreen || showExpensesCashScreen ||
                         showSocialPostScreen || showDiscountCodesScreen
@@ -1029,10 +1131,11 @@ private fun KazitaAppContentShell(
     }
 
     val drawerScreenBody: @Composable () -> Unit = {
-        val isSubScreenActive = showSocialPostScreen || showDiscountCodesScreen || showHelpScreen ||
-            showDailyClosingScreen || showAccountsReceivableScreen ||
+        val isSubScreenActive = showWhatsNewHistoryScreen || showSocialPostScreen || showDiscountCodesScreen ||
+            showHelpScreen || showDailyClosingScreen || showAccountsReceivableScreen ||
             showClientReactivationScreen || showExpensesCashScreen || showSettingsScreen
         val activeScreenTitle = when {
+            showWhatsNewHistoryScreen -> stringResource(R.string.whats_new_history_title)
             showSocialPostScreen -> stringResource(R.string.social_post_screen_title)
             showDiscountCodesScreen -> stringResource(R.string.discount_codes_screen_title)
             showHelpScreen -> stringResource(R.string.help_screen_title)
@@ -1059,6 +1162,7 @@ private fun KazitaAppContentShell(
         }
         val handleHeaderBack: () -> Unit = {
             when {
+                showWhatsNewHistoryScreen -> showWhatsNewHistoryScreen = false
                 showSocialPostScreen -> {
                     showSocialPostScreen = false
                     socialPostPreselectedIds = emptyList()
@@ -1190,11 +1294,21 @@ private fun KazitaAppContentShell(
                     RemoteUpdateBannerCard(
                         remoteVersion = banner,
                         onLater = { viewModel.dismissRemoteUpdateForSession() },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        userRole = currentUser.role
                     )
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (showSocialPostScreen) {
+                    if (showWhatsNewHistoryScreen) {
+                        WhatsNewHistoryScreen(
+                            versions = whatsNewHistoryVersions,
+                            userRole = currentUser.role,
+                            onTryDestination = { dest ->
+                                navigateFromWhatsNew(dest, currentUser.role, isPreview = false)
+                            },
+                            onBack = { showWhatsNewHistoryScreen = false }
+                        )
+                    } else if (showSocialPostScreen) {
                         SocialPostScreen(
                             viewModel = viewModel,
                             preselectedProductIds = socialPostPreselectedIds,
@@ -1213,6 +1327,8 @@ private fun KazitaAppContentShell(
                             superuserWhatsapp = superuserWhatsapp,
                             storeName = activeStore?.name.orEmpty(),
                             userEmail = currentUser.email,
+                            hasWhatsNewHistory = whatsNewHistoryVersions.isNotEmpty(),
+                            onOpenWhatsNewHistory = { showWhatsNewHistoryScreen = true },
                             onBack = { showHelpScreen = false }
                         )
                     } else if (showDailyClosingScreen) {
@@ -1292,7 +1408,8 @@ private fun KazitaAppContentShell(
                                     userHasManuallyNavigated = true
                                     currentTabName = resolvedStartTab.name
                                 },
-                                isExpandedCounterMode = (widthClass == KazitaWindowWidthClass.EXPANDED)
+                                isExpandedCounterMode = (widthClass == KazitaWindowWidthClass.EXPANDED),
+                                onCartActiveChanged = { saleCartActive = it }
                             )
                             KazitaNavTab.CATALOG -> LiveCatalogScreen(
                                 viewModel = viewModel,
@@ -1372,6 +1489,29 @@ private fun KazitaAppContentShell(
     if (showOnboardingTour) {
         OnboardingTourOverlay(
             onCompleteOrSkip = { viewModel.completeOrSkipOnboardingTour() }
+        )
+    }
+
+    val isSubScreenOpenNow = showWhatsNewHistoryScreen || showSocialPostScreen || showDiscountCodesScreen ||
+        showHelpScreen || showDailyClosingScreen || showAccountsReceivableScreen ||
+        showClientReactivationScreen || showExpensesCashScreen || showSettingsScreen
+    val isInSaleWithCart = !isSubScreenOpenNow && currentTab == KazitaNavTab.NEW_SALE && saleCartActive
+    val activeWhatsNewOverlay = whatsNewPreviewPresentation ?: whatsNewSheetPresentation?.takeIf {
+        !showOnboardingTour &&
+            !isActiveStoreBlocked &&
+            gate !is AppUpdateGateState.MandatoryBlocked &&
+            !isInSaleWithCart
+    }
+    activeWhatsNewOverlay?.let { presentation ->
+        WhatsNewModalOverlay(
+            presentation = presentation,
+            onDismiss = {
+                if (presentation.isPreview) viewModel.dismissWhatsNewPreview() else viewModel.dismissWhatsNewSheet()
+            },
+            onTryDestination = { dest ->
+                navigateFromWhatsNew(dest, presentation.targetRole, presentation.isPreview)
+            },
+            onSeeAll = { openWhatsNewHistoryFromModal(presentation.isPreview) }
         )
     }
 
@@ -1568,6 +1708,8 @@ private fun KazitaHelpScreen(
     superuserWhatsapp: String,
     storeName: String,
     userEmail: String,
+    hasWhatsNewHistory: Boolean,
+    onOpenWhatsNewHistory: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1599,6 +1741,54 @@ private fun KazitaHelpScreen(
             color = brand.textMuted,
             fontSize = 12.5.sp
         )
+
+        if (hasWhatsNewHistory) {
+            Card(
+                onClick = onOpenWhatsNewHistory,
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.2.dp, brand.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("help_whats_new_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(brand.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = brand.primaryContent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.help_whats_new_card_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.help_whats_new_card_subtitle),
+                            color = brand.textMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
 
         faqs.forEachIndexed { idx, (question, answer) ->
             val isExpanded = expandedIndex == idx

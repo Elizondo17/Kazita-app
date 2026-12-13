@@ -42,26 +42,33 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -92,20 +99,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.CleanupSaleCandidate
 import com.example.data.model.ClientReactivationRange
 import com.example.data.model.GENERAL_POOL_SELLER_ID
+import com.example.data.model.IncompleteSaleCategory
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
+import com.example.data.model.MILLIS_PER_DAY
+import com.example.data.model.PendingCleanupState
+import com.example.data.model.PreOrderCleanupAgeFilter
+import com.example.data.model.PreOrderDepositDisposition
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
 import com.example.data.model.buildClientReactivationWhatsappUrl
 import com.example.data.model.buildDebtReminderWhatsappUrl
+import com.example.data.model.classifySalesForCleanup
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.computeReactivationCandidates
+import com.example.data.model.filterUnsoldPreOrdersForCleanup
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
+import com.example.data.model.isValidCleanupConfirmationText
+import com.example.data.model.requiresTypedCleanupConfirmation
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.ClientEditorDialog
 import com.example.ui.components.KazitaFormDialog
@@ -180,6 +197,9 @@ fun PreOrdersScreen(
     var clientPendingDelete by remember { mutableStateOf<StoreClient?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
+    var showPreOrdersOverflowMenu by remember { mutableStateOf(false) }
+    var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
+    var preOrderPendingDelete by remember { mutableStateOf<KazitaPreOrder?>(null) }
 
     val depositsHeld = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
@@ -216,36 +236,77 @@ fun PreOrdersScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
         // Section switcher: Encargos vs Clientes (oculto si se entró directo a Clientes desde el menú)
-        if (!standaloneClientsMode) {
+        if (!standaloneClientsMode || (isManager && activeTab == PreOrderSectionTab.PREORDERS)) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = activeTab == PreOrderSectionTab.PREORDERS,
-                        onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
-                        label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = brand.primary,
-                            selectedLabelColor = brand.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tab_preorders_list")
-                    )
-                    FilterChip(
-                        selected = activeTab == PreOrderSectionTab.CLIENTS,
-                        onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
-                        label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = brand.primary,
-                            selectedLabelColor = brand.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tab_clients_list")
-                    )
+                    if (!standaloneClientsMode) {
+                        FilterChip(
+                            selected = activeTab == PreOrderSectionTab.PREORDERS,
+                            onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
+                            label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tab_preorders_list")
+                        )
+                        FilterChip(
+                            selected = activeTab == PreOrderSectionTab.CLIENTS,
+                            onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
+                            label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tab_clients_list")
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    if (isManager && activeTab == PreOrderSectionTab.PREORDERS) {
+                        Box {
+                            IconButton(
+                                onClick = { showPreOrdersOverflowMenu = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("preorders_more_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.cleanup_pending_menu_item),
+                                    tint = brand.textPrimary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showPreOrdersOverflowMenu,
+                                onDismissRequest = { showPreOrdersOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.cleanup_pending_menu_item)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = brand.errorRed
+                                        )
+                                    },
+                                    onClick = {
+                                        showPreOrdersOverflowMenu = false
+                                        showCleanupSheet = true
+                                    },
+                                    modifier = Modifier.testTag("preorders_cleanup_pending_menu_item")
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -646,6 +707,20 @@ fun PreOrdersScreen(
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Entregar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                if (isManager) {
+                                    OutlinedButton(
+                                        onClick = { preOrderPendingDelete = po },
+                                        border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.55f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("delete_preorder_${po.id}")
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Eliminar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
 
@@ -1279,6 +1354,29 @@ fun PreOrdersScreen(
             }
         )
     }
+
+    val deletingPreOrder = preOrderPendingDelete
+    if (deletingPreOrder != null && isManager) {
+        SinglePreOrderDeleteDialog(
+            preOrder = deletingPreOrder,
+            onDismiss = { preOrderPendingDelete = null },
+            onConfirm = { disposition ->
+                viewModel.deleteSinglePreOrder(deletingPreOrder.id, disposition)
+                preOrderPendingDelete = null
+            }
+        )
+    }
+
+    if (showCleanupSheet && isManager) {
+        CleanupPendingModalSheet(
+            viewModel = viewModel,
+            initialTabIndex = 0,
+            onDismiss = {
+                viewModel.resetPendingCleanupState()
+                showCleanupSheet = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1851,5 +1949,905 @@ private fun ClientReactivationPreviewCard() {
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SinglePreOrderDeleteDialog(
+    preOrder: KazitaPreOrder,
+    onDismiss: () -> Unit,
+    onConfirm: (PreOrderDepositDisposition) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var disposition by rememberSaveable(preOrder.id) {
+        mutableStateOf(PreOrderDepositDisposition.RETURN_TO_CLIENT)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.cleanup_delete_single_preorder),
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.cleanup_delete_single_preorder_confirm,
+                        "${preOrder.quantity}x ${preOrder.productName} (${preOrder.customerName})"
+                    ),
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+                if (preOrder.depositAmount > 0.01) {
+                    Surface(
+                        color = StockAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Tiene seña de ${formatCurrency(preOrder.depositAmount)}. ¿Qué hacés con ese dinero?",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                            PreOrderDepositDisposition.entries.forEach { option ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { disposition = option }
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("single_preorder_deposit_${option.name}")
+                                ) {
+                                    RadioButton(
+                                        selected = disposition == option,
+                                        onClick = { disposition = option }
+                                    )
+                                    Text(
+                                        text = option.label,
+                                        color = brand.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(disposition) },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_delete_single_preorder_button")
+            ) {
+                Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun CleanupPendingModalSheet(
+    viewModel: KazitaViewModel,
+    initialTabIndex: Int = 0,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
+    val session by viewModel.sessionUser.collectAsState()
+    val preOrders by viewModel.activeStorePreOrders.collectAsState()
+    val sales by viewModel.activeStoreSales.collectAsState()
+    val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
+    val cleanupState by viewModel.pendingCleanupState.collectAsState()
+
+    val isManager = session?.role?.isStoreManager == true
+    if (!isManager) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+
+    var selectedTab by rememberSaveable { mutableStateOf(initialTabIndex.coerceIn(0, 1)) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedAgeFilter by rememberSaveable { mutableStateOf(PreOrderCleanupAgeFilter.ALL) }
+    var onlyWithoutDeposit by rememberSaveable { mutableStateOf(false) }
+    var includeCreditSales by rememberSaveable { mutableStateOf(false) }
+    var depositDisposition by rememberSaveable { mutableStateOf(PreOrderDepositDisposition.RETURN_TO_CLIENT) }
+    var returnStockToInventory by rememberSaveable { mutableStateOf(true) }
+
+    var selectedPreOrderIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var selectedSaleCandidateIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var typedConfirmText by rememberSaveable { mutableStateOf("") }
+
+    val unsoldPreOrders = remember(preOrders, selectedAgeFilter, onlyWithoutDeposit, searchQuery) {
+        filterUnsoldPreOrdersForCleanup(
+            preOrders = preOrders,
+            ageFilter = selectedAgeFilter,
+            onlyWithoutDeposit = onlyWithoutDeposit,
+            query = searchQuery
+        )
+    }
+    val allUnsoldPreOrdersCount = remember(preOrders) {
+        preOrders.count { it.status != PreOrderStatus.ENTREGADO }
+    }
+
+    val saleCandidates = remember(sales, failedOfflineSales, includeCreditSales, searchQuery) {
+        classifySalesForCleanup(
+            sales = sales,
+            failedOfflineSales = failedOfflineSales,
+            includeOnCreditBalanceSales = includeCreditSales,
+            query = searchQuery
+        )
+    }
+    val allSafeIncompleteCount = remember(sales, failedOfflineSales) {
+        classifySalesForCleanup(
+            sales = sales,
+            failedOfflineSales = failedOfflineSales,
+            includeOnCreditBalanceSales = false,
+            query = ""
+        ).size
+    }
+
+    val selectedPreOrderSet = remember(selectedPreOrderIds) { selectedPreOrderIds.toSet() }
+    val selectedSaleSet = remember(selectedSaleCandidateIds) { selectedSaleCandidateIds.toSet() }
+
+    val chosenPreOrders = remember(preOrders, selectedPreOrderSet) {
+        preOrders.filter { it.id in selectedPreOrderSet && it.status != PreOrderStatus.ENTREGADO }
+    }
+    val chosenSales = remember(sales, failedOfflineSales, selectedSaleSet) {
+        classifySalesForCleanup(
+            sales = sales,
+            failedOfflineSales = failedOfflineSales,
+            includeOnCreditBalanceSales = true,
+            query = ""
+        ).filter { it.id in selectedSaleSet }
+    }
+
+    val totalSelectedCount = chosenPreOrders.size + chosenSales.size
+    val totalSelectedAmount = chosenPreOrders.sumOf { it.totalOrderAmount.coerceAtLeast(0.0) } +
+        chosenSales.sumOf { it.totalAmount.coerceAtLeast(0.0) }
+    val selectedDepositsTotal = chosenPreOrders.sumOf { it.depositAmount.coerceAtLeast(0.0) }
+    val selectedCloudSales = remember(chosenSales) { chosenSales.mapNotNull { it.cloudSale } }
+    val selectedOfflineSales = remember(chosenSales) { chosenSales.mapNotNull { it.failedOfflineSale } }
+    val hasCreditOrPaidWarning = remember(chosenSales) {
+        chosenSales.any { it.category == IncompleteSaleCategory.ON_CREDIT_BALANCE || it.hasRecordedPayments }
+    }
+
+    LaunchedEffect(cleanupState) {
+        if (cleanupState is PendingCleanupState.Success) {
+            selectedPreOrderIds = emptyList()
+            selectedSaleCandidateIds = emptyList()
+            typedConfirmText = ""
+            showConfirmDialog = false
+            viewModel.resetPendingCleanupState()
+            onDismiss()
+        }
+    }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (cleanupState !is PendingCleanupState.Running) {
+                onDismiss()
+            }
+        },
+        sheetState = sheetState,
+        containerColor = brand.surface,
+        modifier = Modifier.testTag("cleanup_pending_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.cleanup_pending_sheet_title),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = stringResource(R.string.cleanup_pending_sheet_subtitle),
+                        color = brand.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                IconButton(
+                    onClick = { if (cleanupState !is PendingCleanupState.Running) onDismiss() },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = brand.textMuted)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.cleanup_tab_preorders, allUnsoldPreOrdersCount),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cleanup_tab_preorders")
+                )
+                FilterChip(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.cleanup_tab_sales, allSafeIncompleteCount),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cleanup_tab_sales")
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(stringResource(R.string.cleanup_search_placeholder), fontSize = 12.5.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.textMuted) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = brand.textMuted)
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("cleanup_search_input")
+            )
+
+            if (selectedTab == 0) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PreOrderCleanupAgeFilter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = selectedAgeFilter == filter,
+                            onClick = { selectedAgeFilter = filter },
+                            label = { Text(filter.label, fontSize = 11.5.sp, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.accent,
+                                selectedLabelColor = brand.onAccent
+                            ),
+                            modifier = Modifier.testTag("cleanup_age_filter_${filter.name}")
+                        )
+                    }
+                    FilterChip(
+                        selected = onlyWithoutDeposit,
+                        onClick = { onlyWithoutDeposit = !onlyWithoutDeposit },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.cleanup_filter_without_deposit),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StockAmber,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("cleanup_filter_without_deposit")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${unsoldPreOrders.size} encargo(s) visible(s)",
+                        color = brand.textMuted,
+                        fontSize = 12.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            val visibleIds = unsoldPreOrders.map { it.id }
+                            val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedPreOrderSet }
+                            selectedPreOrderIds = if (allSelected) {
+                                selectedPreOrderIds.filterNot { it in visibleIds }
+                            } else {
+                                (selectedPreOrderIds + visibleIds).distinct()
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cleanup_preorders_select_all")
+                    ) {
+                        val allSelected = unsoldPreOrders.isNotEmpty() && unsoldPreOrders.all { it.id in selectedPreOrderSet }
+                        Text(
+                            text = stringResource(if (allSelected) R.string.cleanup_clear_selection else R.string.cleanup_select_all),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = includeCreditSales,
+                        onClick = { includeCreditSales = !includeCreditSales },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.cleanup_filter_include_credit),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = StockAmber,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("cleanup_include_credit_chip")
+                    )
+                }
+                if (includeCreditSales) {
+                    Surface(
+                        color = StockAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.cleanup_credit_warning),
+                                color = brand.textPrimary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${saleCandidates.size} venta(s) listada(s)",
+                        color = brand.textMuted,
+                        fontSize = 12.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            val safeIds = saleCandidates.filter { it.isSafeToPreselect }.map { it.id }
+                            val allSafeSelected = safeIds.isNotEmpty() && safeIds.all { it in selectedSaleSet }
+                            selectedSaleCandidateIds = if (allSafeSelected) {
+                                selectedSaleCandidateIds.filterNot { it in safeIds }
+                            } else {
+                                (selectedSaleCandidateIds + safeIds).distinct()
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cleanup_sales_select_all")
+                    ) {
+                        val safeIds = saleCandidates.filter { it.isSafeToPreselect }.map { it.id }
+                        val allSafeSelected = safeIds.isNotEmpty() && safeIds.all { it in selectedSaleSet }
+                        Text(
+                            text = stringResource(if (allSafeSelected) R.string.cleanup_clear_selection else R.string.cleanup_select_all),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedTab == 0) {
+                    if (unsoldPreOrders.isEmpty()) {
+                        item {
+                            Text(
+                                text = stringResource(R.string.cleanup_empty_preorders),
+                                color = brand.textMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(vertical = 18.dp)
+                            )
+                        }
+                    } else {
+                        items(unsoldPreOrders, key = { "cl_po_${it.id}" }) { po ->
+                            val checked = po.id in selectedPreOrderSet
+                            val ageDays = ((System.currentTimeMillis() - po.createdAtMs).coerceAtLeast(0L) / MILLIS_PER_DAY).toInt()
+                            Surface(
+                                color = if (checked) brand.errorRed.copy(alpha = 0.08f) else brand.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (checked) brand.errorRed else brand.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedPreOrderIds = if (checked) {
+                                            selectedPreOrderIds.filterNot { it == po.id }
+                                        } else {
+                                            selectedPreOrderIds + po.id
+                                        }
+                                    }
+                                    .testTag("cleanup_preorder_item_${po.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isNowChecked ->
+                                            selectedPreOrderIds = if (isNowChecked) {
+                                                (selectedPreOrderIds + po.id).distinct()
+                                            } else {
+                                                selectedPreOrderIds.filterNot { it == po.id }
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "${po.quantity}x ${po.productName}",
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${po.customerName} · ${po.status.label.substringBefore(" /")} · ${ageDays}d",
+                                            color = brand.textMuted,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = formatCurrency(po.totalOrderAmount),
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                        if (po.depositAmount > 0.01) {
+                                            Text(
+                                                text = "Seña ${formatCurrency(po.depositAmount)}",
+                                                color = brand.positiveGreen,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Sin seña",
+                                                color = StockAmber,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (saleCandidates.isEmpty()) {
+                        item {
+                            Text(
+                                text = stringResource(R.string.cleanup_empty_sales),
+                                color = brand.textMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(vertical = 18.dp)
+                            )
+                        }
+                    } else {
+                        items(saleCandidates, key = { "cl_sale_${it.id}" }) { cand ->
+                            val checked = cand.id in selectedSaleSet
+                            Surface(
+                                color = if (checked) brand.errorRed.copy(alpha = 0.08f) else brand.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (checked) brand.errorRed else brand.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        selectedSaleCandidateIds = if (checked) {
+                                            selectedSaleCandidateIds.filterNot { it == cand.id }
+                                        } else {
+                                            selectedSaleCandidateIds + cand.id
+                                        }
+                                    }
+                                    .testTag("cleanup_sale_item_${cand.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isNowChecked ->
+                                            selectedSaleCandidateIds = if (isNowChecked) {
+                                                (selectedSaleCandidateIds + cand.id).distinct()
+                                            } else {
+                                                selectedSaleCandidateIds.filterNot { it == cand.id }
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = cand.title,
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = cand.subtitle,
+                                            color = brand.textMuted,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = formatCurrency(cand.totalAmount),
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                        if (cand.hasRecordedPayments) {
+                                            Text(
+                                                text = "Cobrado ${formatCurrency(cand.amountPaid)}",
+                                                color = StockAmber,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = brand.border)
+
+            if (selectedDepositsTotal > 0.01) {
+                Surface(
+                    color = StockAmber.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.cleanup_deposit_question)} (Total señas: ${formatCurrency(selectedDepositsTotal)})",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PreOrderDepositDisposition.entries.forEach { option ->
+                                FilterChip(
+                                    selected = depositDisposition == option,
+                                    onClick = { depositDisposition = option },
+                                    label = { Text(option.label, fontSize = 11.5.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("cleanup_deposit_choice_${option.name}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectedCloudSales.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.cleanup_return_stock_toggle),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = returnStockToInventory,
+                        onCheckedChange = { returnStockToInventory = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = brand.accent),
+                        modifier = Modifier.testTag("cleanup_return_stock_switch")
+                    )
+                }
+            }
+
+            when (val state = cleanupState) {
+                is PendingCleanupState.Running -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = {
+                                if (state.totalCount > 0) state.processedCount.toFloat() / state.totalCount.toFloat() else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.cleanup_progress_running,
+                                state.processedCount,
+                                state.totalCount,
+                                (state.currentBatchIndex + 1).coerceAtMost(state.totalBatches.coerceAtLeast(1)),
+                                state.totalBatches.coerceAtLeast(1)
+                            ),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                is PendingCleanupState.Failed -> {
+                    Surface(
+                        color = brand.errorRed.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.errorRed),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = state.errorMessage,
+                                color = brand.errorRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Button(
+                                onClick = { viewModel.retryPendingCleanup() },
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cleanup_retry_button")
+                            ) {
+                                Text(stringResource(R.string.cleanup_retry_button), color = brand.onAccent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+
+            if (totalSelectedCount > 0) {
+                Text(
+                    text = "Seleccionados: $totalSelectedCount · Total ${formatCurrency(totalSelectedAmount)}",
+                    color = brand.textSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp
+                )
+            }
+
+            Button(
+                onClick = {
+                    typedConfirmText = ""
+                    showConfirmDialog = true
+                },
+                enabled = totalSelectedCount > 0 && cleanupState !is PendingCleanupState.Running,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("cleanup_confirm_open_button")
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.cleanup_confirm_cta, totalSelectedCount),
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    if (showConfirmDialog) {
+        val needsTyped = requiresTypedCleanupConfirmation(totalSelectedCount)
+        val confirmEnabled = !needsTyped || isValidCleanupConfirmationText(typedConfirmText)
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = stringResource(R.string.cleanup_confirm_cta, totalSelectedCount),
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = buildString {
+                            if (chosenPreOrders.isNotEmpty()) {
+                                append("• ${chosenPreOrders.size} encargo(s) no vendido(s)")
+                                if (selectedDepositsTotal > 0.01) {
+                                    append(" (${depositDisposition.label}: ${formatCurrency(selectedDepositsTotal)})")
+                                }
+                                append("\n")
+                            }
+                            if (chosenSales.isNotEmpty()) {
+                                append("• ${chosenSales.size} venta(s)")
+                                if (selectedCloudSales.isNotEmpty()) {
+                                    append(if (returnStockToInventory) " devolviendo stock" else " sin devolver stock")
+                                }
+                            }
+                        },
+                        color = brand.textSecondary,
+                        fontSize = 13.sp
+                    )
+                    if (hasCreditOrPaidWarning) {
+                        Surface(
+                            color = brand.errorRed.copy(alpha = 0.1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, brand.errorRed),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Atención: incluiste ventas con cobros o saldo a cuenta. Al borrarlas se eliminan sus pagos y se descuenta su deuda del cliente.",
+                                color = brand.errorRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                    if (needsTyped) {
+                        Text(
+                            text = stringResource(R.string.cleanup_typed_confirm_hint, totalSelectedCount),
+                            color = brand.errorRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                        OutlinedTextField(
+                            value = typedConfirmText,
+                            onValueChange = { typedConfirmText = it },
+                            label = { Text(stringResource(R.string.cleanup_typed_confirm_label)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cleanup_typed_confirm_input")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDialog = false
+                        viewModel.cleanupPendingItems(
+                            preOrderIds = chosenPreOrders.map { it.id },
+                            cloudSaleIds = selectedCloudSales.map { it.id },
+                            failedOfflineSaleIds = selectedOfflineSales.map { it.localId },
+                            depositDisposition = depositDisposition,
+                            returnStockToInventory = returnStockToInventory
+                        )
+                    },
+                    enabled = confirmEnabled,
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cleanup_final_confirm_button")
+                ) {
+                    Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirmDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        )
+    }
+}
+
 
 

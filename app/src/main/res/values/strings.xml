@@ -184,8 +184,8 @@
     <string name="nav_social_post">Crear publicación</string>
     <string name="social_post_screen_title">Crear publicación</string>
     <string name="social_post_screen_subtitle">Armá una imagen lista para estados de WhatsApp o redes.</string>
-    <string name="social_post_select_title">1. Elegí de 1 a 12 productos</string>
-    <string name="social_post_selected_count">%1$d de 12 seleccionados</string>
+    <string name="social_post_select_title">1. Elegí hasta 36 productos</string>
+    <string name="social_post_selected_count">%1$d de 36 seleccionados</string>
     <string name="social_post_multi_image_notice">Con %1$d productos se van a generar %2$d imágenes (Parte 1 de %2$d).</string>
     <string name="social_post_include_out_of_stock">Incluir productos sin stock</string>
     <string name="social_post_out_of_stock_warning">Ojo: incluiste productos sin stock actual en esta publicación.</string>
@@ -209,7 +209,7 @@
     <string name="social_post_cta_label">Pie y llamado a la acción</string>
     <string name="social_post_cta_default">Consultá por WhatsApp 📲</string>
     <string name="social_post_show_phone">Incluir mi WhatsApp</string>
-    <string name="social_post_include_qr">Incluir QR del catálogo</string>
+    <string name="social_post_include_qr">QR en cada imagen</string>
     <string name="social_post_include_link">Mostrar enlace corto</string>
     <string name="social_post_promo_validity_label">Vigencia opcional (ej: Válido hasta el domingo)</string>
     <string name="social_post_promo_code_label">Código promocional opcional (ej: Con el código KAZ10, 10% off)</string>
@@ -404,5 +404,75 @@
     <string name="closing_kpi_expenses">Gastos</string>
     <string name="closing_comparison_title">Comparación con período anterior</string>
     <string name="closing_chart_title">Resumen visual del período</string>
-</resources>
 
+    <!-- H. Collage en publicaciones, marca de agua, QR y sello Kazita -->
+    <string name="made_with_kazita_stamp">Hecho con Kazita</string>
+    <string name="superuser_hide_kazita_brand_label">Ocultar sello \"Hecho con Kazita\"</string>
+    <string name="superuser_hide_kazita_brand_hint">Quita la marca \"Hecho con Kazita\" de publicaciones, catálogo PDF y comprobantes.</string>
+    <string name="social_post_grid_label">Productos por imagen</string>
+    <string name="social_post_show_names">Mostrar nombres en cada foto</string>
+    <string name="social_post_price_tag_style_label">Estilo de precio</string>
+    <string name="social_post_photo_framing_label">Encuadre de fotos</string>
+    <string name="social_post_fill_empty_brand">Completar espacios vacíos con el logo grande</string>
+    <string name="social_post_watermark_label">Logo en cada foto (marca de agua)</string>
+    <string name="social_post_watermark_size_label">Tamaño de marca</string>
+    <string name="social_post_watermark_opacity_label">Opacidad de marca: %1$d%%</string>
+    <string name="social_post_watermark_diagonal">Patrón diagonal suave</string>
+    <string name="social_post_share_this_button">Compartir esta</string>
+    <string name="social_post_share_all_button">Compartir todas (%1$d)</string>
+    <string name="social_post_save_all_button">Guardar todas</string>
+    <string name="social_post_soft_limit_warning">Elegiste %1$d productos. Arriba de 24 el collage puede tardar un poquito más en generarse.</string>
+    <string name="social_post_max_limit_error">Podés elegir hasta 36 productos por publicación.</string>
+    <string name="social_post_reorder_title">Orden en las imágenes (arrastrá para mover)</string>
+    <string name="social_post_reorder_page_header">Imagen %1$d (Parte %1$d de %2$d)</string>
+    <string name="social_post_consultanos">Consultanos</string>
+
+    <!-- G. Limpieza de encargos no vendidos y ventas incompletas -->
+    <string name="cleanup_pending_menu_item">Limpiar pendientes</string>
+    <string name="cleanup_pending_sheet_title">Limpiar pendientes</string>
+    <string name="cleanup_pending_sheet_subtitle">Quitá encargos sin entregar o ventas fallidas para mantener la tienda ordenada.</string>
+    <string name="cleanup_tab_preorders">Encargos no vendidos (%1$d)</string>
+    <string name="cleanup_tab_sales">Ventas incompletas (%1$d)</string>
+    <string name="cleanup_search_placeholder">Buscar por producto, cliente o vendedor…</string>
+    <string name="cleanup_filter_without_deposit">Vencidos sin seña</string>
+    <string name="cleanup_filter_include_credit">Incluir ventas a cuenta</string>
+    <string name="cleanup_credit_warning">Las ventas a cuenta tienen cobro o deuda real. Revisalas antes de marcarlas.</string>
+    <string name="cleanup_select_all">Seleccionar todos</string>
+    <string name="cleanup_clear_selection">Quitar selección</string>
+    <string name="cleanup_empty_preorders">No hay encargos no vendidos en este filtro.</string>
+    <string name="cleanup_empty_sales">No tenés ventas incompletas ni fallidas para limpiar.</string>
+    <string name="cleanup_deposit_question">¿Qué hacés con las señas de los encargos elegidos?</string>
+    <string name="cleanup_deposit_return">Devolver la seña</string>
+    <string name="cleanup_deposit_keep_income">Conservar la seña como ingreso</string>
+    <string name="cleanup_return_stock_toggle">Devolver stock al inventario</string>
+    <string name="cleanup_confirm_cta">Eliminar seleccionados (%1$d)</string>
+    <string name="cleanup_typed_confirm_hint">Vas a eliminar %1$d elementos. Escribí ELIMINAR para confirmar.</string>
+    <string name="cleanup_typed_confirm_label">Escribí ELIMINAR</string>
+    <string name="cleanup_progress_running">Eliminando %1$d de %2$d (lote %3$d/%4$d)…</string>
+    <string name="cleanup_retry_button">Reintentar pendientes</string>
+    <string name="cleanup_delete_single_preorder">Eliminar encargo</string>
+    <string name="cleanup_delete_single_sale">Eliminar venta</string>
+    <string name="cleanup_delete_single_preorder_confirm">¿Seguro que querés eliminar este encargo de %1$s?</string>
+    <string name="cleanup_delete_single_sale_confirm">¿Seguro que querés eliminar esta venta (%1$s) por %2$s? Se quitarán sus cobros y se ajustará la cuenta del cliente.</string>
+
+    <!-- Novedades al actualizar la app -->
+    <string name="whats_new_title">Novedades de Kazita · versión %1$s</string>
+    <string name="whats_new_preview_badge">Vista previa · %1$s</string>
+    <string name="whats_new_try_button">Probalo</string>
+    <string name="whats_new_skip_button">Saltar</string>
+    <string name="whats_new_got_it_button">Entendido</string>
+    <string name="whats_new_see_all_link">Ver todas las novedades</string>
+    <string name="help_whats_new_card_title">Novedades de la app</string>
+    <string name="help_whats_new_card_subtitle">Mirá las mejoras de cada versión importante según tu rol.</string>
+    <string name="whats_new_history_title">Novedades por versión</string>
+    <string name="whats_new_history_empty">Todavía no hay novedades importantes para tu rol.</string>
+    <string name="whats_new_version_header">Versión %1$s</string>
+    <string name="superuser_test_whats_new_title">Probar novedades</string>
+    <string name="superuser_test_whats_new_subtitle">Previsualizá la introducción de novedades por rol sin alterar lo que ya viste.</string>
+    <string name="superuser_test_whats_new_owner">Dueño / Admin</string>
+    <string name="superuser_test_whats_new_seller">Vendedor</string>
+    <string name="superuser_test_whats_new_superuser">Superusuario</string>
+    <string name="superuser_reset_whats_new_button">Reiniciar novedades vistas</string>
+    <string name="whats_new_reset_done">Novedades reiniciadas. Se mostrarán la próxima vez que abras Kazita.</string>
+    <string name="update_banner_highlights_title">Qué trae de nuevo:</string>
+</resources>
