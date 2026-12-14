@@ -101,11 +101,13 @@
     <string name="help_faq_5_a">Abrí Ajustes de Tienda (o Mi Perfil y Preferencias si sos vendedor), editá tu número de WhatsApp con código de país y tocá Guardar. Con ese número recibís los pedidos que te hagan por el catálogo.</string>
     <string name="help_talk_admin_button">Hablar con el administrador</string>
 
-    <!-- Aviso de actualización remota (version.json) -->
-    <string name="update_banner_title">Nueva versión disponible: v%1$s</string>
-    <string name="update_banner_body_default">Actualizá Kazita para tener las últimas mejoras y correcciones.</string>
-    <string name="update_action_now">Actualizar ahora</string>
+    <!-- Avisos de versión (controlados desde App / Versión) -->
+    <string name="update_banner_highlights_title">Qué trae de nuevo:</string>
+    <string name="update_action_download">Descargar</string>
     <string name="update_action_later">Más tarde</string>
+    <string name="update_action_close">Cerrar</string>
+    <string name="update_preview_badge">Vista previa · %1$s</string>
+    <string name="update_preview_close_button">Cerrar vista previa</string>
 
     <!-- A. Comprobante de venta (WhatsApp y PDF, sin roles ni costos) -->
     <string name="receipt_share_button">Compartir comprobante</string>
@@ -474,5 +476,19 @@
     <string name="superuser_test_whats_new_superuser">Superusuario</string>
     <string name="superuser_reset_whats_new_button">Reiniciar novedades vistas</string>
     <string name="whats_new_reset_done">Novedades reiniciadas. Se mostrarán la próxima vez que abras Kazita.</string>
-    <string name="update_banner_highlights_title">Qué trae de nuevo:</string>
+    <string name="superuser_publish_notice_button">Publicar aviso</string>
+    <string name="superuser_save_inactive_notice_button">Guardar desactivado</string>
+    <string name="superuser_publish_notice_helper">Los usuarios lo ven al abrir la app</string>
+    <string name="superuser_use_current_version_button">Usar la versión de esta app</string>
+    <string name="superuser_prefill_whats_new_button">Completar con novedades</string>
+    <string name="superuser_preview_notice_button">Vista previa</string>
+    <string name="superuser_share_whatsapp_notice_button">Compartir por WhatsApp</string>
+    <string name="superuser_share_whatsapp_chooser">Compartir nueva versión por WhatsApp</string>
+    <string name="superuser_notice_history_title">Historial de avisos</string>
+    <string name="superuser_notice_history_empty">Todavía no publicaste avisos de versión.</string>
+    <string name="superuser_notice_activate">Activar</string>
+    <string name="superuser_notice_deactivate">Desactivar</string>
+    <string name="superuser_notice_delete">Eliminar</string>
+    <string name="superuser_notice_delete_confirm_title">Eliminar aviso</string>
+    <string name="superuser_notice_delete_confirm_body">¿Seguro que querés eliminar el aviso \"%1$s\"?</string>
 </resources>

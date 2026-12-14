@@ -55,7 +55,6 @@ import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.ReceivableClientRow
-import com.example.data.model.RemoteVersionInfo
 import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
 import com.example.data.model.SALE_PAYMENT_ENTRY_VOID
 import com.example.data.model.SalePaymentMethod
@@ -79,7 +78,6 @@ import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
-import com.example.data.model.VersionCheckStatus
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.WhatsNewParser
 import com.example.data.model.WhatsNewPresentation
@@ -120,7 +118,6 @@ import com.example.data.repository.KazitaFirestoreRepository
 import com.example.data.repository.KazitaLocalSandboxStore
 import com.example.data.repository.KazitaUserPreferencesDataStore
 import com.example.data.repository.OwnerClaimOp
-import com.example.data.repository.RemoteVersionHttpFetcher
 import com.example.data.repository.SandboxSnapshot
 import com.example.service.KazitaExpiryCheckWorker
 import com.example.service.KazitaNotificationHelper
@@ -218,7 +215,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _announcements = MutableStateFlow(initialSnapshot.announcements)
     val announcements: StateFlow<List<AppAnnouncementConfig>> = _announcements.asStateFlow()
 
-    private val _dismissedAnnouncementKeys = MutableStateFlow(localStore.loadDismissedAnnouncementKeys())
+    private val _dismissedAnnouncementKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _announcementPreview = MutableStateFlow<Pair<KazitaRole, AppUpdateGateState>?>(null)
+    val announcementPreview: StateFlow<Pair<KazitaRole, AppUpdateGateState>?> = _announcementPreview.asStateFlow()
 
     private val _sessionUser = MutableStateFlow<KazitaSessionUser?>(null)
     val sessionUser: StateFlow<KazitaSessionUser?> = _sessionUser.asStateFlow()
@@ -373,12 +372,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _catalogPublishedLocally = MutableStateFlow(false)
     private val _catalogSharedLocally = MutableStateFlow(false)
 
-    private val _remoteVersionInfo = MutableStateFlow<RemoteVersionInfo?>(null)
-    private val _remoteUpdateDismissedForSession = MutableStateFlow(false)
-    internal var remoteVersionFetcherForTesting: (suspend () -> Pair<String, RemoteVersionInfo>?)? = null
     private var onboardingSuppressedForProtoSession: Boolean = false
 
     private val _whatsNewVersions = MutableStateFlow<List<WhatsNewVersion>>(emptyList())
+    val whatsNewVersions: StateFlow<List<WhatsNewVersion>> = _whatsNewVersions.asStateFlow()
     private val _whatsNewSheetPresentation = MutableStateFlow<WhatsNewPresentation?>(null)
     val whatsNewSheetPresentation: StateFlow<WhatsNewPresentation?> = _whatsNewSheetPresentation.asStateFlow()
     private val _whatsNewPreviewPresentation = MutableStateFlow<WhatsNewPresentation?>(null)
@@ -544,65 +541,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val remoteRecommendedBanner: StateFlow<RemoteVersionInfo?> =
-        combine(_remoteVersionInfo, _remoteUpdateDismissedForSession, _showSuperuserMasterPanel, _sessionUser) { remote, dismissed, inMaster, user ->
-            val superuserInMaster = user?.role == KazitaRole.SUPERUSER && inMaster
-            if (remote == null || dismissed || superuserInMaster) {
-                null
-            } else {
-                val status = AppVersionUtils.evaluateRemoteVersionUpdate(
-                    remote = remote,
-                    installedVersionCode = BuildConfig.VERSION_CODE,
-                    installedVersionName = BuildConfig.VERSION_NAME
-                )
-                if (status == VersionCheckStatus.RECOMMENDED_UPDATE) remote else null
-            }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
     val activeUpdateGate: StateFlow<AppUpdateGateState> =
         combine(
             _announcements,
             _sessionUser,
             _showSuperuserMasterPanel,
-            _dismissedAnnouncementKeys,
-            _remoteVersionInfo
-        ) { anns, user, inMaster, dismissed, remote ->
+            _dismissedAnnouncementKeys
+        ) { anns, user, inMaster, dismissed ->
             val superuserInMaster = user?.role == KazitaRole.SUPERUSER && inMaster
             val storeId = user?.activeStoreId?.takeIf { !user.isPendingAccessReview && !user.isRejectedAccess }
-            val announcementGate = AppVersionUtils.evaluateAnnouncementGate(
+            val (installedCode, installedName) = effectiveInstalledVersion()
+            AppVersionUtils.evaluateAnnouncementGate(
                 announcements = anns,
                 activeStoreId = storeId,
+                userRole = user?.role,
                 isSuperuserInMaster = superuserInMaster,
-                installedVersionCode = BuildConfig.VERSION_CODE,
-                installedVersionName = BuildConfig.VERSION_NAME,
+                installedVersionCode = installedCode,
+                installedVersionName = installedName,
                 dismissedKeys = dismissed
             )
-            if (announcementGate is AppUpdateGateState.MandatoryBlocked) {
-                announcementGate
-            } else if (!superuserInMaster && AppVersionUtils.evaluateRemoteVersionUpdate(
-                    remote = remote,
-                    installedVersionCode = BuildConfig.VERSION_CODE,
-                    installedVersionName = BuildConfig.VERSION_NAME
-                ) == VersionCheckStatus.MANDATORY_UPDATE && remote != null
-            ) {
-                AppUpdateGateState.MandatoryBlocked(
-                    AppAnnouncementConfig(
-                        id = "remote_version_${remote.versionCode}",
-                        active = true,
-                        levelRaw = AnnouncementLevel.OBLIGATORIA.name,
-                        minimumVersionCode = remote.minVersionCode,
-                        recommendedVersionCode = remote.versionCode,
-                        recommendedVersionName = remote.versionName,
-                        title = "Actualización obligatoria",
-                        message = remote.notes.ifBlank {
-                            "Hay una versión mínima requerida (Comp. ${remote.minVersionCode}) para seguir usando Kazita."
-                        },
-                        downloadUrl = remote.downloadUrl.ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
-                    )
-                )
-            } else {
-                announcementGate
-            }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, AppUpdateGateState.None)
 
     val whatsNewHistoryVersions: StateFlow<List<WhatsNewVersion>> =
@@ -610,9 +567,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess) {
                 emptyList()
             } else {
-                val (installedCode, _) = effectiveInstalledVersion()
                 filterWhatsNewHistoryForRole(
-                    versions = versions.filter { installedCode <= 0 || it.versionCode <= installedCode },
+                    versions = versions,
                     role = user.role
                 )
             }
@@ -1110,40 +1066,67 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissAnnouncement(announcement: AppAnnouncementConfig) {
-        val key = "${announcement.id}_${announcement.publishedAtMs}"
-        localStore.addDismissedAnnouncementKey(key)
+        val key = AppVersionUtils.announcementDismissKey(announcement)
         _dismissedAnnouncementKeys.value = _dismissedAnnouncementKeys.value + key
-    }
-
-    fun checkRemoteVersionIfNeeded(forceRefresh: Boolean = false) {
-        val customFetcher = remoteVersionFetcherForTesting
-        val isRobolectric = Build.FINGERPRINT.contains("robolectric", ignoreCase = true)
-        if (customFetcher == null && isRobolectric && !forceRefresh) return
-
+        val user = _sessionUser.value ?: return
+        val uidKey = onboardingUserKey(user)
         viewModelScope.launch {
-            val nowMs = System.currentTimeMillis()
-            val (cachedInfo, cachedAtMs) = userPrefsStore.loadCachedRemoteVersion()
-            if (cachedInfo != null) {
-                _remoteVersionInfo.value = cachedInfo
-            }
-            if (!forceRefresh && cachedInfo != null && RemoteVersionHttpFetcher.isCacheValid(cachedAtMs, nowMs)) {
-                return@launch
-            }
-            val fetched = if (customFetcher != null) {
-                customFetcher()
-            } else {
-                RemoteVersionHttpFetcher.fetch(_publicBaseUrl.value)
-            }
-            if (fetched != null) {
-                val (rawJson, parsed) = fetched
-                userPrefsStore.saveCachedRemoteVersion(rawJson, System.currentTimeMillis())
-                _remoteVersionInfo.value = parsed
+            userPrefsStore.addDismissedAnnouncementKey(uidKey, key)
+            if (user.isCloudAuthenticated) {
+                cloudRepo.markAnnouncementReadInUserDoc(key)
             }
         }
     }
 
-    fun dismissRemoteUpdateForSession() {
-        _remoteUpdateDismissedForSession.value = true
+    fun previewAnnouncementForRole(
+        role: KazitaRole,
+        level: AnnouncementLevel,
+        scope: AnnouncementScope,
+        targetStoreId: String,
+        recommendedVersionName: String,
+        recommendedVersionCode: Int,
+        minimumVersionName: String,
+        minimumVersionCode: Int,
+        title: String,
+        message: String,
+        downloadUrl: String
+    ) {
+        if (scope == AnnouncementScope.OWNERS_ADMINS && role == KazitaRole.SELLER) {
+            _actionFeedback.value = "Con este alcance los vendedores no verán el aviso (solo dueños y admins)."
+            return
+        }
+        val cleanTitle = title.trim().ifBlank {
+            when (level) {
+                AnnouncementLevel.OBLIGATORIA -> "Debes actualizar Kazita"
+                AnnouncementLevel.RECOMENDADA -> "Nueva versión disponible"
+                AnnouncementLevel.INFORMATIVO -> "Aviso de Kazita"
+            }
+        }
+        val previewAnn = AppAnnouncementConfig(
+            id = "preview_${System.currentTimeMillis()}",
+            active = true,
+            levelRaw = level.name,
+            targetScope = scope.name,
+            targetStoreId = if (scope == AnnouncementScope.STORE) targetStoreId.trim() else "",
+            recommendedVersionName = recommendedVersionName.trim(),
+            recommendedVersionCode = recommendedVersionCode.coerceAtLeast(0),
+            minimumVersionName = minimumVersionName.trim(),
+            minimumVersionCode = minimumVersionCode.coerceAtLeast(0),
+            title = cleanTitle,
+            message = message.trim().ifBlank { "Nueva actualización disponible en Kazita." },
+            downloadUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() },
+            publishedAtMs = System.currentTimeMillis()
+        )
+        val state = when (level) {
+            AnnouncementLevel.OBLIGATORIA -> AppUpdateGateState.MandatoryBlocked(previewAnn)
+            AnnouncementLevel.RECOMENDADA -> AppUpdateGateState.RecommendedPrompt(previewAnn)
+            AnnouncementLevel.INFORMATIVO -> AppUpdateGateState.InformativeBanner(previewAnn)
+        }
+        _announcementPreview.value = role to state
+    }
+
+    fun dismissAnnouncementPreview() {
+        _announcementPreview.value = null
     }
 
     private fun onboardingUserKey(user: KazitaSessionUser): String =
@@ -1175,17 +1158,17 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val uidKey = onboardingUserKey(user)
         val (installedCode, installedName) = effectiveInstalledVersion()
-        val lastSeenWhatsNew = userPrefsStore.loadLastSeenWhatsNewVersionCode(uidKey)
+        val lastSeenSeq = userPrefsStore.loadLastSeenWhatsNewReleaseSeq(uidKey)
         val outcome = evaluateWhatsNewPresentation(
             versions = versions,
             installedVersionCode = installedCode,
             installedVersionName = installedName,
-            lastSeenVersionCode = lastSeenWhatsNew,
+            lastSeenReleaseSeq = lastSeenSeq,
             hasSeenOnboarding = seenOnboarding,
             role = user.role
         )
-        if (outcome.shouldSeedInstalledVersion) {
-            userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+        outcome.maxReleaseSeqToSeed?.let { seedSeq ->
+            userPrefsStore.saveLastSeenWhatsNewReleaseSeq(uidKey, seedSeq)
         }
         _whatsNewSheetPresentation.value = if (!suppressAutoPopup && !shouldShowOnboardingNow) {
             outcome.presentation
@@ -1214,14 +1197,27 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun loadUserOnboardingAndChecklistPrefs(user: KazitaSessionUser) {
-        if (user.isPendingAccessReview || user.isRejectedAccess) {
-            _showOnboardingTour.value = false
-            _whatsNewSheetPresentation.value = null
-            return
-        }
         val uidKey = onboardingUserKey(user)
         val storeId = user.activeStoreId
         viewModelScope.launch {
+            val localDismissed = userPrefsStore.loadDismissedAnnouncementKeys(uidKey)
+            val cloudRead = if (user.isCloudAuthenticated && user.uid.isNotBlank()) {
+                cloudRepo.fetchLastReadAnnouncementId(user.uid)
+            } else null
+            val mergedDismissed = if (!cloudRead.isNullOrBlank() && cloudRead !in localDismissed) {
+                userPrefsStore.addDismissedAnnouncementKey(uidKey, cloudRead)
+                localDismissed + cloudRead
+            } else {
+                localDismissed
+            }
+            _dismissedAnnouncementKeys.value = mergedDismissed
+
+            if (user.isPendingAccessReview || user.isRejectedAccess) {
+                _showOnboardingTour.value = false
+                _whatsNewSheetPresentation.value = null
+                return@launch
+            }
+
             val seen = userPrefsStore.hasSeenOnboarding(uidKey)
             val dismissed = if (storeId.isNotBlank()) userPrefsStore.isChecklistDismissed(uidKey, storeId) else false
             val published = if (storeId.isNotBlank()) userPrefsStore.hasPublishedCatalog(storeId) else false
@@ -1256,22 +1252,33 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _showOnboardingTour.value = false
         val user = _sessionUser.value ?: return
         val uidKey = onboardingUserKey(user)
-        val (installedCode, _) = effectiveInstalledVersion()
         viewModelScope.launch {
             userPrefsStore.markOnboardingSeen(uidKey)
-            if (userPrefsStore.loadLastSeenWhatsNewVersionCode(uidKey) == null) {
-                userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+            if (userPrefsStore.loadLastSeenWhatsNewReleaseSeq(uidKey) == null) {
+                val versions = whatsNewVersionsOverrideForTesting ?: withContext(Dispatchers.IO) {
+                    loadBundledWhatsNewVersionsIfNeeded()
+                }
+                val maxSeq = versions.filter { it.important && it.releaseSeq > 0 }.maxOfOrNull { it.releaseSeq }
+                    ?: versions.maxOfOrNull { it.releaseSeq }
+                    ?: 0
+                userPrefsStore.saveLastSeenWhatsNewReleaseSeq(uidKey, maxSeq)
             }
         }
     }
 
     fun dismissWhatsNewSheet() {
+        val shownMaxSeq = _whatsNewSheetPresentation.value?.includedVersions?.maxOfOrNull { it.releaseSeq }
         _whatsNewSheetPresentation.value = null
         val user = _sessionUser.value ?: return
         val uidKey = onboardingUserKey(user)
-        val (installedCode, _) = effectiveInstalledVersion()
         viewModelScope.launch {
-            userPrefsStore.saveLastSeenWhatsNewVersionCode(uidKey, installedCode)
+            val versions = whatsNewVersionsOverrideForTesting ?: withContext(Dispatchers.IO) {
+                loadBundledWhatsNewVersionsIfNeeded()
+            }
+            val maxSeq = versions.filter { it.important && it.releaseSeq > 0 }.maxOfOrNull { it.releaseSeq }
+                ?: shownMaxSeq
+                ?: 0
+            userPrefsStore.saveLastSeenWhatsNewReleaseSeq(uidKey, maxSeq)
         }
     }
 
@@ -1302,7 +1309,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun resetWhatsNewSeenForTesting() {
         val uidKey = _sessionUser.value?.let { onboardingUserKey(it) }.orEmpty()
         viewModelScope.launch {
-            userPrefsStore.resetAllWhatsNewSeenVersions(uidKey)
+            userPrefsStore.resetAllWhatsNewSeenSeqs(uidKey)
             _actionFeedback.value = getApplication<Application>().getString(R.string.whats_new_reset_done)
         }
     }
@@ -2489,6 +2496,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _showOnboardingTour.value = false
         _whatsNewSheetPresentation.value = null
         _whatsNewPreviewPresentation.value = null
+        _announcementPreview.value = null
+        _dismissedAnnouncementKeys.value = emptySet()
         _startScreenOption.value = StartScreenOption.AUTO
         _keepDrawerVisible.value = false
         _checklistDismissed.value = false
@@ -3691,8 +3700,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         minimumVersionCode: Int,
         title: String,
         message: String,
-        downloadUrl: String
-    ) {
+        downloadUrl: String,
+        existingId: String? = null
+    ): Boolean {
         val cleanTitle = title.trim().ifBlank {
             when (level) {
                 AnnouncementLevel.OBLIGATORIA -> "Debes actualizar Kazita"
@@ -3701,12 +3711,30 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val cleanMsg = message.trim()
-        if (active && cleanMsg.length < 2) {
-            _actionFeedback.value = "Escribe un mensaje para el aviso."
-            return
+        if (cleanMsg.length < 2) {
+            _actionFeedback.value = "Escribí un mensaje para el aviso."
+            return false
         }
+        if (recommendedVersionCode < 0 || minimumVersionCode < 0) {
+            _actionFeedback.value = "Los códigos de versión deben ser numéricos positivos."
+            return false
+        }
+        if (level == AnnouncementLevel.OBLIGATORIA && minimumVersionCode <= 0) {
+            _actionFeedback.value = "Para un aviso obligatorio, indicá un código de versión mínimo mayor a 0."
+            return false
+        }
+        if (recommendedVersionCode > 0 && minimumVersionCode > 0 && minimumVersionCode > recommendedVersionCode) {
+            _actionFeedback.value = "El código mínimo no puede ser mayor al recomendado."
+            return false
+        }
+        if (scope == AnnouncementScope.STORE && targetStoreId.isBlank()) {
+            _actionFeedback.value = "Seleccioná una tienda para este alcance."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val announcementId = existingId?.trim()?.takeIf { it.isNotBlank() } ?: "ann_$nowMs"
         val announcement = AppAnnouncementConfig(
-            id = "current",
+            id = announcementId,
             active = active,
             levelRaw = level.name,
             targetScope = scope.name,
@@ -3718,18 +3746,64 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             title = cleanTitle,
             message = cleanMsg.ifBlank { "Nueva actualización disponible en Kazita." },
             downloadUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() },
-            publishedAtMs = System.currentTimeMillis()
+            publishedAtMs = nowMs
         )
-        _announcements.value = listOf(announcement) + _announcements.value.filterNot { it.id == announcement.id }
+        _announcements.value = (listOf(announcement) + _announcements.value.filterNot { it.id == announcement.id })
+            .sortedByDescending { it.publishedAtMs }
         emitPlatformAudit("ANNOUNCEMENT_PUBLISHED", announcement.id, "Aviso ${level.label} (${if (active) "activo" else "inactivo"}): $cleanTitle")
         persistLocal()
-        _actionFeedback.value = if (active) "Aviso '${level.label}' publicado." else "Aviso desactivado."
+        _actionFeedback.value = if (active) "Aviso '${level.label}' publicado." else "Aviso guardado como desactivado."
 
         if (_sessionUser.value?.isCloudAuthenticated == true) {
             viewModelScope.launch {
                 val res = cloudRepo.publishAnnouncement(announcement)
                 if (res.isFailure) {
                     _actionFeedback.value = "Error publicando aviso: ${res.exceptionOrNull()?.message}"
+                }
+            }
+        }
+        return true
+    }
+
+    fun toggleAnnouncementActive(announcementId: String, active: Boolean) {
+        val target = _announcements.value.firstOrNull { it.id == announcementId } ?: return
+        val updated = target.copy(active = active)
+        _announcements.value = _announcements.value.map { if (it.id == announcementId) updated else it }
+        emitPlatformAudit(
+            "ANNOUNCEMENT_TOGGLED",
+            announcementId,
+            "Aviso '${target.title}' ${if (active) "activado" else "desactivado"}"
+        )
+        persistLocal()
+        _actionFeedback.value = if (active) "Aviso activado." else "Aviso desactivado."
+
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            viewModelScope.launch {
+                val res = cloudRepo.setAnnouncementActive(announcementId, active)
+                if (res.isFailure) {
+                    _announcements.value = _announcements.value.map { if (it.id == announcementId) target else it }
+                    persistLocal()
+                    _actionFeedback.value = "No se pudo actualizar el aviso: ${res.exceptionOrNull()?.message}"
+                }
+            }
+        }
+    }
+
+    fun deleteAnnouncement(announcementId: String) {
+        val target = _announcements.value.firstOrNull { it.id == announcementId } ?: return
+        val previous = _announcements.value
+        _announcements.value = previous.filterNot { it.id == announcementId }
+        emitPlatformAudit("ANNOUNCEMENT_DELETED", announcementId, "Aviso '${target.title}' eliminado")
+        persistLocal()
+        _actionFeedback.value = "Aviso eliminado."
+
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            viewModelScope.launch {
+                val res = cloudRepo.deleteAnnouncement(announcementId)
+                if (res.isFailure) {
+                    _announcements.value = previous
+                    persistLocal()
+                    _actionFeedback.value = "No se pudo eliminar el aviso: ${res.exceptionOrNull()?.message}"
                 }
             }
         }

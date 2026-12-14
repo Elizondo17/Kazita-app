@@ -7,8 +7,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import java.io.File
 import java.util.WeakHashMap
 import com.example.data.model.AccessSolicitud
@@ -31,8 +31,6 @@ import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
-import com.example.data.model.RemoteVersionInfo
-import com.example.data.model.RemoteVersionParser
 import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentRecord
@@ -48,16 +46,11 @@ import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
-import com.example.data.model.VERSION_CHECK_CACHE_TTL_MS
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 private object KazitaUserPrefsDataStoreRegistry {
     private val stores = WeakHashMap<Context, DataStore<Preferences>>()
@@ -122,14 +115,6 @@ class KazitaLocalSandboxStore(context: Context) {
 
     fun saveSensitiveValuesHidden(hidden: Boolean) {
         prefs.edit().putBoolean("sensitive_values_hidden", hidden).apply()
-    }
-
-    fun loadDismissedAnnouncementKeys(): Set<String> =
-        prefs.getStringSet("dismissed_announcements", emptySet())?.toSet() ?: emptySet()
-
-    fun addDismissedAnnouncementKey(key: String) {
-        val next = loadDismissedAnnouncementKeys() + key
-        prefs.edit().putStringSet("dismissed_announcements", next).apply()
     }
 
     fun hasDeliveredLocalNotification(key: String): Boolean {
@@ -1229,9 +1214,6 @@ class KazitaUserPreferencesDataStore(context: Context) {
     private fun catalogSharedKey(uidOrEmail: String, storeId: String): Preferences.Key<Boolean> =
         booleanPreferencesKey("catalog_shared_${sanitizeKeyPart(uidOrEmail)}_${sanitizeKeyPart(storeId)}")
 
-    private val versionJsonKey = stringPreferencesKey("remote_version_json")
-    private val versionCheckedAtKey = longPreferencesKey("remote_version_checked_at_ms")
-
     private fun sanitizeKeyPart(raw: String): String =
         raw.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "anon" }
 
@@ -1285,17 +1267,19 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }
     }
 
-    suspend fun loadCachedRemoteVersion(): Pair<RemoteVersionInfo?, Long> {
+    private fun dismissedAnnouncementsKey(uidOrEmail: String): Preferences.Key<Set<String>> =
+        stringSetPreferencesKey("dismissed_announcements_${sanitizeKeyPart(uidOrEmail)}")
+
+    suspend fun loadDismissedAnnouncementKeys(uidOrEmail: String): Set<String> {
         val prefs = appContext.kazitaUserPrefsDataStore.data.first()
-        val raw = prefs[versionJsonKey]
-        val ts = prefs[versionCheckedAtKey] ?: 0L
-        return RemoteVersionParser.parse(raw) to ts
+        return prefs[dismissedAnnouncementsKey(uidOrEmail)] ?: emptySet()
     }
 
-    suspend fun saveCachedRemoteVersion(rawJson: String, checkedAtMs: Long) {
+    suspend fun addDismissedAnnouncementKey(uidOrEmail: String, key: String) {
+        if (key.isBlank()) return
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
-            prefs[versionJsonKey] = rawJson
-            prefs[versionCheckedAtKey] = checkedAtMs
+            val current = prefs[dismissedAnnouncementsKey(uidOrEmail)] ?: emptySet()
+            prefs[dismissedAnnouncementsKey(uidOrEmail)] = (current.toList().takeLast(99) + key).toSet()
         }
     }
 
@@ -1387,30 +1371,30 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }
     }
 
-    private fun lastSeenWhatsNewVersionKey(uidOrEmail: String): Preferences.Key<Int> =
-        intPreferencesKey("whats_new_last_seen_${sanitizeKeyPart(uidOrEmail)}")
+    private fun lastSeenWhatsNewSeqKey(uidOrEmail: String): Preferences.Key<Int> =
+        intPreferencesKey("whats_new_last_seen_seq_${sanitizeKeyPart(uidOrEmail)}")
 
-    suspend fun loadLastSeenWhatsNewVersionCode(uidOrEmail: String): Int? {
+    suspend fun loadLastSeenWhatsNewReleaseSeq(uidOrEmail: String): Int? {
         val prefs = appContext.kazitaUserPrefsDataStore.data.first()
-        return prefs[lastSeenWhatsNewVersionKey(uidOrEmail)]
+        return prefs[lastSeenWhatsNewSeqKey(uidOrEmail)]
     }
 
-    suspend fun saveLastSeenWhatsNewVersionCode(uidOrEmail: String, versionCode: Int) {
+    suspend fun saveLastSeenWhatsNewReleaseSeq(uidOrEmail: String, releaseSeq: Int) {
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
-            prefs[lastSeenWhatsNewVersionKey(uidOrEmail)] = versionCode.coerceAtLeast(0)
+            prefs[lastSeenWhatsNewSeqKey(uidOrEmail)] = releaseSeq.coerceAtLeast(0)
         }
     }
 
-    suspend fun resetAllWhatsNewSeenVersions(currentUidOrEmail: String = "") {
+    suspend fun resetAllWhatsNewSeenSeqs(currentUidOrEmail: String = "") {
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             val keysToReset = prefs.asMap().keys
-                .filter { it.name.startsWith("whats_new_last_seen_") }
+                .filter { it.name.startsWith("whats_new_last_seen_seq_") || it.name.startsWith("whats_new_last_seen_") }
             keysToReset.forEach { key ->
                 @Suppress("UNCHECKED_CAST")
                 prefs[key as Preferences.Key<Int>] = 0
             }
             if (currentUidOrEmail.isNotBlank()) {
-                prefs[lastSeenWhatsNewVersionKey(currentUidOrEmail)] = 0
+                prefs[lastSeenWhatsNewSeqKey(currentUidOrEmail)] = 0
             }
         }
     }
@@ -1418,32 +1402,4 @@ class KazitaUserPreferencesDataStore(context: Context) {
     suspend fun clearAllForTesting() {
         appContext.kazitaUserPrefsDataStore.edit { it.clear() }
     }
-}
-
-object RemoteVersionHttpFetcher {
-    suspend fun fetch(
-        baseUrl: String = KazitaSampleData.effectiveHostingBaseUrl()
-    ): Pair<String, RemoteVersionInfo>? = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanBase = baseUrl.trim().ifBlank { KazitaSampleData.HOSTING_BASE_URL }.trimEnd('/')
-            val url = URL("$cleanBase/version.json")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 5_000
-                setRequestProperty("Accept", "application/json")
-            }
-            try {
-                if (conn.responseCode !in 200..299) return@withContext null
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val parsed = RemoteVersionParser.parse(body) ?: return@withContext null
-                body to parsed
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
-    }
-
-    fun isCacheValid(cachedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
-        cachedAtMs > 0L && (nowMs - cachedAtMs) in 0L until VERSION_CHECK_CACHE_TTL_MS
 }

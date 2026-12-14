@@ -1,7 +1,22 @@
 [
   {
-    "versionCode": 40,
-    "versionName": "1.3.36",
+    "releaseSeq": 4,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-14",
+    "important": true,
+    "entries": [
+      {
+        "icon": "admin",
+        "title": "Avisos de versión sin bloqueos",
+        "text": "Publicá avisos manuales, previsualizá por rol, compartí por WhatsApp y gestioná el historial sin alertas automáticas.",
+        "audience": "SUPERUSER",
+        "destination": "SUPERUSER_PANEL"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 3,
+    "versionName": "1.4.0",
     "fecha": "2026-12-13",
     "important": true,
     "entries": [
@@ -29,7 +44,7 @@
     ]
   },
   {
-    "versionCode": 39,
+    "releaseSeq": 2,
     "versionName": "1.3.35",
     "fecha": "2026-12-08",
     "important": true,
@@ -58,7 +73,7 @@
     ]
   },
   {
-    "versionCode": 34,
+    "releaseSeq": 1,
     "versionName": "1.3.30",
     "fecha": "2026-12-01",
     "important": true,
@@ -87,7 +102,7 @@
     ]
   },
   {
-    "versionCode": 30,
+    "releaseSeq": 0,
     "versionName": "1.3.26",
     "fecha": "2026-11-24",
     "important": false,

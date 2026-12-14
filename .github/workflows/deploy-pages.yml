@@ -75,12 +75,12 @@ jobs:
           def read_gradle_fallback():
               gradle_path = pathlib.Path("./app/build.gradle.kts")
               if not gradle_path.exists():
-                  return 40, "1.3.36"
+                  return 40, "1.4.0"
               txt = gradle_path.read_text(encoding="utf-8")
               m_code = re.search(r"resolvedVersionCode\b[\s\S]*?\?:\s*(\d+)", txt)
               m_name = re.search(r'resolvedVersionName\b[\s\S]*?\?:\s*"([^"]+)"', txt)
               code = int(m_code.group(1)) if m_code else 40
-              name = m_name.group(1).strip() if m_name else "1.3.36"
+              name = m_name.group(1).strip() if m_name else "1.4.0"
               return code, name
 
           def resolve_live_apk_release(repo_slug: str, token: str):
@@ -201,7 +201,7 @@ jobs:
 
           important_versions = sorted(
               [v for v in versions if isinstance(v, dict) and v.get("important")],
-              key=lambda v: int(v.get("versionCode", 0) or 0),
+              key=lambda v: int(v.get("releaseSeq", 0) or v.get("versionCode", 0) or 0),
               reverse=True
           )
 
@@ -209,7 +209,6 @@ jobs:
               (
                   v for v in important_versions
                   if str(v.get("versionName", "")).strip() == live_name
-                  or int(v.get("versionCode", 0) or 0) == live_code
               ),
               None
           )
@@ -241,9 +240,14 @@ jobs:
           start_marker = "<!-- KAZITA_WHATS_NEW_START -->"
           end_marker = "<!-- KAZITA_WHATS_NEW_END -->"
           if start_marker in index_html and end_marker in index_html:
+              live_sv = parse_semver(live_name)
               released_important = [
                   v for v in important_versions
-                  if int(v.get("versionCode", 0) or 0) <= live_code
+                  if live_sv is None
+                  or (
+                      parse_semver(str(v.get("versionName", ""))) is not None
+                      and parse_semver(str(v.get("versionName", ""))) <= live_sv
+                  )
               ] or ([matched_version] if matched_version else [])
               public_cards = []
               for ver in released_important[:2]:

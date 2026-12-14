@@ -409,10 +409,46 @@ class KazitaFirestoreRepository(context: Context) {
                     "active" to active,
                     "updatedAtMs" to now,
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
+                ),
+                SetOptions.merge()
             ).await()
         }.onFailure { err ->
             Log.w("KazitaUserDoc", "No se pudo sincronizar /users/${user.uid}: ${err.message}")
+        }
+    }
+
+    suspend fun fetchLastReadAnnouncementId(uid: String): String? {
+        if (!isFirebaseAvailable() || uid.isBlank() || currentFirebaseUser() == null) return null
+        return runCatching {
+            db.collection("users").document(uid).get().await()
+                .getString("lastReadAnnouncementId")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    suspend fun markAnnouncementReadInUserDoc(dismissKey: String): Result<Unit> {
+        if (!isFirebaseAvailable()) return Result.success(Unit)
+        val user = currentFirebaseUser() ?: return Result.success(Unit)
+        val cleanKey = dismissKey.trim().take(160)
+        if (cleanKey.isBlank()) return Result.success(Unit)
+        val docRef = db.collection("users").document(user.uid)
+        val now = System.currentTimeMillis()
+        return try {
+            docRef.update(
+                mapOf(
+                    "lastReadAnnouncementId" to cleanKey,
+                    "lastReadAnnouncementAtMs" to now,
+                    "updatedAtMs" to now,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("KazitaUserDoc", "No se pudo actualizar campo leído en /users/${user.uid}: ${e.message}")
+            Result.failure(e)
         }
     }
 
@@ -5633,7 +5669,7 @@ class KazitaFirestoreRepository(context: Context) {
                 "title" to announcement.title.trim().take(120),
                 "message" to announcement.message.trim().take(600),
                 "downloadUrl" to announcement.downloadUrl.trim().take(500),
-                "publishedAtMs" to System.currentTimeMillis(),
+                "publishedAtMs" to (announcement.publishedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val snap = docRef.get().await()
@@ -5649,6 +5685,43 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setAnnouncementActive(id: String, active: Boolean): Result<Unit> {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("ID de aviso inválido"))
+        val docRef = db.collection("app_announcements").document(cleanId)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAnnouncement(id: String): Result<Unit> {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("ID de aviso inválido"))
+        val docRef = db.collection("app_announcements").document(cleanId)
+        return try {
+            requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }

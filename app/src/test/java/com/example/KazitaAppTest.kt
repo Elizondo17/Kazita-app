@@ -89,12 +89,12 @@ import com.example.data.model.isValidDiscountCodeFormat
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.resolveSocialStockBadgeText
 import com.example.data.model.StartScreenOption
-import com.example.data.model.RemoteVersionParser
 import com.example.data.model.WhatsNewAudience
 import com.example.data.model.WhatsNewDestination
 import com.example.data.model.WhatsNewEntry
 import com.example.data.model.WhatsNewParser
 import com.example.data.model.WhatsNewVersion
+import com.example.data.model.buildDefaultAnnouncementMessageFromWhatsNew
 import com.example.data.model.buildWhatsNewPreviewPresentation
 import com.example.data.model.evaluateWhatsNewPresentation
 import com.example.data.model.filterWhatsNewHistoryForRole
@@ -442,6 +442,7 @@ class KazitaAppTest {
         val blocked = AppVersionUtils.evaluateAnnouncementGate(
             announcements = listOf(mandatoryAll),
             activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+            userRole = KazitaRole.OWNER,
             isSuperuserInMaster = false,
             installedVersionCode = 6,
             installedVersionName = "1.5.0",
@@ -449,15 +450,16 @@ class KazitaAppTest {
         )
         assertTrue(blocked is AppUpdateGateState.MandatoryBlocked)
 
-        val superuserGate = AppVersionUtils.evaluateAnnouncementGate(
+        val superuserGateOutsideMaster = AppVersionUtils.evaluateAnnouncementGate(
             announcements = listOf(mandatoryAll),
-            activeStoreId = KazitaSampleData.SUPERUSER_STORE_ID,
-            isSuperuserInMaster = true,
+            activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+            userRole = KazitaRole.SUPERUSER,
+            isSuperuserInMaster = false,
             installedVersionCode = 6,
             installedVersionName = "1.5.0",
             dismissedKeys = emptySet()
         )
-        assertEquals(AppUpdateGateState.None, superuserGate)
+        assertEquals(AppUpdateGateState.None, superuserGateOutsideMaster)
     }
 
     @Test
@@ -3372,7 +3374,7 @@ class KazitaAppTest {
     fun whatsNew_bundledAssetsAndRootFileMatchAndRespectLengthLimits() {
         val assetVersions = WhatsNewParser.loadFromAssets(app)
         assertTrue(assetVersions.isNotEmpty())
-        assertTrue(assetVersions.any { it.versionCode == BuildConfig.VERSION_CODE })
+        assertTrue(assetVersions.any { it.releaseSeq >= 4 && it.important })
 
         val rawAsset = app.assets.open("whats_new.json").bufferedReader().use { it.readText() }
         val rootFile = listOf(File("whats_new.json"), File("../whats_new.json")).firstOrNull { it.exists() }
@@ -3394,42 +3396,43 @@ class KazitaAppTest {
     }
 
     @Test
-    fun whatsNew_freshInstallNeverShowsAndSeedsInstalledVersion() = runBlocking {
+    fun whatsNew_freshInstallNeverShowsAndSeedsMaxReleaseSeq() = runBlocking {
         val versions = WhatsNewParser.loadFromAssets(app)
+        val expectedMaxSeq = versions.filter { it.important && it.releaseSeq > 0 }.maxOf { it.releaseSeq }
         val outcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = null,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = null,
             hasSeenOnboarding = false,
             role = KazitaRole.OWNER
         )
         assertNull(outcome.presentation)
-        assertTrue(outcome.shouldSeedInstalledVersion)
+        assertEquals(expectedMaxSeq, outcome.maxReleaseSeqToSeed)
 
         val prefs = KazitaUserPreferencesDataStore(app)
         prefs.clearAllForTesting()
         viewModel.whatsNewVersionsOverrideForTesting = versions
-        viewModel.installedVersionOverrideForTesting = 40 to "1.3.36"
+        viewModel.installedVersionOverrideForTesting = BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME
         viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
         ShadowLooper.idleMainLooper()
-        // Fresh user (hasSeenOnboarding = false, lastSeen = null) must not get What's New sheet
+        // Fresh user (hasSeenOnboarding = false, lastSeenReleaseSeq = null) must not get What's New sheet
         viewModel.refreshWhatsNewForCurrentUserNow(bypassProtoSuppression = true)
         ShadowLooper.idleMainLooper()
         assertNull(viewModel.whatsNewSheetPresentation.value)
         val uidKey = viewModel.sessionUser.value!!.uid
-        assertEquals(40, prefs.loadLastSeenWhatsNewVersionCode(uidKey))
+        assertEquals(expectedMaxSeq, prefs.loadLastSeenWhatsNewReleaseSeq(uidKey))
     }
 
     @Test
-    fun whatsNew_singleVersionUpdateFiltersByRole() {
+    fun whatsNew_singleVersionUpdateFiltersByRoleByReleaseSeq() {
         val versions = WhatsNewParser.loadFromAssets(app)
 
         val ownerRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = 39,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = 2,
             hasSeenOnboarding = true,
             role = KazitaRole.OWNER
         ).presentation
@@ -3440,9 +3443,9 @@ class KazitaAppTest {
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = 39,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = 2,
             hasSeenOnboarding = true,
             role = KazitaRole.SELLER
         ).presentation
@@ -3451,9 +3454,9 @@ class KazitaAppTest {
 
         val superuserRes = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = 39,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = 3,
             hasSeenOnboarding = true,
             role = KazitaRole.SUPERUSER
         ).presentation
@@ -3466,14 +3469,14 @@ class KazitaAppTest {
     fun whatsNew_multiVersionSkipMergesMax3VersionsAndMax6CardsNewestFirst() {
         val syntheticVersions = listOf(
             WhatsNewVersion(
-                versionCode = 11,
+                releaseSeq = 11,
                 versionName = "2.1.0",
                 fecha = "2026-12-20",
                 important = false,
                 entries = listOf(WhatsNewEntry(title = "Patch no importante", text = "No debe mostrarse"))
             ),
             WhatsNewVersion(
-                versionCode = 10,
+                releaseSeq = 10,
                 versionName = "2.0.0",
                 fecha = "2026-12-18",
                 important = true,
@@ -3484,7 +3487,7 @@ class KazitaAppTest {
                 )
             ),
             WhatsNewVersion(
-                versionCode = 9,
+                releaseSeq = 9,
                 versionName = "1.9.0",
                 fecha = "2026-12-15",
                 important = true,
@@ -3495,7 +3498,7 @@ class KazitaAppTest {
                 )
             ),
             WhatsNewVersion(
-                versionCode = 8,
+                releaseSeq = 8,
                 versionName = "1.8.0",
                 fecha = "2026-12-10",
                 important = true,
@@ -3504,7 +3507,7 @@ class KazitaAppTest {
                 )
             ),
             WhatsNewVersion(
-                versionCode = 7,
+                releaseSeq = 7,
                 versionName = "1.7.0",
                 fecha = "2026-12-05",
                 important = true,
@@ -3516,9 +3519,9 @@ class KazitaAppTest {
 
         val outcome6 = evaluateWhatsNewPresentation(
             versions = syntheticVersions,
-            installedVersionCode = 11,
+            installedVersionCode = 50,
             installedVersionName = "2.1.0",
-            lastSeenVersionCode = 5,
+            lastSeenReleaseSeq = 5,
             hasSeenOnboarding = true,
             role = KazitaRole.OWNER
         )
@@ -3537,14 +3540,14 @@ class KazitaAppTest {
         )
         val outcome3Versions = evaluateWhatsNewPresentation(
             versions = compactVersions,
-            installedVersionCode = 10,
+            installedVersionCode = 48,
             installedVersionName = "2.0.0",
-            lastSeenVersionCode = 5,
+            lastSeenReleaseSeq = 5,
             hasSeenOnboarding = true,
             role = KazitaRole.SELLER
         ).presentation!!
         assertEquals(listOf("V10", "V9", "V8"), outcome3Versions.entries.map { it.title })
-        assertEquals(listOf(10, 9, 8), outcome3Versions.includedVersions.map { it.versionCode })
+        assertEquals(listOf(10, 9, 8), outcome3Versions.includedVersions.map { it.releaseSeq })
     }
 
     @Test
@@ -3554,23 +3557,23 @@ class KazitaAppTest {
         )
         val outcome1 = evaluateWhatsNewPresentation(
             versions = nonImportant,
-            installedVersionCode = 8,
+            installedVersionCode = 48,
             installedVersionName = "1.8.0",
-            lastSeenVersionCode = 7,
+            lastSeenReleaseSeq = 7,
             hasSeenOnboarding = true,
             role = KazitaRole.OWNER
         )
         assertNull(outcome1.presentation)
-        assertFalse(outcome1.shouldSeedInstalledVersion)
+        assertNull(outcome1.maxReleaseSeqToSeed)
 
         val superuserOnly = listOf(
             WhatsNewVersion(8, "1.8.0", "2026-12-10", important = true, entries = listOf(WhatsNewEntry(title = "Panel", text = "Solo SU", audience = WhatsNewAudience.SUPERUSER)))
         )
         val outcome2 = evaluateWhatsNewPresentation(
             versions = superuserOnly,
-            installedVersionCode = 8,
+            installedVersionCode = 48,
             installedVersionName = "1.8.0",
-            lastSeenVersionCode = 7,
+            lastSeenReleaseSeq = 7,
             hasSeenOnboarding = true,
             role = KazitaRole.SELLER
         )
@@ -3583,28 +3586,29 @@ class KazitaAppTest {
         val prefs = KazitaUserPreferencesDataStore(app)
         prefs.clearAllForTesting()
         val versions = WhatsNewParser.loadFromAssets(app)
+        val maxSeq = versions.maxOf { it.releaseSeq }
 
-        // User A saw onboarding and v40 (1.3.36)
+        // User A saw onboarding and latest releaseSeq
         prefs.markOnboardingSeen("user_a")
-        prefs.saveLastSeenWhatsNewVersionCode("user_a", 40)
+        prefs.saveLastSeenWhatsNewReleaseSeq("user_a", maxSeq)
 
-        // User B saw onboarding on v34 (1.3.30) and has not seen v39/v40 yet
+        // User B saw onboarding on releaseSeq 1 and has not seen newer entries yet
         prefs.markOnboardingSeen("user_b")
-        prefs.saveLastSeenWhatsNewVersionCode("user_b", 34)
+        prefs.saveLastSeenWhatsNewReleaseSeq("user_b", 1)
 
         val userAOutcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_a"),
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = prefs.loadLastSeenWhatsNewReleaseSeq("user_a"),
             hasSeenOnboarding = prefs.hasSeenOnboarding("user_a"),
             role = KazitaRole.OWNER
         )
         val userBOutcome = evaluateWhatsNewPresentation(
             versions = versions,
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
-            lastSeenVersionCode = prefs.loadLastSeenWhatsNewVersionCode("user_b"),
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = prefs.loadLastSeenWhatsNewReleaseSeq("user_b"),
             hasSeenOnboarding = prefs.hasSeenOnboarding("user_b"),
             role = KazitaRole.SELLER
         )
@@ -3612,9 +3616,9 @@ class KazitaAppTest {
         assertNotNull(userBOutcome.presentation)
 
         // Resetting all WhatsNew seen markers brings both back to 0 without erasing onboarding
-        prefs.resetAllWhatsNewSeenVersions("user_a")
-        assertEquals(0, prefs.loadLastSeenWhatsNewVersionCode("user_a"))
-        assertEquals(0, prefs.loadLastSeenWhatsNewVersionCode("user_b"))
+        prefs.resetAllWhatsNewSeenSeqs("user_a")
+        assertEquals(0, prefs.loadLastSeenWhatsNewReleaseSeq("user_a"))
+        assertEquals(0, prefs.loadLastSeenWhatsNewReleaseSeq("user_b"))
         assertTrue(prefs.hasSeenOnboarding("user_a"))
     }
 
@@ -3622,14 +3626,16 @@ class KazitaAppTest {
     fun whatsNew_previewDoesNotMutatePersistedSeenState() = runBlocking {
         val prefs = KazitaUserPreferencesDataStore(app)
         prefs.clearAllForTesting()
-        viewModel.whatsNewVersionsOverrideForTesting = WhatsNewParser.loadFromAssets(app)
-        viewModel.installedVersionOverrideForTesting = 40 to "1.3.36"
+        val versions = WhatsNewParser.loadFromAssets(app)
+        val maxSeq = versions.maxOf { it.releaseSeq }
+        viewModel.whatsNewVersionsOverrideForTesting = versions
+        viewModel.installedVersionOverrideForTesting = BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME
         viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
         ShadowLooper.idleMainLooper()
 
         val suUid = viewModel.sessionUser.value!!.uid
         prefs.markOnboardingSeen(suUid)
-        prefs.saveLastSeenWhatsNewVersionCode(suUid, 40)
+        prefs.saveLastSeenWhatsNewReleaseSeq(suUid, maxSeq)
 
         viewModel.previewWhatsNewForRole(KazitaRole.SELLER)
         ShadowLooper.idleMainLooper()
@@ -3641,13 +3647,13 @@ class KazitaAppTest {
 
         viewModel.dismissWhatsNewPreview()
         assertNull(viewModel.whatsNewPreviewPresentation.value)
-        assertEquals(40, prefs.loadLastSeenWhatsNewVersionCode(suUid))
+        assertEquals(maxSeq, prefs.loadLastSeenWhatsNewReleaseSeq(suUid))
 
         // Helper pure function preview check
         val directPreview = buildWhatsNewPreviewPresentation(
-            versions = WhatsNewParser.loadFromAssets(app),
-            installedVersionCode = 40,
-            installedVersionName = "1.3.36",
+            versions = versions,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
@@ -3655,46 +3661,274 @@ class KazitaAppTest {
     }
 
     @Test
-    fun remoteVersionParser_parsesWhatsNewAndDegradesGracefully() {
-        val withWhatsNew = RemoteVersionParser.parse(
-            """
-            {
-              "versionCode": 8,
-              "versionName": "1.6.0",
-              "date": "2026-12-20",
-              "notes": "Mejoras en collage",
-              "downloadUrl": "https://example.com/Kazita.apk",
-              "whatsNew": [
-                {
-                  "icon": "auto_awesome",
-                  "title": "Publicaciones en collage",
-                  "text": "Nuevo diseño en grilla",
-                  "audience": "ALL",
-                  "destination": "SOCIAL_POST"
-                }
-              ]
-            }
-            """.trimIndent()
-        )
-        assertNotNull(withWhatsNew)
-        assertEquals(1, withWhatsNew!!.whatsNew.size)
-        assertEquals("Publicaciones en collage", withWhatsNew.whatsNew.first().title)
+    fun versionNotices_reproduces151StringBugAndEnforcesStrictNumericVersionCodeComparison() {
+        // Reproducción de la causa raíz del bug "Actualización app 1.5.1":
+        // Antes version.json reportaba versionName = "1.5.1" con versionCode = 7, mientras la APK
+        // instalada era "1.3.35" (versionCode = 39). Comparar strings / semver hacía "1.3.35" < "1.5.1"
+        // (y lexicográficamente "1.10.0" < "1.9.0"!) pese a que versionCode instalado (39) > 7.
+        assertTrue("1.10.0" < "1.9.0") // Trampa lexicográfica clásica de strings
 
-        val legacyWithoutWhatsNew = RemoteVersionParser.parse(
-            """
-            {
-              "versionCode": 8,
-              "versionName": "1.6.0",
-              "notes": "Solo texto"
-            }
-            """.trimIndent()
+        val staleAnnouncement151 = AppAnnouncementConfig(
+            id = "ann_151",
+            active = true,
+            levelRaw = AnnouncementLevel.RECOMENDADA.name,
+            targetScope = AnnouncementScope.ALL.name,
+            recommendedVersionName = "1.5.1",
+            recommendedVersionCode = 7,
+            minimumVersionName = "1.5.1",
+            minimumVersionCode = 7,
+            title = "Actualización app 1.5.1",
+            message = "Versión vieja con versionName alto",
+            publishedAtMs = 1000L
         )
-        assertNotNull(legacyWithoutWhatsNew)
-        assertTrue(legacyWithoutWhatsNew!!.whatsNew.isEmpty())
-        assertEquals("Solo texto", legacyWithoutWhatsNew.notes)
+        // Con comparación estrictamente numérica por versionCode, 39 >= 7 => no muestra nada.
+        val gateFor39 = AppVersionUtils.evaluateAnnouncementGate(
+            announcements = listOf(staleAnnouncement151),
+            activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+            userRole = KazitaRole.OWNER,
+            installedVersionCode = 39,
+            installedVersionName = "1.3.35",
+            dismissedKeys = emptySet()
+        )
+        assertEquals(AppUpdateGateState.None, gateFor39)
 
-        assertNull(RemoteVersionParser.parse("{json roto"))
-        assertNull(RemoteVersionParser.parse(""))
+        // Mismo test para 1.10.0 (versionCode = 45) vs aviso 1.9.0 (versionCode = 42): NO debe mostrarse.
+        val notice190 = staleAnnouncement151.copy(
+            id = "ann_190",
+            recommendedVersionName = "1.9.0",
+            recommendedVersionCode = 42,
+            minimumVersionName = "1.9.0",
+            minimumVersionCode = 42
+        )
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                announcements = listOf(notice190),
+                activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+                userRole = KazitaRole.ADMIN,
+                installedVersionCode = 45,
+                installedVersionName = "1.10.0",
+                dismissedKeys = emptySet()
+            )
+        )
+
+        // recommendedVersionCode <, == y > respecto de la versión instalada (40)
+        val recNewer = notice190.copy(id = "ann_gt", recommendedVersionCode = 41, minimumVersionCode = 0)
+        val recEqual = notice190.copy(id = "ann_eq", recommendedVersionCode = 40, minimumVersionCode = 0)
+        val recOlder = notice190.copy(id = "ann_lt", recommendedVersionCode = 39, minimumVersionCode = 0)
+        assertTrue(
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(recNewer), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.OWNER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            ) is AppUpdateGateState.RecommendedPrompt
+        )
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(recEqual), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.OWNER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            )
+        )
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(recOlder), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.OWNER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            )
+        )
+
+        // Obligatoria solo bloquea si minimumVersionCode > 0 y installedVersionCode < minimumVersionCode
+        val mandatoryEqual = staleAnnouncement151.copy(
+            id = "ann_mand_eq",
+            levelRaw = AnnouncementLevel.OBLIGATORIA.name,
+            recommendedVersionCode = 42,
+            minimumVersionCode = 40
+        )
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(mandatoryEqual), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.SELLER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            )
+        )
+        val mandatoryLower = mandatoryEqual.copy(minimumVersionCode = 41)
+        assertTrue(
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(mandatoryLower), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.SELLER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            ) is AppUpdateGateState.MandatoryBlocked
+        )
+
+        // Alcance OWNERS_ADMINS: visible para OWNER/ADMIN, oculto para SELLER, nunca bloquea a SUPERUSER
+        val ownersAdminsOnly = recNewer.copy(targetScope = AnnouncementScope.OWNERS_ADMINS.name)
+        assertTrue(
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(ownersAdminsOnly), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.OWNER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            ) is AppUpdateGateState.RecommendedPrompt
+        )
+        assertTrue(
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(ownersAdminsOnly), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.ADMIN,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            ) is AppUpdateGateState.RecommendedPrompt
+        )
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                listOf(ownersAdminsOnly), KazitaSampleData.MODA_SUR_STORE_ID, KazitaRole.SELLER,
+                installedVersionCode = 40, dismissedKeys = emptySet()
+            )
+        )
+    }
+
+    @Test
+    fun versionNotices_dismissedNoticePersistsAcrossRestartPerUserAndWhatsAppMessageFormatsCleanly() = runBlocking {
+        val prefs = KazitaUserPreferencesDataStore(app)
+        prefs.clearAllForTesting()
+
+        val infoAnn = AppAnnouncementConfig(
+            id = "ann_persist_1",
+            active = true,
+            levelRaw = AnnouncementLevel.INFORMATIVO.name,
+            targetScope = AnnouncementScope.ALL.name,
+            recommendedVersionName = "1.4.1",
+            recommendedVersionCode = 999,
+            minimumVersionName = "1.0.0",
+            minimumVersionCode = 1,
+            title = "Novedades disponibles",
+            message = "Publicaciones mejoradas",
+            publishedAtMs = 5555L
+        )
+
+        viewModel.installedVersionOverrideForTesting = 40 to "1.4.0"
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID, "mem_owner")
+        ShadowLooper.idleMainLooper()
+        // Inject active announcement into ViewModel state via Superuser action or state check
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        assertTrue(
+            viewModel.publishAppAnnouncement(
+                active = true,
+                level = AnnouncementLevel.INFORMATIVO,
+                scope = AnnouncementScope.ALL,
+                targetStoreId = "",
+                recommendedVersionName = "1.4.1",
+                recommendedVersionCode = 999,
+                minimumVersionName = "1.0.0",
+                minimumVersionCode = 1,
+                title = infoAnn.title,
+                message = infoAnn.message,
+                downloadUrl = "https://elizondo17.github.io/Kazita-app/"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        // Validaciones de publicación: mínimo > recomendado debe fallar
+        assertFalse(
+            viewModel.publishAppAnnouncement(
+                active = true,
+                level = AnnouncementLevel.OBLIGATORIA,
+                scope = AnnouncementScope.ALL,
+                targetStoreId = "",
+                recommendedVersionName = "1.4.0",
+                recommendedVersionCode = 40,
+                minimumVersionName = "1.5.0",
+                minimumVersionCode = 50,
+                title = "Inválido",
+                message = "No debe publicarse",
+                downloadUrl = "https://elizondo17.github.io/Kazita-app/"
+            )
+        )
+
+        // Superuser nunca recibe aviso activo aunque esté en una tienda
+        assertEquals(AppUpdateGateState.None, viewModel.activeUpdateGate.value)
+
+        // Vista previa por rol sin publicar ni tocar estado
+        viewModel.previewAnnouncementForRole(
+            role = KazitaRole.OWNER,
+            level = AnnouncementLevel.RECOMENDADA,
+            scope = AnnouncementScope.OWNERS_ADMINS,
+            targetStoreId = "",
+            recommendedVersionName = "1.4.1",
+            recommendedVersionCode = 999,
+            minimumVersionName = "1.0.0",
+            minimumVersionCode = 1,
+            title = "Vista previa",
+            message = "Solo dueños y admins",
+            downloadUrl = "https://elizondo17.github.io/Kazita-app/"
+        )
+        assertTrue(viewModel.announcementPreview.value?.second is AppUpdateGateState.RecommendedPrompt)
+        viewModel.dismissAnnouncementPreview()
+        assertNull(viewModel.announcementPreview.value)
+
+        // Cambia a OWNER: ve el aviso y al descartarlo persiste para ese usuario
+        val published = viewModel.announcements.value.first()
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID, "mem_owner")
+        ShadowLooper.idleMainLooper()
+        val ownerGate = viewModel.activeUpdateGate.value
+        assertTrue(ownerGate is AppUpdateGateState.InformativeBanner)
+        val ownerUid = viewModel.sessionUser.value!!.uid
+        viewModel.dismissAnnouncement(published)
+        ShadowLooper.idleMainLooper()
+        assertEquals(AppUpdateGateState.None, viewModel.activeUpdateGate.value)
+
+        // Historial: Activar/Desactivar y Eliminar
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+        viewModel.toggleAnnouncementActive(published.id, false)
+        assertFalse(viewModel.announcements.value.first { it.id == published.id }.active)
+        viewModel.toggleAnnouncementActive(published.id, true)
+        assertTrue(viewModel.announcements.value.first { it.id == published.id }.active)
+        viewModel.deleteAnnouncement(published.id)
+        assertTrue(viewModel.announcements.value.none { it.id == published.id })
+
+        // Simula reinicio con DataStore nuevo para el mismo usuario: sigue descartado
+        val expectedDismissKey = AppVersionUtils.announcementDismissKey(published)
+        val reloadedPrefs = KazitaUserPreferencesDataStore(app)
+        var persistedKeys = reloadedPrefs.loadDismissedAnnouncementKeys(ownerUid)
+        for (attempt in 0 until 20) {
+            if (expectedDismissKey in persistedKeys) break
+            kotlinx.coroutines.delay(25)
+            persistedKeys = reloadedPrefs.loadDismissedAnnouncementKeys(ownerUid)
+        }
+        assertTrue(expectedDismissKey in persistedKeys)
+        assertEquals(
+            AppUpdateGateState.None,
+            AppVersionUtils.evaluateAnnouncementGate(
+                announcements = listOf(published),
+                activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+                userRole = KazitaRole.OWNER,
+                installedVersionCode = 40,
+                dismissedKeys = persistedKeys
+            )
+        )
+
+        // Otro usuario en el mismo teléfono sí ve el aviso no descartado
+        val otherKeys = reloadedPrefs.loadDismissedAnnouncementKeys("otro_uid_999")
+        assertTrue(
+            AppVersionUtils.evaluateAnnouncementGate(
+                announcements = listOf(published),
+                activeStoreId = KazitaSampleData.MODA_SUR_STORE_ID,
+                userRole = KazitaRole.SELLER,
+                installedVersionCode = 40,
+                dismissedKeys = otherKeys
+            ) is AppUpdateGateState.InformativeBanner
+        )
+
+        // Formato exacto de mensaje para compartir por WhatsApp
+        val waText = AppVersionUtils.formatWhatsAppAnnouncementMessage(
+            summary = "nuevos avisos de versión",
+            downloadUrl = "https://elizondo17.github.io/Kazita-app/"
+        )
+        assertEquals(
+            "¡Hola! 😊 Salió una nueva versión de Kazita: nuevos avisos de versión. Descargala acá: https://elizondo17.github.io/Kazita-app/. Se instala encima, no perdés nada.",
+            waText
+        )
+
+        // Resumen automático desde whats_new.json
+        val defaultSummary = buildDefaultAnnouncementMessageFromWhatsNew(WhatsNewParser.loadFromAssets(app))
+        assertTrue(defaultSummary.isNotBlank())
+        ShadowLooper.idleMainLooper()
     }
 }
 

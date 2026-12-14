@@ -99,6 +99,7 @@ enum class AnnouncementLevel(val label: String) {
 
 enum class AnnouncementScope(val label: String) {
     ALL("Todas las tiendas"),
+    OWNERS_ADMINS("Solo dueños y admins"),
     STORE("Una tienda específica");
 
     companion object {
@@ -970,55 +971,40 @@ data class KazitaSessionUser(
 )
 
 object AppVersionUtils {
-    fun compareSemver(a: String, b: String): Int {
-        val partsA = a.trim().removePrefix("v").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val partsB = b.trim().removePrefix("v").split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val max = maxOf(partsA.size, partsB.size)
-        for (i in 0 until max) {
-            val va = partsA.getOrElse(i) { 0 }
-            val vb = partsB.getOrElse(i) { 0 }
-            if (va != vb) return va.compareTo(vb)
-        }
-        return 0
-    }
+    fun announcementDismissKey(ann: AppAnnouncementConfig): String =
+        "${ann.id}_${ann.publishedAtMs}_${ann.recommendedVersionCode}_${ann.minimumVersionCode}"
 
-    fun isInstalledOlderThan(
-        installedCode: Int,
-        installedName: String,
-        targetCode: Int,
-        targetName: String
-    ): Boolean {
-        if (targetCode > 0 && installedCode < targetCode) return true
-        val cleanTarget = targetName.trim()
-        if (cleanTarget.isNotBlank() && compareSemver(installedName, cleanTarget) < 0) return true
-        return false
+    fun matchesAnnouncementScope(
+        ann: AppAnnouncementConfig,
+        activeStoreId: String?,
+        userRole: KazitaRole?
+    ): Boolean = when (ann.scope) {
+        AnnouncementScope.ALL -> true
+        AnnouncementScope.OWNERS_ADMINS ->
+            userRole == KazitaRole.OWNER || userRole == KazitaRole.ADMIN
+        AnnouncementScope.STORE ->
+            !activeStoreId.isNullOrBlank() && ann.targetStoreId == activeStoreId
     }
 
     fun evaluateAnnouncementGate(
         announcements: List<AppAnnouncementConfig>,
         activeStoreId: String?,
-        isSuperuserInMaster: Boolean,
+        userRole: KazitaRole? = null,
+        isSuperuserInMaster: Boolean = false,
         installedVersionCode: Int,
-        installedVersionName: String,
+        installedVersionName: String = "",
         dismissedKeys: Set<String>
     ): AppUpdateGateState {
-        if (isSuperuserInMaster) return AppUpdateGateState.None
+        // El superusuario nunca queda bloqueado por avisos ni recibe alertas de actualización.
+        if (userRole == KazitaRole.SUPERUSER || isSuperuserInMaster) return AppUpdateGateState.None
         val matching = announcements
             .filter { it.active }
-            .filter { ann ->
-                ann.scope == AnnouncementScope.ALL ||
-                    (!activeStoreId.isNullOrBlank() && ann.targetStoreId == activeStoreId)
-            }
+            .filter { ann -> matchesAnnouncementScope(ann, activeStoreId, userRole) }
             .sortedByDescending { it.publishedAtMs }
 
         for (ann in matching) {
             if (ann.level == AnnouncementLevel.OBLIGATORIA) {
-                val mustUpdate = isInstalledOlderThan(
-                    installedCode = installedVersionCode,
-                    installedName = installedVersionName,
-                    targetCode = ann.minimumVersionCode,
-                    targetName = ann.minimumVersionName
-                )
+                val mustUpdate = ann.minimumVersionCode > 0 && installedVersionCode < ann.minimumVersionCode
                 if (mustUpdate) {
                     return AppUpdateGateState.MandatoryBlocked(ann)
                 }
@@ -1026,22 +1012,15 @@ object AppVersionUtils {
         }
 
         for (ann in matching) {
-            val dismissKey = "${ann.id}_${ann.publishedAtMs}"
-            if (dismissKey in dismissedKeys) continue
+            val dismissKey = announcementDismissKey(ann)
+            val legacyDismissKey = "${ann.id}_${ann.publishedAtMs}"
+            if (dismissKey in dismissedKeys || legacyDismissKey in dismissedKeys) continue
+            // Comparación estrictamente numérica por versionCode; si la instalada es >= a la del aviso, no se muestra.
+            if (ann.recommendedVersionCode > 0 && installedVersionCode >= ann.recommendedVersionCode) {
+                continue
+            }
             if (ann.level == AnnouncementLevel.RECOMENDADA) {
-                val hasUpdate = if (ann.recommendedVersionCode > 0 || ann.recommendedVersionName.isNotBlank()) {
-                    isInstalledOlderThan(
-                        installedCode = installedVersionCode,
-                        installedName = installedVersionName,
-                        targetCode = ann.recommendedVersionCode,
-                        targetName = ann.recommendedVersionName
-                    )
-                } else {
-                    true
-                }
-                if (hasUpdate) {
-                    return AppUpdateGateState.RecommendedPrompt(ann)
-                }
+                return AppUpdateGateState.RecommendedPrompt(ann)
             } else if (ann.level == AnnouncementLevel.INFORMATIVO) {
                 return AppUpdateGateState.InformativeBanner(ann)
             }
@@ -1050,22 +1029,13 @@ object AppVersionUtils {
         return AppUpdateGateState.None
     }
 
-    fun evaluateRemoteVersionUpdate(
-        remote: RemoteVersionInfo?,
-        installedVersionCode: Int,
-        installedVersionName: String
-    ): VersionCheckStatus {
-        if (remote == null) return VersionCheckStatus.UP_TO_DATE
-        if (remote.minVersionCode > 0 && installedVersionCode < remote.minVersionCode) {
-            return VersionCheckStatus.MANDATORY_UPDATE
-        }
-        val hasNewer = isInstalledOlderThan(
-            installedCode = installedVersionCode,
-            installedName = installedVersionName,
-            targetCode = remote.versionCode,
-            targetName = remote.versionName
-        )
-        return if (hasNewer) VersionCheckStatus.RECOMMENDED_UPDATE else VersionCheckStatus.UP_TO_DATE
+    fun formatWhatsAppAnnouncementMessage(
+        summary: String,
+        downloadUrl: String
+    ): String {
+        val cleanSummary = summary.trim().trimEnd('.').ifBlank { "mejoras y novedades importantes" }
+        val cleanUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+        return "¡Hola! 😊 Salió una nueva versión de Kazita: $cleanSummary. Descargala acá: $cleanUrl. Se instala encima, no perdés nada."
     }
 }
 
@@ -1617,7 +1587,7 @@ data class WhatsNewEntry(
 )
 
 data class WhatsNewVersion(
-    val versionCode: Int = 0,
+    val releaseSeq: Int = 0,
     val versionName: String = "",
     val fecha: String = "",
     val important: Boolean = false,
@@ -1635,7 +1605,7 @@ data class WhatsNewPresentation(
 
 data class WhatsNewEvaluationOutcome(
     val presentation: WhatsNewPresentation? = null,
-    val shouldSeedInstalledVersion: Boolean = false
+    val maxReleaseSeqToSeed: Int? = null
 )
 
 object WhatsNewParser {
@@ -1679,21 +1649,22 @@ object WhatsNewParser {
             val result = mutableListOf<WhatsNewVersion>()
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
-                val versionCode = obj.optInt("versionCode", 0)
+                val releaseSeq = obj.optInt("releaseSeq", 0).coerceAtLeast(0)
                 val versionName = obj.optString("versionName", "").trim()
-                if (versionCode <= 0 || versionName.isBlank()) continue
-                val fecha = obj.optString("fecha", "").ifBlank { obj.optString("date", "") }.trim()
                 val important = obj.optBoolean("important", false)
+                if (versionName.isBlank()) continue
+                if (important && releaseSeq <= 0) continue
+                val fecha = obj.optString("fecha", "").ifBlank { obj.optString("date", "") }.trim()
                 val entries = parseEntriesArray(obj.optJSONArray("entries"))
                 result += WhatsNewVersion(
-                    versionCode = versionCode,
+                    releaseSeq = releaseSeq,
                     versionName = versionName,
                     fecha = fecha,
                     important = important,
                     entries = entries
                 )
             }
-            result.sortedByDescending { it.versionCode }
+            result.sortedByDescending { it.releaseSeq }
         }.getOrDefault(emptyList())
     }
 
@@ -1709,38 +1680,65 @@ fun filterWhatsNewHistoryForRole(
     versions: List<WhatsNewVersion>,
     role: KazitaRole
 ): List<WhatsNewVersion> = versions
-    .filter { it.important }
-    .sortedByDescending { it.versionCode }
+    .filter { it.important && it.releaseSeq > 0 }
+    .sortedByDescending { it.releaseSeq }
     .mapNotNull { ver ->
         val filteredEntries = ver.entries.filter { it.audience.matchesRole(role) }
         if (filteredEntries.isEmpty()) null else ver.copy(entries = filteredEntries)
     }
 
+fun buildWhatsNewHighlightsEntries(
+    versions: List<WhatsNewVersion>,
+    role: KazitaRole? = null,
+    maxItems: Int = 3
+): List<WhatsNewEntry> {
+    val latestImportant = versions
+        .filter { it.important && it.releaseSeq > 0 }
+        .sortedByDescending { it.releaseSeq }
+    val pool = latestImportant.flatMap { ver ->
+        ver.entries.filter { entry ->
+            if (role != null) entry.audience.matchesRole(role)
+            else entry.audience != WhatsNewAudience.SUPERUSER
+        }
+    }
+    return pool.distinctBy { it.title }.take(maxItems.coerceAtLeast(1))
+}
+
+fun buildDefaultAnnouncementMessageFromWhatsNew(
+    versions: List<WhatsNewVersion>
+): String {
+    val highlights = buildWhatsNewHighlightsEntries(versions, role = null, maxItems = 3)
+    if (highlights.isEmpty()) return ""
+    return highlights.joinToString(" · ") { it.title }
+}
+
 fun evaluateWhatsNewPresentation(
     versions: List<WhatsNewVersion>,
     installedVersionCode: Int,
     installedVersionName: String,
-    lastSeenVersionCode: Int?,
+    lastSeenReleaseSeq: Int?,
     hasSeenOnboarding: Boolean,
     role: KazitaRole
 ): WhatsNewEvaluationOutcome {
-    if (installedVersionCode <= 0) {
-        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
-    }
-    // Instalación nueva: se muestra el onboarding inicial, nunca el cartel de novedades.
-    if (lastSeenVersionCode == null && !hasSeenOnboarding) {
-        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = true)
+    val importantVersions = versions.filter { it.important && it.releaseSeq > 0 }
+    val maxSeq = importantVersions.maxOfOrNull { it.releaseSeq }
+        ?: versions.maxOfOrNull { it.releaseSeq }
+        ?: 0
+
+    // Instalación nueva: guarda el releaseSeq máximo sin mostrar el modal de novedades.
+    if (lastSeenReleaseSeq == null && !hasSeenOnboarding) {
+        return WhatsNewEvaluationOutcome(presentation = null, maxReleaseSeqToSeed = maxSeq)
     }
 
-    val baseline = lastSeenVersionCode ?: 0
-    if (installedVersionCode <= baseline) {
-        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+    val baseline = lastSeenReleaseSeq ?: 0
+    if (maxSeq <= baseline) {
+        return WhatsNewEvaluationOutcome(presentation = null, maxReleaseSeqToSeed = null)
     }
 
-    val matchingVersions = versions
+    val matchingVersions = importantVersions
         .asSequence()
-        .filter { it.important && it.versionCode in (baseline + 1)..installedVersionCode }
-        .sortedByDescending { it.versionCode }
+        .filter { it.releaseSeq > baseline }
+        .sortedByDescending { it.releaseSeq }
         .mapNotNull { ver ->
             val roleEntries = ver.entries.filter { it.audience.matchesRole(role) }
             if (roleEntries.isEmpty()) null else ver.copy(entries = roleEntries)
@@ -1749,7 +1747,7 @@ fun evaluateWhatsNewPresentation(
         .toList()
 
     if (matchingVersions.isEmpty()) {
-        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+        return WhatsNewEvaluationOutcome(presentation = null, maxReleaseSeqToSeed = null)
     }
 
     val mergedCards = mutableListOf<WhatsNewEntry>()
@@ -1765,7 +1763,7 @@ fun evaluateWhatsNewPresentation(
     }
 
     if (mergedCards.isEmpty()) {
-        return WhatsNewEvaluationOutcome(presentation = null, shouldSeedInstalledVersion = false)
+        return WhatsNewEvaluationOutcome(presentation = null, maxReleaseSeqToSeed = null)
     }
 
     val displayVersionName = installedVersionName.trim().ifBlank {
@@ -1780,7 +1778,7 @@ fun evaluateWhatsNewPresentation(
             targetRole = role,
             isPreview = false
         ),
-        shouldSeedInstalledVersion = false
+        maxReleaseSeqToSeed = null
     )
 }
 
@@ -1791,7 +1789,6 @@ fun buildWhatsNewPreviewPresentation(
     role: KazitaRole
 ): WhatsNewPresentation? {
     val roleHistory = filterWhatsNewHistoryForRole(versions, role)
-        .filter { installedVersionCode <= 0 || it.versionCode <= installedVersionCode }
         .take(WhatsNewParser.MAX_MERGED_VERSIONS)
     if (roleHistory.isEmpty()) return null
     val mergedCards = mutableListOf<WhatsNewEntry>()
@@ -1817,54 +1814,6 @@ fun buildWhatsNewPreviewPresentation(
         targetRole = role,
         isPreview = true
     )
-}
-
-const val VERSION_CHECK_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
-
-enum class VersionCheckStatus {
-    UP_TO_DATE,
-    RECOMMENDED_UPDATE,
-    MANDATORY_UPDATE
-}
-
-data class RemoteVersionInfo(
-    val versionCode: Int = 0,
-    val versionName: String = "",
-    val date: String = "",
-    val notes: String = "",
-    val minVersionCode: Int = 0,
-    val downloadUrl: String = KazitaSampleData.effectiveHostingBaseUrl(),
-    val whatsNew: List<WhatsNewEntry> = emptyList()
-)
-
-object RemoteVersionParser {
-    fun parse(rawJson: String?): RemoteVersionInfo? {
-        val clean = rawJson?.trim().orEmpty()
-        if (clean.isBlank()) return null
-        return runCatching {
-            val obj = org.json.JSONObject(clean)
-            val versionCode = obj.optInt("versionCode", 0)
-            val versionName = obj.optString("versionName", "").trim()
-            if (versionCode <= 0 && versionName.isBlank()) return@runCatching null
-            val date = obj.optString("date", "").ifBlank { obj.optString("fecha", "") }.trim()
-            val notes = obj.optString("notes", "").ifBlank { obj.optString("notas", "") }.trim()
-            val minVersionCode = obj.optInt("minVersionCode", 0).coerceAtLeast(0)
-            val downloadUrl = obj.optString("downloadUrl", "")
-                .ifBlank { obj.optString("url", "") }
-                .trim()
-                .ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
-            val whatsNew = WhatsNewParser.parseEntriesArray(obj.optJSONArray("whatsNew"))
-            RemoteVersionInfo(
-                versionCode = versionCode,
-                versionName = versionName,
-                date = date,
-                notes = notes,
-                minVersionCode = minVersionCode,
-                downloadUrl = downloadUrl,
-                whatsNew = whatsNew
-            )
-        }.getOrNull()
-    }
 }
 
 // ---------------------------------------------------------------------------

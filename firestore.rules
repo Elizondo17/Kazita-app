@@ -493,13 +493,19 @@ service cloud.firestore {
 
     function isValidUserAccessDoc(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active',
+               'lastReadAnnouncementId', 'lastReadAnnouncementAtMs',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
              data.uid is string && data.uid == uid &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              data.storeId is string && data.storeId.size() <= 100 &&
              data.roleRaw in ['SUPERUSER', 'OWNER', 'ADMIN', 'SELLER'] &&
              data.memberId is string && data.memberId.size() <= 100 &&
              data.active is bool &&
+             (!('lastReadAnnouncementId' in data) || (data.lastReadAnnouncementId is string && data.lastReadAnnouncementId.size() <= 160)) &&
+             (!('lastReadAnnouncementAtMs' in data) || (data.lastReadAnnouncementAtMs is int && data.lastReadAnnouncementAtMs >= 0)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1193,7 +1199,7 @@ service cloud.firestore {
              ]) &&
              data.active is bool &&
              data.levelRaw in ['INFORMATIVO', 'RECOMENDADA', 'OBLIGATORIA'] &&
-             data.targetScope in ['ALL', 'STORE'] &&
+             data.targetScope in ['ALL', 'OWNERS_ADMINS', 'STORE'] &&
              data.targetStoreId is string && data.targetStoreId.size() <= 100 &&
              data.recommendedVersionName is string && data.recommendedVersionName.size() <= 30 &&
              data.recommendedVersionCode is int && data.recommendedVersionCode >= 0 &&
@@ -1220,21 +1226,52 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isSuper() || (isSignedIn() && request.auth.uid == uid);
       allow list: if isSuper();
-      allow create, update: if isSignedIn() &&
-                               request.auth.uid == uid &&
-                               request.resource.data.email == authEmail() &&
-                               isValidUserAccessDoc(request.resource.data, uid) &&
-                               (
-                                 (isSuper() && request.resource.data.roleRaw == 'SUPERUSER') ||
-                                 (request.resource.data.storeId == '' && request.resource.data.active == false) ||
-                                 (request.resource.data.storeId != '' &&
-                                  isActiveStore(request.resource.data.storeId) &&
-                                  (
-                                    (request.resource.data.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(request.resource.data.storeId), authEmail())) ||
-                                    (request.resource.data.roleRaw == 'ADMIN' && isStoreAdminOnlyInData(storeDoc(request.resource.data.storeId), authEmail())) ||
-                                    (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(request.resource.data.storeId), authEmail()))
-                                  ))
-                               );
+      allow create: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       request.resource.data.email == authEmail() &&
+                       isValidUserAccessDoc(request.resource.data, uid) &&
+                       (
+                         (isSuper() && request.resource.data.roleRaw == 'SUPERUSER') ||
+                         (request.resource.data.storeId == '' && request.resource.data.active == false) ||
+                         (request.resource.data.storeId != '' &&
+                          isActiveStore(request.resource.data.storeId) &&
+                          (
+                            (request.resource.data.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(request.resource.data.storeId), authEmail())) ||
+                            (request.resource.data.roleRaw == 'ADMIN' && isStoreAdminOnlyInData(storeDoc(request.resource.data.storeId), authEmail())) ||
+                            (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(request.resource.data.storeId), authEmail()))
+                          ))
+                       );
+      allow update: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       (
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReadAnnouncementId', 'lastReadAnnouncementAtMs', 'updatedAtMs', 'updatedAt']) &&
+                           request.resource.data.lastReadAnnouncementId is string &&
+                           request.resource.data.lastReadAnnouncementId.size() >= 1 &&
+                           request.resource.data.lastReadAnnouncementId.size() <= 160 &&
+                           request.resource.data.lastReadAnnouncementAtMs is int &&
+                           request.resource.data.lastReadAnnouncementAtMs >= 0 &&
+                           request.resource.data.updatedAtMs is int &&
+                           request.resource.data.updatedAtMs >= 0 &&
+                           request.resource.data.updatedAt is timestamp &&
+                           request.resource.data.updatedAt <= request.time
+                         ) ||
+                         (
+                           request.resource.data.email == authEmail() &&
+                           isValidUserAccessDoc(request.resource.data, uid) &&
+                           (
+                             (isSuper() && request.resource.data.roleRaw == 'SUPERUSER') ||
+                             (request.resource.data.storeId == '' && request.resource.data.active == false) ||
+                             (request.resource.data.storeId != '' &&
+                              isActiveStore(request.resource.data.storeId) &&
+                              (
+                                (request.resource.data.roleRaw == 'OWNER' && isStoreOwnerInData(storeDoc(request.resource.data.storeId), authEmail())) ||
+                                (request.resource.data.roleRaw == 'ADMIN' && isStoreAdminOnlyInData(storeDoc(request.resource.data.storeId), authEmail())) ||
+                                (request.resource.data.roleRaw == 'SELLER' && isStoreSellerOnlyInData(storeDoc(request.resource.data.storeId), authEmail()))
+                              ))
+                           )
+                         )
+                       );
       allow delete: if isSuper();
     }
 

@@ -116,6 +116,7 @@ import com.example.data.model.KazitaRole
 import com.example.data.model.StartScreenOption
 import com.example.data.model.WhatsNewDestination
 import com.example.data.model.WhatsNewVersion
+import com.example.data.model.buildWhatsNewHighlightsEntries
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
@@ -123,7 +124,6 @@ import com.example.ui.components.AnnouncementGateDialogOverlay
 import com.example.ui.components.KazitaLogoutConfirmDialog
 import com.example.ui.components.KazitaTopHeader
 import com.example.ui.components.MandatoryUpdateBlockingScreen
-import com.example.ui.components.RemoteUpdateBannerCard
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.WhatsNewHistoryScreen
 import com.example.ui.components.WhatsNewModalOverlay
@@ -243,7 +243,6 @@ fun KazitaAppRoot(
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
     val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
-    val remoteRecommendedBanner by viewModel.remoteRecommendedBanner.collectAsState()
     val showOnboardingTour by viewModel.showOnboardingTour.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingSolicitudesCount by viewModel.pendingSolicitudesCount.collectAsState()
@@ -297,7 +296,7 @@ private fun KazitaAppContentShell(
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
     val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
-    val remoteRecommendedBanner by viewModel.remoteRecommendedBanner.collectAsState()
+    val announcementPreview by viewModel.announcementPreview.collectAsState()
     val showOnboardingTour by viewModel.showOnboardingTour.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
     val pendingSolicitudesCount by viewModel.pendingSolicitudesCount.collectAsState()
@@ -306,6 +305,7 @@ private fun KazitaAppContentShell(
     val isShowingCachedData by viewModel.isShowingCachedData.collectAsState()
     val startScreenOption by viewModel.startScreenOption.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
+    val whatsNewVersions by viewModel.whatsNewVersions.collectAsState()
     val whatsNewSheetPresentation by viewModel.whatsNewSheetPresentation.collectAsState()
     val whatsNewPreviewPresentation by viewModel.whatsNewPreviewPresentation.collectAsState()
     val whatsNewHistoryVersions by viewModel.whatsNewHistoryVersions.collectAsState()
@@ -354,7 +354,6 @@ private fun KazitaAppContentShell(
     LaunchedEffect(Unit) {
         viewModel.refreshClock()
         viewModel.trySilentCloudSignIn()
-        viewModel.checkRemoteVersionIfNeeded()
     }
 
     LaunchedEffect(session?.isCloudAuthenticated) {
@@ -439,8 +438,14 @@ private fun KazitaAppContentShell(
     }
 
     val gate = activeUpdateGate
+    val userHighlights = remember(whatsNewVersions, session?.role) {
+        buildWhatsNewHighlightsEntries(whatsNewVersions, session?.role, maxItems = 3)
+    }
     if (gate is AppUpdateGateState.MandatoryBlocked) {
-        MandatoryUpdateBlockingScreen(announcement = gate.announcement)
+        MandatoryUpdateBlockingScreen(
+            announcement = gate.announcement,
+            highlights = userHighlights
+        )
         return
     }
 
@@ -457,7 +462,8 @@ private fun KazitaAppContentShell(
         }
         AnnouncementGateDialogOverlay(
             gateState = gate,
-            onDismiss = { viewModel.dismissAnnouncement(it) }
+            onDismiss = { viewModel.dismissAnnouncement(it) },
+            highlights = userHighlights
         )
         return
     }
@@ -474,7 +480,8 @@ private fun KazitaAppContentShell(
         }
         AnnouncementGateDialogOverlay(
             gateState = gate,
-            onDismiss = { viewModel.dismissAnnouncement(it) }
+            onDismiss = { viewModel.dismissAnnouncement(it) },
+            highlights = userHighlights
         )
         return
     }
@@ -573,6 +580,28 @@ private fun KazitaAppContentShell(
                 onSeeAll = { openWhatsNewHistoryFromModal(presentation.isPreview) }
             )
         }
+        announcementPreview?.let { (previewRole, previewGate) ->
+            val previewHighlights = remember(whatsNewVersions, previewRole) {
+                buildWhatsNewHighlightsEntries(whatsNewVersions, previewRole, maxItems = 3)
+            }
+            if (previewGate is AppUpdateGateState.MandatoryBlocked) {
+                MandatoryUpdateBlockingScreen(
+                    announcement = previewGate.announcement,
+                    highlights = previewHighlights,
+                    isPreview = true,
+                    previewRole = previewRole,
+                    onClosePreview = { viewModel.dismissAnnouncementPreview() }
+                )
+            } else {
+                AnnouncementGateDialogOverlay(
+                    gateState = previewGate,
+                    onDismiss = { viewModel.dismissAnnouncementPreview() },
+                    highlights = previewHighlights,
+                    isPreview = true,
+                    previewRole = previewRole
+                )
+            }
+        }
         return
     }
 
@@ -588,7 +617,8 @@ private fun KazitaAppContentShell(
         }
         AnnouncementGateDialogOverlay(
             gateState = gate,
-            onDismiss = { viewModel.dismissAnnouncement(it) }
+            onDismiss = { viewModel.dismissAnnouncement(it) },
+            highlights = userHighlights
         )
         return
     }
@@ -1290,14 +1320,6 @@ private fun KazitaAppContentShell(
                     }
                 }
 
-                remoteRecommendedBanner?.let { banner ->
-                    RemoteUpdateBannerCard(
-                        remoteVersion = banner,
-                        onLater = { viewModel.dismissRemoteUpdateForSession() },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        userRole = currentUser.role
-                    )
-                }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (showWhatsNewHistoryScreen) {
                         WhatsNewHistoryScreen(
@@ -1517,7 +1539,8 @@ private fun KazitaAppContentShell(
 
     AnnouncementGateDialogOverlay(
         gateState = gate,
-        onDismiss = { viewModel.dismissAnnouncement(it) }
+        onDismiss = { viewModel.dismissAnnouncement(it) },
+        highlights = userHighlights
     )
 }
 

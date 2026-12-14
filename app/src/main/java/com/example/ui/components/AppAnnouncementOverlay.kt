@@ -87,7 +87,6 @@ import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
-import com.example.data.model.RemoteVersionInfo
 import com.example.data.model.WhatsNewAudience
 import com.example.data.model.WhatsNewDestination
 import com.example.data.model.WhatsNewEntry
@@ -105,10 +104,24 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun MandatoryUpdateBlockingScreen(
-    announcement: AppAnnouncementConfig
+    announcement: AppAnnouncementConfig,
+    highlights: List<WhatsNewEntry> = emptyList(),
+    isPreview: Boolean = false,
+    previewRole: KazitaRole? = null,
+    onClosePreview: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
+    val customTitle = announcement.title.trim()
+
+    if (isPreview && onClosePreview != null) {
+        BackHandler { onClosePreview() }
+    }
+
+    val scrollState = androidx.compose.foundation.rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(announcement.id, isPreview) {
+        scrollState.scrollTo(0)
+    }
 
     Box(
         modifier = Modifier
@@ -131,64 +144,103 @@ fun MandatoryUpdateBlockingScreen(
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(CoralVibrant.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.SystemUpdate,
-                        contentDescription = null,
-                        tint = CoralVibrant,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
-
-                Text(
-                    text = "Debes actualizar",
-                    color = brand.textPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("mandatory_update_title")
-                )
-
-                Text(
-                    text = announcement.message.ifBlank {
-                        "Hay una nueva versión obligatoria de Kazita disponible. Descárgala para continuar."
-                    },
-                    color = brand.textSecondary,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Surface(
-                    color = brand.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Tu versión instalada: v${BuildConfig.VERSION_NAME} (Comp. ${BuildConfig.VERSION_CODE})",
-                            color = brand.textMuted,
-                            fontSize = 12.sp
-                        )
-                        if (announcement.minimumVersionName.isNotBlank() || announcement.minimumVersionCode > 0) {
+                    if (isPreview && previewRole != null) {
+                        Surface(
+                            color = brand.accent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("announcement_preview_badge")
+                        ) {
                             Text(
-                                text = "Versión mínima requerida: v${announcement.minimumVersionName.ifBlank { "-" }} (Comp. ${announcement.minimumVersionCode})",
-                                color = CoralVibrant,
+                                text = stringResource(R.string.update_preview_badge, previewRole.label),
+                                color = brand.accent,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(CoralVibrant.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = CoralVibrant,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Debes actualizar",
+                        color = brand.textPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("mandatory_update_title")
+                    )
+
+                    if (customTitle.isNotBlank() && !customTitle.equals("Debes actualizar", ignoreCase = true)) {
+                        Text(
+                            text = customTitle,
+                            color = brand.textPrimary,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Text(
+                        text = announcement.message.ifBlank {
+                            "Hay una nueva versión obligatoria de Kazita disponible. Descargala para continuar."
+                        },
+                        color = brand.textSecondary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Tu versión instalada: v${BuildConfig.VERSION_NAME} (Comp. ${BuildConfig.VERSION_CODE})",
+                                color = brand.textMuted,
+                                fontSize = 12.sp
+                            )
+                            if (announcement.minimumVersionName.isNotBlank() || announcement.minimumVersionCode > 0) {
+                                Text(
+                                    text = "Versión mínima requerida: v${announcement.minimumVersionName.ifBlank { "-" }} (Comp. ${announcement.minimumVersionCode})",
+                                    color = CoralVibrant,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (highlights.isNotEmpty()) {
+                        AnnouncementHighlightsCard(highlights = highlights.take(3))
                     }
                 }
 
@@ -208,7 +260,77 @@ fun MandatoryUpdateBlockingScreen(
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Descargar actualización", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                    Text(
+                        text = stringResource(R.string.update_action_download),
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                if (isPreview && onClosePreview != null) {
+                    OutlinedButton(
+                        onClick = onClosePreview,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("announcement_preview_close_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_preview_close_button),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnouncementHighlightsCard(
+    highlights: List<WhatsNewEntry>,
+    modifier: Modifier = Modifier
+) {
+    val brand = LocalKazitaBrand.current
+    Surface(
+        color = brand.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("announcement_highlights_box")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.update_banner_highlights_title),
+                color = brand.textMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            highlights.take(3).forEach { item ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = resolveWhatsNewIcon(item.icon),
+                        contentDescription = null,
+                        tint = brand.primaryContent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = item.title,
+                        color = brand.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -218,7 +340,10 @@ fun MandatoryUpdateBlockingScreen(
 @Composable
 fun AnnouncementGateDialogOverlay(
     gateState: AppUpdateGateState,
-    onDismiss: (AppAnnouncementConfig) -> Unit
+    onDismiss: (AppAnnouncementConfig) -> Unit,
+    highlights: List<WhatsNewEntry> = emptyList(),
+    isPreview: Boolean = false,
+    previewRole: KazitaRole? = null
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -233,22 +358,48 @@ fun AnnouncementGateDialogOverlay(
                     Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = CoralVibrant)
                 },
                 title = {
-                    Text(
-                        text = ann.title.ifBlank { "Actualización recomendada" },
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isPreview && previewRole != null) {
+                            Surface(
+                                color = brand.accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("announcement_preview_badge")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_preview_badge, previewRole.label),
+                                    color = brand.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = ann.title.ifBlank { "Actualización recomendada" },
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(ann.message, color = brand.textSecondary, fontSize = 13.5.sp)
-                        if (ann.recommendedVersionName.isNotBlank()) {
+                        if (ann.recommendedVersionName.isNotBlank() || ann.recommendedVersionCode > 0) {
+                            val verSuffix = if (ann.recommendedVersionCode > 0) " (Comp. ${ann.recommendedVersionCode})" else ""
                             Text(
-                                text = "Versión recomendada: v${ann.recommendedVersionName}",
+                                text = "Versión recomendada: v${ann.recommendedVersionName.ifBlank { "-" }}$verSuffix",
                                 color = CoralVibrant,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
+                        }
+                        if (highlights.isNotEmpty()) {
+                            AnnouncementHighlightsCard(highlights = highlights.take(3))
                         }
                     }
                 },
@@ -262,7 +413,13 @@ fun AnnouncementGateDialogOverlay(
                             .heightIn(min = 48.dp)
                             .testTag("recommended_update_download_button")
                     ) {
-                        Text("Actualizar", color = Color.White, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.update_action_download),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 },
                 dismissButton = {
@@ -272,7 +429,11 @@ fun AnnouncementGateDialogOverlay(
                             .heightIn(min = 48.dp)
                             .testTag("recommended_update_later_button")
                     ) {
-                        Text("Más tarde", color = brand.textMuted, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isPreview) stringResource(R.string.update_preview_close_button) else stringResource(R.string.update_action_later),
+                            color = brand.textMuted,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             )
@@ -286,33 +447,70 @@ fun AnnouncementGateDialogOverlay(
                     Icon(Icons.Default.Campaign, contentDescription = null, tint = EmeraldDeep)
                 },
                 title = {
-                    Text(
-                        text = ann.title.ifBlank { "Aviso de Kazita" },
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isPreview && previewRole != null) {
+                            Surface(
+                                color = brand.accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("announcement_preview_badge")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_preview_badge, previewRole.label),
+                                    color = brand.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = ann.title.ifBlank { "Aviso de Kazita" },
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 },
                 text = {
-                    Text(ann.message, color = brand.textSecondary, fontSize = 13.5.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(ann.message, color = brand.textSecondary, fontSize = 13.5.sp)
+                        if (highlights.isNotEmpty() && ann.recommendedVersionCode > 0) {
+                            AnnouncementHighlightsCard(highlights = highlights.take(3))
+                        }
+                    }
                 },
                 confirmButton = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (ann.downloadUrl.isNotBlank()) {
-                            TextButton(
+                            Button(
                                 onClick = { openDownloadUrl(context, ann.downloadUrl) },
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("informative_notice_download_button")
                             ) {
-                                Text("Ver enlace", color = CoralVibrant, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = stringResource(R.string.update_action_download),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-                        Button(
+                        TextButton(
                             onClick = { onDismiss(ann) },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("informative_notice_close_button")
                         ) {
-                            Text("Cerrar", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (isPreview) stringResource(R.string.update_preview_close_button) else stringResource(R.string.update_action_close),
+                                color = EmeraldDeep,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -336,162 +534,6 @@ fun openDownloadUrl(context: Context, rawUrl: String) {
     }
 }
 
-@Composable
-fun RemoteUpdateBannerCard(
-    remoteVersion: RemoteVersionInfo,
-    onLater: () -> Unit,
-    modifier: Modifier = Modifier,
-    userRole: KazitaRole? = null
-) {
-    val context = LocalContext.current
-    val brand = LocalKazitaBrand.current
-    val versionLabel = remoteVersion.versionName.ifBlank { remoteVersion.versionCode.toString() }
-    val matchingWhatsNew = remoteVersion.whatsNew
-        .filter { entry -> userRole == null || entry.audience.matchesRole(userRole) }
-        .ifEmpty { remoteVersion.whatsNew }
-        .take(3)
-
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = brand.surface),
-        border = BorderStroke(1.2.dp, CoralVibrant.copy(alpha = 0.7f)),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("remote_update_banner_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(CoralVibrant.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SystemUpdate,
-                        contentDescription = null,
-                        tint = CoralVibrant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.update_banner_title, versionLabel),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.5.sp
-                    )
-                    if (matchingWhatsNew.isEmpty()) {
-                        Text(
-                            text = remoteVersion.notes.ifBlank {
-                                stringResource(R.string.update_banner_body_default)
-                            },
-                            color = brand.textSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.update_banner_highlights_title),
-                            color = brand.textMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-            if (matchingWhatsNew.isNotEmpty()) {
-                Surface(
-                    color = brand.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("remote_update_highlights_box")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        matchingWhatsNew.forEach { item ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = resolveWhatsNewIcon(item.icon),
-                                    contentDescription = null,
-                                    tint = brand.primaryContent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = item.title,
-                                    color = brand.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onLater,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("remote_update_later_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.update_action_later),
-                        color = brand.textMuted,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.5.sp
-                    )
-                }
-                Button(
-                    onClick = {
-                        openDownloadUrl(
-                            context = context,
-                            rawUrl = remoteVersion.downloadUrl.ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("remote_update_now_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.update_action_now),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp
-                    )
-                }
-            }
-        }
-    }
-}
 
 fun resolveWhatsNewIcon(iconKey: String): ImageVector =
     when (iconKey.trim().lowercase()) {
@@ -866,7 +908,7 @@ fun WhatsNewHistoryScreen(
                     border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("whats_new_history_version_${ver.versionCode}")
+                        .testTag("whats_new_history_version_${ver.releaseSeq}")
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -986,11 +1028,11 @@ private fun sampleWhatsNewPresentation(cardCount: Int): WhatsNewPresentation {
     )
     return WhatsNewPresentation(
         installedVersionCode = 40,
-        installedVersionName = "1.3.36",
+        installedVersionName = "1.4.0",
         entries = allEntries.take(cardCount),
         includedVersions = listOf(
-            WhatsNewVersion(versionCode = 40, versionName = "1.3.36", fecha = "2026-12-13", important = true),
-            WhatsNewVersion(versionCode = 39, versionName = "1.3.35", fecha = "2026-12-08", important = true)
+            WhatsNewVersion(releaseSeq = 3, versionName = "1.4.0", fecha = "2026-12-13", important = true),
+            WhatsNewVersion(releaseSeq = 2, versionName = "1.3.35", fecha = "2026-12-08", important = true)
         ).take(if (cardCount > 2) 2 else 1),
         targetRole = KazitaRole.OWNER,
         isPreview = false

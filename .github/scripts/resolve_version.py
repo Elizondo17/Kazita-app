@@ -36,8 +36,11 @@ def resolve_next_version(
     """
     Returns (version_name, version_code, release_tag).
     - Starts series at 1.3.0 (versionCode = 4) if no v1.3.0+ tag exists yet.
-    - On branch push or bump_type='patch': increments Z (1.3.0 -> 1.3.1 -> 1.3.2).
-    - On bump_type='minor': increments Y and resets Z to 0 (1.3.x -> 1.4.0).
+    - On branch push or bump_type='patch': increments Z up to 9, then carries
+      over to minor + 1 (1.3.9 -> 1.4.0, 1.3.35 -> 1.4.0, 1.4.9 -> 1.5.0),
+      and if minor > 9 carries over to major + 1 (1.9.9 -> 2.0.0).
+    - On bump_type='minor': increments Y (carrying over to major + 1 if Y >= 9)
+      and resets Z to 0.
     - On manual tag push (v1.4.0) or bump_type='exact': uses exact semver requested.
     """
     parsed_tags = []
@@ -70,8 +73,11 @@ def resolve_next_version(
         code = max(BASE_VERSION_CODE, highest_known_code + 1 if highest_known_code > 0 else 0)
     else:
         latest = parsed_tags[-1]
-        if bump_type == "minor":
-            target = (latest[0], latest[1] + 1, 0)
+        if bump_type == "minor" or latest[2] >= 9:
+            if latest[1] >= 9:
+                target = (latest[0] + 1, 0, 0)
+            else:
+                target = (latest[0], latest[1] + 1, 0)
         else:
             target = (latest[0], latest[1], latest[2] + 1)
         code = max(BASE_VERSION_CODE + len(parsed_tags), highest_known_code + 1 if highest_known_code > 0 else 0)

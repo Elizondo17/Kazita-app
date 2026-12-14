@@ -4649,8 +4649,153 @@ test("Part G & H: Manager-only cleanup of pre_orders/sales/payments, stock retur
   await assertSucceeds(superDb.collection("platform_audit_logs").get());
 });
 
+test("Superuser announcement lifecycle: OWNERS_ADMINS scope, toggle active, delete, and app_config bounds", async () => {
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-seller", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
 
+  const annRef = superDb.collection("app_announcements").doc("ann_1734000000000");
+  const payload = {
+    active: true,
+    levelRaw: "RECOMENDADA",
+    targetScope: "OWNERS_ADMINS",
+    targetStoreId: "",
+    recommendedVersionName: "1.4.0",
+    recommendedVersionCode: 40,
+    minimumVersionName: "1.3.0",
+    minimumVersionCode: 34,
+    title: "Nueva versión 1.4.0",
+    message: "Actualizá Kazita para sumar avisos mejorados.",
+    downloadUrl: "https://elizondo17.github.io/Kazita-app/",
+    publishedAtMs: Date.now() - 2000,
+    createdAt: pastDate(2000),
+    updatedAt: pastDate(2000),
+  };
 
+  // Unauthenticated cannot read or write announcements
+  await assertFails(unauthDb.collection("app_announcements").get());
+  await assertFails(unauthDb.collection("app_announcements").doc("ann_unauth").set(payload));
 
+  // Non-superusers cannot create, update, or delete announcements
+  await assertFails(ownerDb.collection("app_announcements").doc("ann_owner").set(payload));
+  await assertFails(sellerDb.collection("app_announcements").doc("ann_seller").set(payload));
 
+  // Superuser can create with OWNERS_ADMINS scope; invalid targetScope is rejected
+  await assertSucceeds(annRef.set(payload));
+  await assertFails(
+    superDb.collection("app_announcements").doc("ann_bad_scope").set({
+      ...payload,
+      targetScope: "SUPERUSER_ONLY",
+    })
+  );
 
+  // Superuser can toggle active & delete; owner/seller can read but NOT toggle or delete
+  await assertSucceeds(ownerDb.collection("app_announcements").doc("ann_1734000000000").get());
+  await assertSucceeds(sellerDb.collection("app_announcements").get());
+  await assertFails(ownerDb.collection("app_announcements").doc("ann_1734000000000").update({ active: false, updatedAt: pastDate(500) }));
+  await assertFails(ownerDb.collection("app_announcements").doc("ann_1734000000000").delete());
+
+  await assertSucceeds(annRef.update({ active: false, updatedAt: pastDate(500) }));
+  await assertSucceeds(annRef.update({ active: true, updatedAt: pastDate(300) }));
+  await assertSucceeds(annRef.delete());
+
+  // app_config/kazita readable publicly, app_config/contact readable by signed-in, writable ONLY by superuser
+  await assertSucceeds(
+    superDb.collection("app_config").doc("kazita").set({
+      publicBaseUrl: "https://elizondo17.github.io/Kazita-app",
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    superDb.collection("app_config").doc("contact").set({
+      superuserWhatsapp: "5491155551234",
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(unauthDb.collection("app_config").doc("kazita").get());
+  await assertFails(unauthDb.collection("app_config").doc("contact").get());
+  await assertSucceeds(sellerDb.collection("app_config").doc("contact").get());
+  await assertFails(
+    ownerDb.collection("app_config").doc("kazita").set({
+      publicBaseUrl: "https://evil.example.com",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Users/{uid}: authenticated user can update own lastReadAnnouncementId without privilege escalation, and sync merge preserves access", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc("store_moda").set(buildStoreDoc());
+  });
+  const sellerDb = testEnv.authenticatedContext("uid-seller", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+
+  const sellerRef = sellerDb.collection("users").doc("uid-seller");
+  await assertSucceeds(
+    sellerRef.set(
+      {
+        uid: "uid-seller",
+        email: SELLER_MODA_EMAIL,
+        storeId: "store_moda",
+        roleRaw: "SELLER",
+        memberId: "mem_seller",
+        active: true,
+        updatedAtMs: Date.now() - 1000,
+        updatedAt: pastDate(1000),
+      },
+      { merge: true }
+    )
+  );
+
+  // Own read-tracking update succeeds (mirrors KazitaFirestoreRepository.markAnnouncementReadInUserDoc)
+  await assertSucceeds(
+    sellerRef.update({
+      lastReadAnnouncementId: "ann_1734000000000::v40::1734000000000",
+      lastReadAnnouncementAtMs: Date.now() - 500,
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Subsequent syncUserAccessDoc(..., SetOptions.merge()) still validates & succeeds
+  await assertSucceeds(
+    sellerRef.set(
+      {
+        uid: "uid-seller",
+        email: SELLER_MODA_EMAIL,
+        storeId: "store_moda",
+        roleRaw: "SELLER",
+        memberId: "mem_seller",
+        active: true,
+        updatedAtMs: Date.now() - 200,
+        updatedAt: pastDate(200),
+      },
+      { merge: true }
+    )
+  );
+
+  // Cannot escalate roleRaw or change storeId via partial read update
+  await assertFails(
+    sellerRef.update({
+      lastReadAnnouncementId: "ann_2",
+      lastReadAnnouncementAtMs: Date.now() - 100,
+      roleRaw: "OWNER",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Another user cannot update seller's lastReadAnnouncementId
+  await assertFails(
+    ownerDb.collection("users").doc("uid-seller").update({
+      lastReadAnnouncementId: "hijacked",
+      lastReadAnnouncementAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+});

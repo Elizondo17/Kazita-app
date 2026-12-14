@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -114,6 +115,8 @@ import com.example.R
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AnnouncementLevel
 import com.example.data.model.AnnouncementScope
+import com.example.data.model.AppAnnouncementConfig
+import com.example.data.model.AppVersionUtils
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
@@ -123,9 +126,12 @@ import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
 import com.example.data.model.StoreSummary
+import com.example.data.model.WhatsNewVersion
 import com.example.data.model.WhatsappNormalizationResult
+import com.example.data.model.buildDefaultAnnouncementMessageFromWhatsNew
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatDateTimeShort
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
@@ -186,6 +192,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val ownersByStore by viewModel.superuserOwnersByStore.collectAsState()
     val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
     val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
+    val whatsNewVersions by viewModel.whatsNewVersions.collectAsState()
 
     var selectedTab by rememberSaveable { mutableStateOf(SuperuserTab.STORES) }
     var storeFilter by rememberSaveable { mutableStateOf(SuperuserStoreFilter.ALL) }
@@ -997,9 +1004,25 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         onSavePublicBaseUrl = { url -> viewModel.savePublicBaseUrl(url) },
                         superuserWhatsapp = superuserWhatsapp,
                         onSaveSuperuserWhatsapp = { phone -> viewModel.saveSuperuserWhatsapp(phone) },
-                        current = announcements.firstOrNull { it.id == "current" } ?: announcements.firstOrNull(),
+                        announcements = announcements,
+                        whatsNewVersions = whatsNewVersions,
                         onPreviewWhatsNewRole = { role -> viewModel.previewWhatsNewForRole(role) },
                         onResetWhatsNewSeen = { viewModel.resetWhatsNewSeenForTesting() },
+                        onPreviewAnnouncement = { role, level, scope, targetStoreId, recName, recCode, minName, minCode, title, msg, url ->
+                            viewModel.previewAnnouncementForRole(
+                                role = role,
+                                level = level,
+                                scope = scope,
+                                targetStoreId = targetStoreId,
+                                recommendedVersionName = recName,
+                                recommendedVersionCode = recCode,
+                                minimumVersionName = minName,
+                                minimumVersionCode = minCode,
+                                title = title,
+                                message = msg,
+                                downloadUrl = url
+                            )
+                        },
                         onPublish = { active, level, scope, targetStoreId, recName, recCode, minName, minCode, title, msg, url ->
                             viewModel.publishAppAnnouncement(
                                 active = active,
@@ -1014,6 +1037,12 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                 message = msg,
                                 downloadUrl = url
                             )
+                        },
+                        onToggleAnnouncementActive = { id, nextActive ->
+                            viewModel.toggleAnnouncementActive(id, nextActive)
+                        },
+                        onDeleteAnnouncement = { id ->
+                            viewModel.deleteAnnouncement(id)
                         }
                     )
                 }
@@ -2196,6 +2225,28 @@ private fun SuperuserInboxSection(
     }
 }
 
+private fun shareToWhatsAppChooser(
+    context: android.content.Context,
+    message: String,
+    chooserTitle: String
+) {
+    val clean = message.trim()
+    if (clean.isBlank()) return
+    val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
+    for (pkg in packages) {
+        val launched = runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_TEXT, clean)
+                setPackage(pkg)
+            }
+            context.startActivity(intent)
+        }.isSuccess
+        if (launched) return
+    }
+    sharePlainText(context, clean, chooserTitle)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuperuserAnnouncementConfigSection(
@@ -2204,31 +2255,73 @@ private fun SuperuserAnnouncementConfigSection(
     onSavePublicBaseUrl: (String) -> Unit,
     superuserWhatsapp: String,
     onSaveSuperuserWhatsapp: (String) -> Unit,
-    current: com.example.data.model.AppAnnouncementConfig?,
+    announcements: List<AppAnnouncementConfig>,
+    whatsNewVersions: List<WhatsNewVersion>,
     onPreviewWhatsNewRole: (KazitaRole) -> Unit,
     onResetWhatsNewSeen: () -> Unit,
-    onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit
+    onPreviewAnnouncement: (KazitaRole, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Unit,
+    onPublish: (Boolean, AnnouncementLevel, AnnouncementScope, String, String, Int, String, Int, String, String, String) -> Boolean,
+    onToggleAnnouncementActive: (String, Boolean) -> Unit,
+    onDeleteAnnouncement: (String) -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val brand = LocalKazitaBrand.current
+    val latest = announcements.firstOrNull()
+    val defaultWhatsNewSummary = remember(whatsNewVersions) {
+        buildDefaultAnnouncementMessageFromWhatsNew(whatsNewVersions)
+    }
+
     var editablePublicUrl by rememberSaveable(publicBaseUrl) { mutableStateOf(publicBaseUrl) }
     var editableSuperuserWa by rememberSaveable(superuserWhatsapp) { mutableStateOf(superuserWhatsapp) }
-    var active by rememberSaveable(current?.active) { mutableStateOf(current?.active ?: true) }
-    var levelName by rememberSaveable(current?.levelRaw) { mutableStateOf((current?.level ?: AnnouncementLevel.INFORMATIVO).name) }
-    val level = runCatching { AnnouncementLevel.valueOf(levelName) }.getOrDefault(AnnouncementLevel.INFORMATIVO)
-    var scopeName by rememberSaveable(current?.targetScope) { mutableStateOf((current?.scope ?: AnnouncementScope.ALL).name) }
-    val scope = runCatching { AnnouncementScope.valueOf(scopeName) }.getOrDefault(AnnouncementScope.ALL)
-    var targetStoreId by rememberSaveable(current?.targetStoreId) {
-        mutableStateOf(current?.targetStoreId?.ifBlank { stores.firstOrNull()?.id ?: "" } ?: stores.firstOrNull()?.id ?: "")
+    var active by rememberSaveable(latest?.id, latest?.active) { mutableStateOf(latest?.active ?: true) }
+    var levelName by rememberSaveable(latest?.id, latest?.levelRaw) {
+        mutableStateOf((latest?.level ?: AnnouncementLevel.RECOMENDADA).name)
     }
-    var recVerName by rememberSaveable(current?.recommendedVersionName) { mutableStateOf(current?.recommendedVersionName ?: BuildConfig.VERSION_NAME) }
-    var recVerCode by rememberSaveable(current?.recommendedVersionCode) { mutableStateOf((current?.recommendedVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
-    var minVerName by rememberSaveable(current?.minimumVersionName) { mutableStateOf(current?.minimumVersionName ?: BuildConfig.VERSION_NAME) }
-    var minVerCode by rememberSaveable(current?.minimumVersionCode) { mutableStateOf((current?.minimumVersionCode ?: BuildConfig.VERSION_CODE).toString()) }
-    var title by rememberSaveable(current?.title) { mutableStateOf(current?.title ?: "") }
-    var message by rememberSaveable(current?.message) { mutableStateOf(current?.message ?: "") }
-    var downloadUrl by rememberSaveable(current?.downloadUrl, publicBaseUrl) { mutableStateOf(current?.downloadUrl ?: publicBaseUrl) }
+    val level = runCatching { AnnouncementLevel.valueOf(levelName) }.getOrDefault(AnnouncementLevel.RECOMENDADA)
+    var scopeName by rememberSaveable(latest?.id, latest?.targetScope) {
+        mutableStateOf((latest?.scope ?: AnnouncementScope.ALL).name)
+    }
+    val scope = runCatching { AnnouncementScope.valueOf(scopeName) }.getOrDefault(AnnouncementScope.ALL)
+    var targetStoreId by rememberSaveable(latest?.id, latest?.targetStoreId) {
+        mutableStateOf(latest?.targetStoreId?.ifBlank { stores.firstOrNull()?.id ?: "" } ?: stores.firstOrNull()?.id ?: "")
+    }
+    var recVerName by rememberSaveable(latest?.id, latest?.recommendedVersionName) {
+        mutableStateOf(latest?.recommendedVersionName?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME)
+    }
+    var recVerCode by rememberSaveable(latest?.id, latest?.recommendedVersionCode) {
+        mutableStateOf((latest?.recommendedVersionCode?.takeIf { it > 0 } ?: BuildConfig.VERSION_CODE).toString())
+    }
+    var minVerName by rememberSaveable(latest?.id, latest?.minimumVersionName) {
+        mutableStateOf(latest?.minimumVersionName ?: "")
+    }
+    var minVerCode by rememberSaveable(latest?.id, latest?.minimumVersionCode) {
+        mutableStateOf(latest?.minimumVersionCode?.takeIf { it > 0 }?.toString() ?: "")
+    }
+    var title by rememberSaveable(latest?.id, latest?.title) {
+        mutableStateOf(latest?.title ?: "")
+    }
+    var message by rememberSaveable(latest?.id, latest?.message) {
+        mutableStateOf(latest?.message?.ifBlank { defaultWhatsNewSummary } ?: defaultWhatsNewSummary)
+    }
+    var downloadUrl by rememberSaveable(latest?.id, latest?.downloadUrl, publicBaseUrl) {
+        mutableStateOf(latest?.downloadUrl?.ifBlank { publicBaseUrl } ?: publicBaseUrl)
+    }
+    var previewRoleName by rememberSaveable { mutableStateOf(KazitaRole.OWNER.name) }
+    val previewRole = runCatching { KazitaRole.valueOf(previewRoleName) }.getOrDefault(KazitaRole.OWNER)
+    var pendingDeleteAnnouncement by remember { mutableStateOf<AppAnnouncementConfig?>(null) }
+
+    LaunchedEffect(defaultWhatsNewSummary, latest?.id) {
+        if (latest == null && message.isBlank() && defaultWhatsNewSummary.isNotBlank()) {
+            message = defaultWhatsNewSummary
+        }
+    }
+
+    val recCodeInt = recVerCode.toIntOrNull() ?: 0
+    val minCodeInt = minVerCode.toIntOrNull() ?: 0
+    val hasMinExceedsRecError = recCodeInt > 0 && minCodeInt > 0 && minCodeInt > recCodeInt
+    val hasMandatoryMinZeroError = level == AnnouncementLevel.OBLIGATORIA && minCodeInt <= 0
+    val waChooserTitle = stringResource(R.string.superuser_share_whatsapp_chooser)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -2536,11 +2629,15 @@ private fun SuperuserAnnouncementConfigSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Icon(Icons.Default.Campaign, contentDescription = null, tint = CoralVibrant)
                             Column {
-                                Text("Avisos y Actualización (Fase 4)", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                                Text("Versión actual de esta app: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = brand.textMuted, fontSize = 11.5.sp)
+                                Text("Avisos de versión", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                                Text("Esta app: v${BuildConfig.VERSION_NAME} (Comp. ${BuildConfig.VERSION_CODE})", color = brand.textMuted, fontSize = 11.5.sp)
                             }
                         }
                         Switch(checked = active, onCheckedChange = { active = it })
@@ -2574,7 +2671,8 @@ private fun SuperuserAnnouncementConfigSection(
                                 selected = scope == sc,
                                 onClick = { scopeName = sc.name },
                                 label = { Text(sc.label, fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldDeep, selectedLabelColor = Color.White)
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldDeep, selectedLabelColor = Color.White),
+                                modifier = Modifier.testTag("announcement_scope_${sc.name.lowercase()}")
                             )
                         }
                     }
@@ -2595,6 +2693,25 @@ private fun SuperuserAnnouncementConfigSection(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            recVerName = BuildConfig.VERSION_NAME
+                            recVerCode = BuildConfig.VERSION_CODE.toString()
+                        },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("use_current_app_version_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.superuser_use_current_version_button),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = recVerName,
@@ -2605,6 +2722,7 @@ private fun SuperuserAnnouncementConfigSection(
                             modifier = Modifier
                                 .weight(1f)
                                 .bringIntoViewOnFocus()
+                                .testTag("announcement_rec_ver_name_input")
                         )
                         OutlinedTextField(
                             value = recVerCode,
@@ -2615,6 +2733,7 @@ private fun SuperuserAnnouncementConfigSection(
                             modifier = Modifier
                                 .weight(0.6f)
                                 .bringIntoViewOnFocus()
+                                .testTag("announcement_rec_ver_code_input")
                         )
                     }
 
@@ -2628,16 +2747,35 @@ private fun SuperuserAnnouncementConfigSection(
                             modifier = Modifier
                                 .weight(1f)
                                 .bringIntoViewOnFocus()
+                                .testTag("announcement_min_ver_name_input")
                         )
                         OutlinedTextField(
                             value = minVerCode,
                             onValueChange = { minVerCode = it.filter(Char::isDigit) },
                             label = { Text("Code mín.") },
+                            isError = hasMinExceedsRecError || hasMandatoryMinZeroError,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                             singleLine = true,
                             modifier = Modifier
                                 .weight(0.6f)
                                 .bringIntoViewOnFocus()
+                                .testTag("announcement_min_ver_code_input")
+                        )
+                    }
+
+                    if (hasMinExceedsRecError) {
+                        Text(
+                            text = "El código mínimo ($minCodeInt) no puede ser mayor al recomendado ($recCodeInt).",
+                            color = brand.errorRed,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else if (hasMandatoryMinZeroError) {
+                        Text(
+                            text = "Un aviso obligatorio necesita un Code mín. numérico mayor a 0.",
+                            color = brand.errorRed,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
@@ -2650,6 +2788,7 @@ private fun SuperuserAnnouncementConfigSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .bringIntoViewOnFocus()
+                            .testTag("announcement_title_input")
                     )
                     OutlinedTextField(
                         value = message,
@@ -2659,7 +2798,26 @@ private fun SuperuserAnnouncementConfigSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .bringIntoViewOnFocus()
+                            .testTag("announcement_message_input")
                     )
+                    if (defaultWhatsNewSummary.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { message = defaultWhatsNewSummary },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.superuser_prefill_whats_new_button),
+                                    color = brand.primaryContent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = downloadUrl,
                         onValueChange = { downloadUrl = it },
@@ -2670,7 +2828,88 @@ private fun SuperuserAnnouncementConfigSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .bringIntoViewOnFocus()
+                            .testTag("announcement_download_url_input")
                     )
+
+                    Text("Vista previa por rol:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(KazitaRole.OWNER, KazitaRole.ADMIN, KazitaRole.SELLER).forEach { r ->
+                            FilterChip(
+                                selected = previewRole == r,
+                                onClick = { previewRoleName = r.name },
+                                label = { Text(r.label, fontSize = 12.sp) },
+                                modifier = Modifier.testTag("announcement_preview_role_${r.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onPreviewAnnouncement(
+                                    previewRole,
+                                    level,
+                                    scope,
+                                    targetStoreId,
+                                    recVerName,
+                                    recCodeInt,
+                                    minVerName,
+                                    minCodeInt,
+                                    title,
+                                    message,
+                                    downloadUrl
+                                )
+                            },
+                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("preview_announcement_button")
+                        ) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.superuser_preview_notice_button),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val waText = AppVersionUtils.formatWhatsAppAnnouncementMessage(
+                                    summary = message.ifBlank { title.ifBlank { defaultWhatsNewSummary } },
+                                    downloadUrl = downloadUrl.ifBlank { publicBaseUrl }
+                                )
+                                shareToWhatsAppChooser(context, waText, waChooserTitle)
+                            },
+                            border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .heightIn(min = 48.dp)
+                                .testTag("share_announcement_whatsapp_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.superuser_share_whatsapp_notice_button),
+                                color = WhatsAppGreen,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
                     Button(
                         onClick = {
@@ -2680,14 +2919,15 @@ private fun SuperuserAnnouncementConfigSection(
                                 scope,
                                 targetStoreId,
                                 recVerName,
-                                recVerCode.toIntOrNull() ?: 0,
+                                recCodeInt,
                                 minVerName,
-                                minVerCode.toIntOrNull() ?: 0,
+                                minCodeInt,
                                 title,
                                 message,
                                 downloadUrl
                             )
                         },
+                        enabled = !hasMinExceedsRecError && !hasMandatoryMinZeroError,
                         colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -2695,11 +2935,224 @@ private fun SuperuserAnnouncementConfigSection(
                             .heightIn(min = 50.dp)
                             .testTag("publish_announcement_button")
                     ) {
-                        Text(if (active) "Publicar Aviso y Enviar Push" else "Guardar Desactivado", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text(
+                            text = if (active) {
+                                stringResource(R.string.superuser_publish_notice_button)
+                            } else {
+                                stringResource(R.string.superuser_save_inactive_notice_button)
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.superuser_publish_notice_helper),
+                        color = brand.textMuted,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("superuser_announcement_history_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = stringResource(R.string.superuser_notice_history_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    if (announcements.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.superuser_notice_history_empty),
+                            color = brand.textMuted,
+                            fontSize = 12.5.sp
+                        )
+                    } else {
+                        announcements.sortedByDescending { it.publishedAtMs }.forEach { ann ->
+                            val storeLabel = if (ann.scope == AnnouncementScope.STORE) {
+                                stores.firstOrNull { it.id == ann.targetStoreId }?.name ?: ann.targetStoreId
+                            } else null
+                            Surface(
+                                color = brand.surfaceVariant,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (ann.active) CoralVibrant.copy(alpha = 0.5f) else brand.border
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("announcement_history_item_${ann.id}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = ann.title.ifBlank { ann.level.label },
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            color = if (ann.active) EmeraldDeep.copy(alpha = 0.16f) else brand.border.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Text(
+                                                text = if (ann.active) "Activo" else "Inactivo",
+                                                color = if (ann.active) EmeraldDeep else brand.textMuted,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    val dateTxt = if (ann.publishedAtMs > 0L) formatDateTimeShort(ann.publishedAtMs) else "Sin fecha"
+                                    val scopeTxt = if (storeLabel != null) "${ann.scope.label} ($storeLabel)" else ann.scope.label
+                                    Text(
+                                        text = "$dateTxt · ${ann.level.label} · $scopeTxt",
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                    val verParts = buildList {
+                                        if (ann.recommendedVersionCode > 0 || ann.recommendedVersionName.isNotBlank()) {
+                                            add("Rec: v${ann.recommendedVersionName.ifBlank { "-" }} (${ann.recommendedVersionCode})")
+                                        }
+                                        if (ann.minimumVersionCode > 0 || ann.minimumVersionName.isNotBlank()) {
+                                            add("Mín: v${ann.minimumVersionName.ifBlank { "-" }} (${ann.minimumVersionCode})")
+                                        }
+                                    }
+                                    if (verParts.isNotEmpty()) {
+                                        Text(
+                                            text = verParts.joinToString(" · "),
+                                            color = CoralVibrant,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (ann.message.isNotBlank()) {
+                                        Text(
+                                            text = ann.message,
+                                            color = brand.textSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onToggleAnnouncementActive(ann.id, !ann.active) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("toggle_announcement_${ann.id}")
+                                        ) {
+                                            Text(
+                                                text = if (ann.active) {
+                                                    stringResource(R.string.superuser_notice_deactivate)
+                                                } else {
+                                                    stringResource(R.string.superuser_notice_activate)
+                                                },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { pendingDeleteAnnouncement = ann },
+                                            border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.65f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("delete_announcement_${ann.id}")
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.superuser_notice_delete),
+                                                color = brand.errorRed,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteAnnouncement?.let { toDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAnnouncement = null },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = stringResource(R.string.superuser_notice_delete_confirm_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.superuser_notice_delete_confirm_body, toDelete.title.ifBlank { toDelete.id }),
+                    color = brand.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteAnnouncement = null
+                        onDeleteAnnouncement(toDelete.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_announcement_button")
+                ) {
+                    Text(stringResource(R.string.superuser_notice_delete), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteAnnouncement = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        )
     }
 }
 

@@ -96,6 +96,8 @@
         "roleRaw": { "type": "string", "enum": ["SUPERUSER", "OWNER", "ADMIN", "SELLER"] },
         "memberId": { "type": "string" },
         "active": { "type": "boolean" },
+        "lastReadAnnouncementId": { "type": "string" },
+        "lastReadAnnouncementAtMs": { "type": "integer" },
         "updatedAtMs": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -591,7 +593,7 @@
       "properties": {
         "active": { "type": "boolean" },
         "levelRaw": { "type": "string", "enum": ["INFORMATIVO", "RECOMENDADA", "OBLIGATORIA"] },
-        "targetScope": { "type": "string", "enum": ["ALL", "STORE"] },
+        "targetScope": { "type": "string", "enum": ["ALL", "OWNERS_ADMINS", "STORE"] },
         "targetStoreId": { "type": "string" },
         "recommendedVersionName": { "type": "string" },
         "recommendedVersionCode": { "type": "integer" },
