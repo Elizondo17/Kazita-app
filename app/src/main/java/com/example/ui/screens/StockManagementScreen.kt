@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,12 +39,14 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -86,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -102,6 +107,8 @@ import com.example.data.model.KazitaRole
 import com.example.data.model.ProductOffer
 import com.example.data.model.StockFilterOption
 import com.example.data.model.StockSortOption
+import com.example.data.model.buildImportErrorsCsv
+import com.example.data.model.buildImportTemplateCsv
 import com.example.data.model.filterAndSortStockProducts
 import com.example.data.model.formatCurrency
 import com.example.ui.components.CollapsibleLowStockAlertRow
@@ -127,11 +134,16 @@ fun StockManagementScreen(
     onSelectionModeChanged: (Boolean) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
+    val context = LocalContext.current
     val widthClass = LocalKazitaWindowWidthClass.current
     val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
+    val productImportState by viewModel.productImportState.collectAsState()
+    val activeImportUndoRecord by viewModel.activeStoreImportUndoRecord.collectAsState()
+    val isUndoingProductImport by viewModel.isUndoingProductImport.collectAsState()
+    val isPublishingCatalog by viewModel.isPublishingCatalog.collectAsState()
 
     val isAdmin = session?.role?.isStoreManager == true
     val callerIsOwner = session?.role == KazitaRole.OWNER || session?.role == KazitaRole.SUPERUSER
@@ -142,15 +154,27 @@ fun StockManagementScreen(
     var selectedCategory by rememberSaveable { mutableStateOf("") }
     var sortOption by rememberSaveable { mutableStateOf(StockSortOption.NAME) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showStockOverflowMenu by remember { mutableStateOf(false) }
 
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showUndoImportConfirm by rememberSaveable { mutableStateOf(false) }
     var quickEditProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var exactQtyProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var offerDialogProducts by remember { mutableStateOf<List<KazitaProduct>?>(null) }
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var selectedPostIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadProductImportFromUri(uri)
+            showImportDialog = true
+        }
+    }
 
     LaunchedEffect(selectedPostIds.isNotEmpty()) {
         onSelectionModeChanged(selectedPostIds.isNotEmpty())
@@ -426,6 +450,67 @@ fun StockManagementScreen(
                             }
                         }
                     }
+                    if (isAdmin) {
+                        Box {
+                            IconButton(
+                                onClick = { showStockOverflowMenu = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("stock_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.stock_overflow_menu_desc),
+                                    tint = brand.primaryContent
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showStockOverflowMenu,
+                                onDismissRequest = { showStockOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.stock_menu_import_products), fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null, tint = brand.accent) },
+                                    onClick = {
+                                        showStockOverflowMenu = false
+                                        showImportDialog = true
+                                    },
+                                    modifier = Modifier.testTag("stock_menu_import_products")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.stock_menu_download_template)) },
+                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = brand.primaryContent) },
+                                    onClick = {
+                                        showStockOverflowMenu = false
+                                        shareImportCsvFile(
+                                            context = context,
+                                            fileName = "plantilla_productos_kazita.csv",
+                                            csvBytes = buildImportTemplateCsv(),
+                                            chooserTitle = context.getString(R.string.import_template_chooser)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("stock_menu_download_template")
+                                )
+                                if (activeImportUndoRecord != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.stock_menu_undo_import),
+                                                color = brand.errorRed,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed) },
+                                        onClick = {
+                                            showStockOverflowMenu = false
+                                            showUndoImportConfirm = true
+                                        },
+                                        modifier = Modifier.testTag("stock_menu_undo_import")
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -539,6 +624,23 @@ fun StockManagementScreen(
                                     Text(
                                         text = stringResource(R.string.empty_products_cta),
                                         color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showImportDialog = true },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_products_import_button")
+                                ) {
+                                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.stock_menu_import_products),
+                                        color = brand.primaryContent,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -865,6 +967,98 @@ fun StockManagementScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showBulkDeleteConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        )
+    }
+
+    if (showImportDialog && isAdmin) {
+        ProductBulkImportDialog(
+            state = productImportState,
+            activeUndoRecord = activeImportUndoRecord,
+            isUndoing = isUndoingProductImport,
+            isPublishingCatalog = isPublishingCatalog,
+            onDismiss = {
+                viewModel.resetProductImportState()
+                showImportDialog = false
+            },
+            onPickFile = {
+                importFileLauncher.launch(arrayOf("*/*"))
+            },
+            onDownloadTemplate = {
+                shareImportCsvFile(
+                    context = context,
+                    fileName = "plantilla_productos_kazita.csv",
+                    csvBytes = buildImportTemplateCsv(),
+                    chooserTitle = context.getString(R.string.import_template_chooser)
+                )
+            },
+            onSelectSheet = viewModel::selectProductImportSheet,
+            onRemapColumn = viewModel::remapProductImportColumn,
+            onSelectMode = viewModel::setProductImportMode,
+            onToggleRowSelection = viewModel::toggleProductImportRowSelection,
+            onSelectAllValid = viewModel::setAllActionableImportRowsSelected,
+            onStartImport = { viewModel.executeProductImport() },
+            onResumeImport = { viewModel.resumeProductImport() },
+            onDownloadErrorRows = { headers, errorRows ->
+                shareImportCsvFile(
+                    context = context,
+                    fileName = "errores_importacion_kazita.csv",
+                    csvBytes = buildImportErrorsCsv(headers, errorRows),
+                    chooserTitle = context.getString(R.string.import_errors_chooser)
+                )
+            },
+            onPublishCatalog = { viewModel.publishCatalogSnapshotOnly() },
+            onRequestUndoImport = { showUndoImportConfirm = true },
+            onResetToPickAnother = { viewModel.resetProductImportState() }
+        )
+    }
+
+    val undoRecord = activeImportUndoRecord
+    if (showUndoImportConfirm && undoRecord != null && isAdmin) {
+        AlertDialog(
+            onDismissRequest = { if (!isUndoingProductImport) showUndoImportConfirm = false },
+            containerColor = brand.surface,
+            title = {
+                Text(
+                    text = stringResource(R.string.import_undo_confirm_title),
+                    fontWeight = FontWeight.Bold,
+                    color = brand.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.import_undo_confirm_body, undoRecord.createdCount),
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.undoLastProductImport()
+                        showUndoImportConfirm = false
+                    },
+                    enabled = !isUndoingProductImport,
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.errorRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_undo_product_import_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.import_undo_confirm_cta),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showUndoImportConfirm = false },
+                    enabled = !isUndoingProductImport,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Cancelar", color = brand.textMuted)

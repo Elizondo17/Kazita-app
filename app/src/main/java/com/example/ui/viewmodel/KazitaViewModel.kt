@@ -6,7 +6,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -48,8 +50,20 @@ import com.example.data.model.MemberInviteWhatsappPayload
 import com.example.data.model.PendingCleanupState
 import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
+import com.example.data.model.IMPORT_UNDO_WINDOW_MS
+import com.example.data.model.ImportRowAction
+import com.example.data.model.ImportRowSeverity
+import com.example.data.model.MAX_IMPORT_FILE_BYTES
 import com.example.data.model.PreOrderDepositDisposition
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.ProductImportChunk
+import com.example.data.model.ProductImportExecutionResult
+import com.example.data.model.ProductImportField
+import com.example.data.model.ProductImportMode
+import com.example.data.model.ProductImportPreparedItem
+import com.example.data.model.ProductImportRowPreview
+import com.example.data.model.ProductImportSessionState
+import com.example.data.model.ProductImportUndoRecord
 import com.example.data.model.ProductOffer
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSnapshot
@@ -82,12 +96,14 @@ import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.WhatsNewParser
 import com.example.data.model.WhatsNewPresentation
 import com.example.data.model.WhatsNewVersion
+import com.example.data.model.autoMapImportColumns
 import com.example.data.model.buildBlockedStoreWhatsappUrl
 import com.example.data.model.buildCleanupAuditSummary
 import com.example.data.model.buildDailyClosingWhatsappText
 import com.example.data.model.buildPaymentReminderWhatsappUrl
 import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
+import com.example.data.model.buildProductImportChunks
 import com.example.data.model.buildWhatsNewPreviewPresentation
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.closingPeriodRangeMs
@@ -97,7 +113,9 @@ import com.example.data.model.computeCashRegisterBreakdown
 import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computeGettingStartedChecklist
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.countUnpublishedCatalogChanges
 import com.example.data.model.evaluateDiscountCodeForCart
+import com.example.data.model.evaluateProductImportPreview
 import com.example.data.model.evaluateWhatsNewPresentation
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.filterWhatsNewHistoryForRole
@@ -111,6 +129,8 @@ import com.example.data.model.isValidGoogleEmail
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.normalizeProductLookupKey
+import com.example.data.model.parseProductImportBytes
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
@@ -281,6 +301,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingCleanupState = MutableStateFlow<PendingCleanupState>(PendingCleanupState.Idle)
     val pendingCleanupState: StateFlow<PendingCleanupState> = _pendingCleanupState.asStateFlow()
 
+    private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
+
+    private val _productImportState = MutableStateFlow<ProductImportSessionState>(ProductImportSessionState.Idle)
+    val productImportState: StateFlow<ProductImportSessionState> = _productImportState.asStateFlow()
+
+    private val _importUndoRefreshTick = MutableStateFlow(0)
+    val activeStoreImportUndoRecord: StateFlow<ProductImportUndoRecord?> =
+        combine(_sessionUser, _clockTickMs, _importUndoRefreshTick) { user, _, _ ->
+            val storeId = user?.activeStoreId.orEmpty()
+            if (user == null || !user.role.isStoreManager || storeId.isBlank()) {
+                null
+            } else {
+                localStore.loadProductImportUndoRecord(storeId)
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _isUndoingProductImport = MutableStateFlow(false)
+    val isUndoingProductImport: StateFlow<Boolean> = _isUndoingProductImport.asStateFlow()
+
     private val _solicitudRetryState = MutableStateFlow<SolicitudActionRetryState>(SolicitudActionRetryState.Idle)
     val solicitudRetryState: StateFlow<SolicitudActionRetryState> = _solicitudRetryState.asStateFlow()
 
@@ -383,8 +422,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     internal var installedVersionOverrideForTesting: Pair<Int, String>? = null
     internal var whatsNewVersionsOverrideForTesting: List<WhatsNewVersion>? = null
-
-    private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
     private var cloudListenersJob: Job? = null
     private var storeSubcollectionsJob: Job? = null
@@ -8090,5 +8127,636 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             returnStockToInventory = failed.returnStockToInventory
         )
     }
+
+    // ==================== IMPORTACIÓN MASIVA DESDE EXCEL (.xlsx) O CSV ====================
+
+    fun resetProductImportState() {
+        _productImportState.value = ProductImportSessionState.Idle
+    }
+
+    fun loadProductImportFromUri(uri: Uri) {
+        val user = _sessionUser.value ?: return
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños, administradores o superusuarios pueden importar productos."
+            return
+        }
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+        var fileName = "archivo"
+        var declaredSize = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) fileName = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) declaredSize = c.getLong(sizeIdx)
+                }
+            }
+        }
+        val mimeType = resolver.getType(uri).orEmpty()
+        if (declaredSize > MAX_IMPORT_FILE_BYTES) {
+            _productImportState.value = ProductImportSessionState.LoadError(
+                "El archivo pesa más de 5 MB. Dividilo en archivos más chicos para poder importarlo."
+            )
+            return
+        }
+        _productImportState.value = ProductImportSessionState.Parsing(fileName)
+        viewModelScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val input = resolver.openInputStream(uri)
+                        ?: throw IllegalStateException("No se pudo abrir el archivo seleccionado.")
+                    input.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_IMPORT_FILE_BYTES) {
+                                throw IllegalArgumentException("El archivo supera el límite máximo de 5 MB.")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }
+            }
+            if (readResult.isFailure) {
+                _productImportState.value = ProductImportSessionState.LoadError(
+                    readResult.exceptionOrNull()?.message ?: "No se pudo leer el archivo."
+                )
+                return@launch
+            }
+            loadProductImportFromBytes(
+                bytes = readResult.getOrThrow(),
+                fileName = fileName,
+                mimeType = mimeType
+            )
+        }
+    }
+
+    fun loadProductImportFromBytes(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños, administradores o superusuarios pueden importar productos."
+            return false
+        }
+        val parsed = parseProductImportBytes(bytes, fileName, mimeType)
+        if (parsed.isFailure) {
+            _productImportState.value = ProductImportSessionState.LoadError(
+                parsed.exceptionOrNull()?.message ?: "No se pudo procesar el archivo."
+            )
+            return false
+        }
+        val workbook = parsed.getOrThrow()
+        val firstSheet = workbook.sheets.first()
+        val mapping = autoMapImportColumns(firstSheet.headers)
+        val mode = ProductImportMode.CREATE_AND_UPDATE
+        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val storeProducts = _products.value.filter { it.storeId == store.id }
+        val preview = evaluateProductImportPreview(
+            sheet = firstSheet,
+            columnMapping = mapping,
+            mode = mode,
+            existingProducts = storeProducts,
+            callerIsOwner = callerIsOwner
+        )
+        val defaultSelected = preview.rows
+            .filter { it.defaultSelected }
+            .map { it.rowNumber }
+            .toSet()
+        _productImportState.value = ProductImportSessionState.Ready(
+            workbook = workbook,
+            selectedSheetIndex = 0,
+            columnMapping = mapping,
+            mode = mode,
+            preview = preview,
+            selectedRowNumbers = defaultSelected
+        )
+        return true
+    }
+
+    fun selectProductImportSheet(sheetIndex: Int) {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return
+        val user = _sessionUser.value ?: return
+        val storeId = user.activeStoreId
+        val safeIdx = sheetIndex.coerceIn(0, ready.workbook.sheets.lastIndex)
+        if (safeIdx == ready.selectedSheetIndex) return
+        val sheet = ready.workbook.sheets[safeIdx]
+        val mapping = autoMapImportColumns(sheet.headers)
+        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val preview = evaluateProductImportPreview(
+            sheet = sheet,
+            columnMapping = mapping,
+            mode = ready.mode,
+            existingProducts = _products.value.filter { it.storeId == storeId },
+            callerIsOwner = callerIsOwner
+        )
+        _productImportState.value = ready.copy(
+            selectedSheetIndex = safeIdx,
+            columnMapping = mapping,
+            preview = preview,
+            selectedRowNumbers = preview.rows.filter { it.defaultSelected }.map { it.rowNumber }.toSet()
+        )
+    }
+
+    fun remapProductImportColumn(columnIndex: Int, newField: ProductImportField) {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return
+        val user = _sessionUser.value ?: return
+        val storeId = user.activeStoreId
+        val updatedMap = ready.columnMapping.toMutableMap()
+        if (newField != ProductImportField.IGNORE) {
+            updatedMap.entries.filter { it.key != columnIndex && it.value == newField }.forEach {
+                updatedMap[it.key] = ProductImportField.IGNORE
+            }
+        }
+        updatedMap[columnIndex] = newField
+        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val preview = evaluateProductImportPreview(
+            sheet = ready.currentSheet,
+            columnMapping = updatedMap,
+            mode = ready.mode,
+            existingProducts = _products.value.filter { it.storeId == storeId },
+            callerIsOwner = callerIsOwner
+        )
+        _productImportState.value = ready.copy(
+            columnMapping = updatedMap,
+            preview = preview,
+            selectedRowNumbers = preview.rows.filter { it.defaultSelected }.map { it.rowNumber }.toSet()
+        )
+    }
+
+    fun setProductImportMode(mode: ProductImportMode) {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return
+        val user = _sessionUser.value ?: return
+        val storeId = user.activeStoreId
+        if (ready.mode == mode) return
+        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val preview = evaluateProductImportPreview(
+            sheet = ready.currentSheet,
+            columnMapping = ready.columnMapping,
+            mode = mode,
+            existingProducts = _products.value.filter { it.storeId == storeId },
+            callerIsOwner = callerIsOwner
+        )
+        _productImportState.value = ready.copy(
+            mode = mode,
+            preview = preview,
+            selectedRowNumbers = preview.rows.filter { it.defaultSelected }.map { it.rowNumber }.toSet()
+        )
+    }
+
+    fun toggleProductImportRowSelection(rowNumber: Int) {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return
+        val row = ready.preview.rows.firstOrNull { it.rowNumber == rowNumber } ?: return
+        if (row.severity == ImportRowSeverity.ERROR || row.action == ImportRowAction.SKIP) return
+        val next = ready.selectedRowNumbers.toMutableSet()
+        if (rowNumber in next) next.remove(rowNumber) else next.add(rowNumber)
+        _productImportState.value = ready.copy(selectedRowNumbers = next)
+    }
+
+    fun setAllActionableImportRowsSelected(selected: Boolean) {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return
+        val next = if (selected) {
+            ready.preview.rows
+                .filter { it.severity != ImportRowSeverity.ERROR && it.action != ImportRowAction.SKIP }
+                .map { it.rowNumber }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        _productImportState.value = ready.copy(selectedRowNumbers = next)
+    }
+
+    fun executeProductImport(): Boolean {
+        val ready = _productImportState.value as? ProductImportSessionState.Ready ?: return false
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños, administradores o superusuarios pueden importar productos."
+            return false
+        }
+        val callerIsOwner = user.role == KazitaRole.OWNER || user.role == KazitaRole.SUPERUSER
+        val storeProductsById = _products.value
+            .filter { it.storeId == store.id }
+            .associateBy { it.id }
+
+        val importId = "imp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val selectedActionableRows = ready.preview.rows.filter { row ->
+            row.rowNumber in ready.selectedRowNumbers &&
+                row.severity != ImportRowSeverity.ERROR &&
+                (row.action == ImportRowAction.CREATE || row.action == ImportRowAction.UPDATE)
+        }
+        if (selectedActionableRows.isEmpty()) {
+            _actionFeedback.value = "No hay filas válidas seleccionadas para importar."
+            return false
+        }
+
+        // Coalesce repeated normalized names within the same file to prevent duplicate products
+        val coalescedByNormName = linkedMapOf<String, ProductImportPreparedItem>()
+        val nowMs = System.currentTimeMillis()
+        selectedActionableRows.forEach { row ->
+            val normName = normalizeProductLookupKey(row.parsed.name)
+            val priorPlanned = coalescedByNormName[normName]
+            val existing = priorPlanned?.product ?: row.matchedProductId?.let { storeProductsById[it] }
+            val isTrulyNew = existing == null || (priorPlanned != null && priorPlanned.isNew)
+            val resolvedId = priorPlanned?.product?.id
+                ?: existing?.id
+                ?: "prod_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+            val resolvedCommission = existing?.commission ?: SellerCommission()
+            val cleanUnitCost = row.parsed.unitCost.coerceAtLeast(0.0)
+            val cleanStock = row.parsed.stock.coerceAtLeast(0)
+            val cleanMinStock = row.parsed.minStock.coerceAtLeast(0)
+            val resolvedProfit = KazitaProduct(
+                unitCost = cleanUnitCost,
+                commission = resolvedCommission,
+                fixedSellerProfit = existing?.fixedSellerProfit ?: 0.0
+            ).effectiveSellerProfitPerUnit()
+
+            val targetAllowPreOrder = if (callerIsOwner) {
+                row.parsed.allowPreOrderWithoutStock
+            } else {
+                existing?.allowPreOrderWithoutStock ?: false
+            }
+
+            val mergedProduct = if (isTrulyNew) {
+                KazitaProduct(
+                    id = resolvedId,
+                    storeId = store.id,
+                    name = row.parsed.name.trim().take(80),
+                    category = row.parsed.category.trim().take(40).ifBlank { "General" },
+                    photoUrl = row.parsed.photoUrl.trim().take(600),
+                    detectedColors = emptyList(),
+                    stock = cleanStock,
+                    minStock = cleanMinStock,
+                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                    unitCost = cleanUnitCost,
+                    fixedSellerProfit = resolvedProfit,
+                    visible = row.parsed.visible,
+                    allowPreOrderWithoutStock = targetAllowPreOrder,
+                    preOrderDepositAmount = 0.0,
+                    lowStockAlertSent = false,
+                    active = true,
+                    updatedAtMs = nowMs,
+                    inStock = cleanStock > 0,
+                    commission = resolvedCommission,
+                    offer = null,
+                    importId = importId
+                )
+            } else if (ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES && existing != null) {
+                existing.copy(
+                    stock = cleanStock,
+                    inStock = cleanStock > 0,
+                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                    unitCost = cleanUnitCost,
+                    fixedSellerProfit = resolvedProfit,
+                    lowStockAlertSent = if (cleanStock > existing.minStock) false else existing.lowStockAlertSent,
+                    updatedAtMs = nowMs
+                )
+            } else if (existing != null) {
+                existing.copy(
+                    name = row.parsed.name.trim().take(80),
+                    category = row.parsed.category.trim().take(40).ifBlank { existing.category.ifBlank { "General" } },
+                    photoUrl = row.parsed.photoUrl.trim().take(600).ifBlank { existing.photoUrl },
+                    stock = cleanStock,
+                    inStock = cleanStock > 0,
+                    minStock = cleanMinStock,
+                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                    unitCost = cleanUnitCost,
+                    fixedSellerProfit = resolvedProfit,
+                    visible = row.parsed.visible,
+                    allowPreOrderWithoutStock = targetAllowPreOrder,
+                    lowStockAlertSent = if (cleanStock > cleanMinStock) false else existing.lowStockAlertSent,
+                    updatedAtMs = nowMs
+                )
+            } else {
+                return@forEach
+            }
+
+            coalescedByNormName[normName] = ProductImportPreparedItem(
+                rowNumber = row.rowNumber,
+                product = mergedProduct,
+                isNew = isTrulyNew,
+                updateStockAndPricesOnly = !isTrulyNew && ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES
+            )
+        }
+
+        val preparedItems = coalescedByNormName.values.toList()
+        val chunks = buildProductImportChunks(preparedItems)
+        if (chunks.isEmpty()) {
+            _actionFeedback.value = "No se generaron elementos para importar."
+            return false
+        }
+
+        val errorRows = ready.preview.rows.filter { it.severity == ImportRowSeverity.ERROR }
+        val skippedCount = ready.preview.rows.count {
+            it.severity != ImportRowSeverity.ERROR && it.rowNumber !in ready.selectedRowNumbers
+        }
+
+        return runProductImportChunks(
+            storeId = store.id,
+            isCloudAuthenticated = user.isCloudAuthenticated,
+            actorEmail = user.email,
+            importId = importId,
+            totalPlannedCount = preparedItems.size,
+            completedSoFarCount = 0,
+            totalBatches = chunks.size,
+            pendingChunks = chunks,
+            accumulatedCreatedIds = emptyList(),
+            accumulatedCreatedCount = 0,
+            accumulatedUpdatedCount = 0,
+            skippedCount = skippedCount,
+            errorRows = errorRows,
+            headers = ready.currentSheet.headers
+        )
+    }
+
+    fun resumeProductImport(): Boolean {
+        val paused = _productImportState.value as? ProductImportSessionState.PausedWithError ?: return false
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) return false
+        return runProductImportChunks(
+            storeId = store.id,
+            isCloudAuthenticated = user.isCloudAuthenticated,
+            actorEmail = user.email,
+            importId = paused.importId,
+            totalPlannedCount = paused.totalCount,
+            completedSoFarCount = paused.completedCount,
+            totalBatches = paused.totalBatches,
+            pendingChunks = paused.pendingChunks,
+            accumulatedCreatedIds = paused.accumulatedCreatedIds,
+            accumulatedCreatedCount = paused.accumulatedCreatedCount,
+            accumulatedUpdatedCount = paused.accumulatedUpdatedCount,
+            skippedCount = paused.skippedCount,
+            errorRows = paused.errorRows,
+            headers = paused.headers
+        )
+    }
+
+    private fun runProductImportChunks(
+        storeId: String,
+        isCloudAuthenticated: Boolean,
+        actorEmail: String,
+        importId: String,
+        totalPlannedCount: Int,
+        completedSoFarCount: Int,
+        totalBatches: Int,
+        pendingChunks: List<ProductImportChunk>,
+        accumulatedCreatedIds: List<String>,
+        accumulatedCreatedCount: Int,
+        accumulatedUpdatedCount: Int,
+        skippedCount: Int,
+        errorRows: List<ProductImportRowPreview>,
+        headers: List<String>
+    ): Boolean {
+        _productImportState.value = ProductImportSessionState.Running(
+            processedCount = completedSoFarCount,
+            totalCount = totalPlannedCount,
+            currentBatch = pendingChunks.firstOrNull()?.chunkIndex ?: 0,
+            totalBatches = totalBatches
+        )
+
+        fun applyCommittedChunkLocally(chunk: ProductImportChunk) {
+            val byId = _products.value.associateBy { it.id }.toMutableMap()
+            chunk.items.forEach { item ->
+                byId[item.product.id] = item.product
+            }
+            val orderedNew = chunk.items.filter { it.isNew }.map { it.product }
+            val existingIds = _products.value.map { it.id }.toSet()
+            val updatedExisting = _products.value.map { byId[it.id] ?: it }
+            val brandNewToPrepend = orderedNew.filter { it.id !in existingIds }.reversed()
+            _products.value = brandNewToPrepend + updatedExisting
+            persistLocal()
+        }
+
+        fun finalizeSuccess(
+            createdIds: List<String>,
+            createdCount: Int,
+            updatedCount: Int
+        ) {
+            val now = System.currentTimeMillis()
+            val undoRecord = if (createdIds.isNotEmpty()) {
+                ProductImportUndoRecord(
+                    importId = importId,
+                    storeId = storeId,
+                    createdProductIds = createdIds.distinct(),
+                    createdAtMs = now,
+                    expiresAtMs = now + IMPORT_UNDO_WINDOW_MS,
+                    createdCount = createdCount
+                ).also {
+                    localStore.saveProductImportUndoRecord(it)
+                    _importUndoRefreshTick.value += 1
+                }
+            } else null
+
+            val storeProducts = _products.value.filter { it.storeId == storeId }
+            val snapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == storeId }
+            val unpublishedCount = countUnpublishedCatalogChanges(storeProducts, snapshot, now)
+
+            emitStoreAudit(
+                storeId,
+                "PRODUCTS_BULK_IMPORTED",
+                importId,
+                "Importación ($importId): $createdCount creados, $updatedCount actualizados, $skippedCount omitidos por $actorEmail."
+            )
+
+            _productImportState.value = ProductImportSessionState.Completed(
+                result = ProductImportExecutionResult(
+                    importId = importId,
+                    createdCount = createdCount,
+                    updatedCount = updatedCount,
+                    skippedCount = skippedCount,
+                    errorRows = errorRows,
+                    createdProductIds = createdIds.distinct(),
+                    unpublishedHintCount = unpublishedCount,
+                    undoRecord = undoRecord
+                ),
+                headers = headers
+            )
+            _actionFeedback.value = "Importación lista: $createdCount creados y $updatedCount actualizados."
+        }
+
+        viewModelScope.launch {
+            var runningCompletedCount = completedSoFarCount
+            val createdIdsMutable = accumulatedCreatedIds.toMutableList()
+            var createdCount = accumulatedCreatedCount
+            var updatedCount = accumulatedUpdatedCount
+
+            for ((offset, chunk) in pendingChunks.withIndex()) {
+                _productImportState.value = ProductImportSessionState.Running(
+                    processedCount = runningCompletedCount,
+                    totalCount = totalPlannedCount,
+                    currentBatch = chunk.chunkIndex + 1,
+                    totalBatches = totalBatches
+                )
+
+                if (isCloudAuthenticated) {
+                    val res = cloudRepo.importProductsChunkBatch(storeId, chunk)
+                    if (res.isFailure) {
+                        val errMsg = res.exceptionOrNull()?.message
+                            ?: "Error al guardar el lote ${chunk.chunkIndex + 1}/$totalBatches en Firestore."
+                        if (createdIdsMutable.isNotEmpty()) {
+                            val now = System.currentTimeMillis()
+                            localStore.saveProductImportUndoRecord(
+                                ProductImportUndoRecord(
+                                    importId = importId,
+                                    storeId = storeId,
+                                    createdProductIds = createdIdsMutable.distinct(),
+                                    createdAtMs = now,
+                                    expiresAtMs = now + IMPORT_UNDO_WINDOW_MS,
+                                    createdCount = createdCount
+                                )
+                            )
+                            _importUndoRefreshTick.value += 1
+                        }
+                        _productImportState.value = ProductImportSessionState.PausedWithError(
+                            errorMessage = errMsg,
+                            failedBatchIndex = chunk.chunkIndex,
+                            totalBatches = totalBatches,
+                            completedCount = runningCompletedCount,
+                            totalCount = totalPlannedCount,
+                            pendingChunks = pendingChunks.drop(offset),
+                            accumulatedCreatedIds = createdIdsMutable.toList(),
+                            accumulatedCreatedCount = createdCount,
+                            accumulatedUpdatedCount = updatedCount,
+                            skippedCount = skippedCount,
+                            errorRows = errorRows,
+                            headers = headers,
+                            importId = importId
+                        )
+                        _actionFeedback.value = errMsg
+                        return@launch
+                    }
+                }
+
+                applyCommittedChunkLocally(chunk)
+                runningCompletedCount += chunk.items.size
+                chunk.items.forEach { item ->
+                    if (item.isNew) {
+                        createdCount++
+                        createdIdsMutable += item.product.id
+                    } else {
+                        updatedCount++
+                    }
+                }
+            }
+
+            finalizeSuccess(
+                createdIds = createdIdsMutable.toList(),
+                createdCount = createdCount,
+                updatedCount = updatedCount
+            )
+        }
+        return true
+    }
+
+    fun undoLastProductImport(): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños, administradores o superusuarios pueden deshacer importaciones."
+            return false
+        }
+        val undoRecord = localStore.loadProductImportUndoRecord(store.id) ?: run {
+            _importUndoRefreshTick.value += 1
+            _actionFeedback.value = "No hay una importación reciente dentro de las últimas 24 hs para deshacer."
+            return false
+        }
+        if (_isUndoingProductImport.value) return false
+        _isUndoingProductImport.value = true
+
+        viewModelScope.launch {
+            try {
+                val candidateSet = undoRecord.createdProductIds.toSet()
+                val localUsedIds = mutableSetOf<String>()
+                _sales.value.filter { it.storeId == store.id }.forEach { sale ->
+                    sale.resolvedLineItems().forEach { line ->
+                        if (line.productId.isNotBlank() && line.productId in candidateSet) {
+                            localUsedIds += line.productId
+                        }
+                    }
+                }
+                _preOrders.value.filter { it.storeId == store.id }.forEach { po ->
+                    if (po.productId.isNotBlank() && po.productId in candidateSet) {
+                        localUsedIds += po.productId
+                    }
+                }
+                _failedOfflineSales.value.filter { it.storeId == store.id }.forEach { off ->
+                    off.lines.forEach { line ->
+                        if (line.productId.isNotBlank() && line.productId in candidateSet) {
+                            localUsedIds += line.productId
+                        }
+                    }
+                }
+
+                val cloudUsedIds = if (user.isCloudAuthenticated) {
+                    val cloudCheck = cloudRepo.findProductIdsUsedInCloudSalesOrPreOrders(store.id, candidateSet)
+                    if (cloudCheck.isFailure) {
+                        _actionFeedback.value = cloudCheck.exceptionOrNull()?.message
+                            ?: "No se pudo verificar si los productos tienen ventas antes de deshacer."
+                        return@launch
+                    }
+                    cloudCheck.getOrThrow()
+                } else emptySet()
+
+                val allUsedIds = localUsedIds + cloudUsedIds
+                val deletableIds = undoRecord.createdProductIds.filter { it !in allUsedIds }
+                val protectedCount = undoRecord.createdProductIds.size - deletableIds.size
+
+                if (deletableIds.isEmpty()) {
+                    localStore.clearProductImportUndoRecord(store.id)
+                    _importUndoRefreshTick.value += 1
+                    _actionFeedback.value = "No se eliminó ningún producto porque todos ya tienen ventas o encargos registrados."
+                    return@launch
+                }
+
+                if (user.isCloudAuthenticated) {
+                    val delRes = cloudRepo.deleteProductsBatchInChunks(store.id, deletableIds)
+                    if (delRes.isFailure) {
+                        _actionFeedback.value = delRes.exceptionOrNull()?.message
+                            ?: "Falló al eliminar productos importados en Firestore."
+                        return@launch
+                    }
+                }
+
+                val deletableSet = deletableIds.toSet()
+                _products.value = _products.value.filterNot { it.storeId == store.id && it.id in deletableSet }
+                persistLocal()
+                localStore.clearProductImportUndoRecord(store.id)
+                _importUndoRefreshTick.value += 1
+
+                if (_productImportState.value is ProductImportSessionState.Completed) {
+                    _productImportState.value = ProductImportSessionState.Idle
+                }
+
+                emitStoreAudit(
+                    store.id,
+                    "PRODUCTS_IMPORT_UNDONE",
+                    undoRecord.importId,
+                    "Importación deshecha (${undoRecord.importId}): ${deletableIds.size} eliminados, $protectedCount conservados por ventas/encargos."
+                )
+
+                _actionFeedback.value = if (protectedCount > 0) {
+                    "Se eliminaron ${deletableIds.size} productos creados. $protectedCount se conservaron porque ya tenían ventas o encargos."
+                } else {
+                    "Importación deshecha: se eliminaron ${deletableIds.size} productos creados."
+                }
+            } finally {
+                _isUndoingProductImport.value = false
+            }
+        }
+        return true
+    }
 }
+
 

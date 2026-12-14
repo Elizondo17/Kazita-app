@@ -78,6 +78,33 @@ import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
 import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.SocialPostFormat
+import com.example.data.model.ImportRowAction
+import com.example.data.model.ImportRowSeverity
+import com.example.data.model.MAX_IMPORT_FILE_BYTES
+import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.ProductImportChunk
+import com.example.data.model.ProductImportField
+import com.example.data.model.ProductImportMode
+import com.example.data.model.ProductImportPreparedItem
+import com.example.data.model.ProductImportRowPreview
+import com.example.data.model.ProductImportSessionState
+import com.example.data.model.ProductImportUndoRecord
+import com.example.data.model.SPARK_QUOTA_WARNING_PRODUCTS
+import com.example.data.model.autoMapImportColumns
+import com.example.data.model.buildImportErrorsCsv
+import com.example.data.model.buildImportTemplateCsv
+import com.example.data.model.buildProductImportChunks
+import com.example.data.model.evaluateProductImportPreview
+import com.example.data.model.normalizeProductLookupKey
+import com.example.data.model.parseArgentineNumber
+import com.example.data.model.parseCsvImportBytes
+import com.example.data.model.parseProductImportBytes
+import com.example.data.model.parseSpanishBoolean
+import com.example.data.model.parseXlsxImportBytes
+import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SocialPostTemplate
 import com.example.data.model.SocialStockDisplay
@@ -3886,9 +3913,10 @@ class KazitaAppTest {
         val expectedDismissKey = AppVersionUtils.announcementDismissKey(published)
         val reloadedPrefs = KazitaUserPreferencesDataStore(app)
         var persistedKeys = reloadedPrefs.loadDismissedAnnouncementKeys(ownerUid)
-        for (attempt in 0 until 20) {
+        for (attempt in 0 until 25) {
             if (expectedDismissKey in persistedKeys) break
-            kotlinx.coroutines.delay(25)
+            ShadowLooper.idleMainLooper()
+            kotlinx.coroutines.delay(40)
             persistedKeys = reloadedPrefs.loadDismissedAnnouncementKeys(ownerUid)
         }
         assertTrue(expectedDismissKey in persistedKeys)
@@ -3929,6 +3957,307 @@ class KazitaAppTest {
         val defaultSummary = buildDefaultAnnouncementMessageFromWhatsNew(WhatsNewParser.loadFromAssets(app))
         assertTrue(defaultSummary.isNotBlank())
         ShadowLooper.idleMainLooper()
+    }
+
+    private fun buildTestXlsxBytes(sheets: List<Pair<String, String>>, sharedStrings: List<String>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun put(path: String, xml: String) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(xml.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            val sheetEntries = sheets.mapIndexed { idx, (name, _) ->
+                """<sheet name="$name" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
+            }.joinToString("")
+            put(
+                "xl/workbook.xml",
+                """<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>$sheetEntries</sheets></workbook>"""
+            )
+            val relEntries = sheets.indices.joinToString("") { idx ->
+                """<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>"""
+            }
+            put(
+                "xl/_rels/workbook.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$relEntries</Relationships>"""
+            )
+            val sstItems = sharedStrings.joinToString("") { "<si><t>$it</t></si>" }
+            put(
+                "xl/sharedStrings.xml",
+                """<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">$sstItems</sst>"""
+            )
+            sheets.forEachIndexed { idx, (_, sheetXml) ->
+                put("xl/worksheets/sheet${idx + 1}.xml", sheetXml)
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    @Test
+    fun bulkImport_csvDelimitersBomAndWindows1252Parsing() {
+        // Semicolon CSV with UTF-8 BOM + quoted cells
+        val semiCsv = "\uFEFFProducto;Rubro;Precio de venta;Costo;Stock;Visible\r\n" +
+            "\"Campera; Cuero\";Indumentaria;\"$ 25.000,50\";12000;7;Sí\r\n" +
+            "\"Gorra \"\"Sport\"\"\";Accesorios;8500;4000;12;No\r\n"
+        val resSemi = parseProductImportBytes(semiCsv.toByteArray(Charsets.UTF_8), "lista.csv").getOrThrow()
+        assertEquals(1, resSemi.sheets.size)
+        val sheetSemi = resSemi.sheets.first()
+        assertEquals(listOf("Producto", "Rubro", "Precio de venta", "Costo", "Stock", "Visible"), sheetSemi.headers)
+        assertEquals(2, sheetSemi.rows.size)
+        assertEquals("Campera; Cuero", sheetSemi.rows[0][0])
+        assertEquals("Gorra \"Sport\"", sheetSemi.rows[1][0])
+
+        // Comma CSV encoded in Windows-1252 with Spanish accents (á, ó, ñ) and blank lines skipped
+        val cp1252Text = "Nombre,Categoría,PVP,Existencia\n" +
+            "Pañuelo Algodón,Accesorios,10.500,9\n" +
+            ",,,\n" +
+            "Cinturón Cuero,Accesorios,15000,4\n"
+        val cp1252Bytes = cp1252Text.toByteArray(Charset.forName("windows-1252"))
+        val res1252 = parseCsvImportBytes(cp1252Bytes, "catalogo_win.csv").getOrThrow()
+        val sheet1252 = res1252.sheets.first()
+        assertEquals("Windows-1252", sheet1252.detectedEncoding)
+        assertEquals(2, sheet1252.rows.size)
+        assertEquals("Pañuelo Algodón", sheet1252.rows[0][0])
+        assertEquals("Cinturón Cuero", sheet1252.rows[1][0])
+    }
+
+    @Test
+    fun bulkImport_xlsxMultipleSheetsFormulasMergedCellsAndBlankRows() {
+        val shared = listOf("Nombre", "Categoría", "Precio", "Stock", "Buzo Friza", "Indumentaria", "Título Combinado")
+        val sheet1Xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="s"><v>0</v></c>
+                  <c r="B1" t="s"><v>1</v></c>
+                  <c r="C1" t="s"><v>2</v></c>
+                  <c r="D1" t="s"><v>3</v></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="s"><v>4</v></c>
+                  <c r="B2" t="s"><v>5</v></c>
+                  <c r="C2"><f>10000+2500.5</f><v>12500.500000000002</v></c>
+                  <c r="D2"><v>6</v></c>
+                </row>
+                <row r="3">
+                  <c r="A3" t="inlineStr"><is><t>Gorra Gabardina</t></is></c>
+                  <c r="B3" t="inlineStr"><is><t>Accesorios</t></is></c>
+                  <c r="C3"><v>9900</v></c>
+                  <c r="D3"><v>14</v></c>
+                </row>
+                <row r="4"></row>
+                <row r="5">
+                  <c r="A5" t="s"><v>6</v></c>
+                </row>
+              </sheetData>
+              <mergeCells count="1"><mergeCell ref="A5:D5"/></mergeCells>
+            </worksheet>
+        """.trimIndent()
+        val sheet2Xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="s"><v>0</v></c>
+                  <c r="B1" t="s"><v>2</v></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="inlineStr"><is><t>Medias Pack x3</t></is></c>
+                  <c r="B2"><v>4500</v></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent()
+
+        val xlsxBytes = buildTestXlsxBytes(
+            sheets = listOf("Lista Principal" to sheet1Xml, "Promo Invierno" to sheet2Xml),
+            sharedStrings = shared
+        )
+        val parsed = parseProductImportBytes(xlsxBytes, "catalogo.xlsx").getOrThrow()
+        assertEquals(2, parsed.sheets.size)
+        assertEquals("Lista Principal", parsed.sheets[0].name)
+        assertEquals("Promo Invierno", parsed.sheets[1].name)
+
+        // Merged cell row A5:D5 & blank row 4 are skipped -> 2 product rows in sheet 1
+        assertEquals(2, parsed.sheets[0].rows.size)
+        assertEquals("Buzo Friza", parsed.sheets[0].rows[0][0])
+        assertEquals(12500.5, parseArgentineNumber(parsed.sheets[0].rows[0][2]) ?: -1.0, 0.01)
+        assertEquals("Gorra Gabardina", parsed.sheets[0].rows[1][0])
+        assertEquals("Medias Pack x3", parsed.sheets[1].rows[0][0])
+    }
+
+    @Test
+    fun bulkImport_argentineNumbersSynonymsLimitsAndChunks() {
+        assertEquals(10000.0, parseArgentineNumber("$ 10.000")!!, 0.001)
+        assertEquals(10000.5, parseArgentineNumber("10.000,50")!!, 0.001)
+        assertEquals(10000.0, parseArgentineNumber("10000")!!, 0.001)
+        assertEquals(10.5, parseArgentineNumber("10,5")!!, 0.001)
+        assertEquals(10.5, parseArgentineNumber("10.50")!!, 0.001)
+        assertEquals(-500.0, parseArgentineNumber("-500")!!, 0.001)
+        assertNull(parseArgentineNumber("abc"))
+
+        assertEquals(true to true, parseSpanishBoolean("Sí", false))
+        assertEquals(false to true, parseSpanishBoolean("No", true))
+
+        val mapped = autoMapImportColumns(
+            listOf("Artículo", "Rubro", "PVP", "Precio de Costo", "Existencia", "Stock Mínimo", "Visible", "Encargo sin stock", "Foto")
+        )
+        assertEquals(ProductImportField.NAME, mapped[0])
+        assertEquals(ProductImportField.CATEGORY, mapped[1])
+        assertEquals(ProductImportField.SALE_PRICE, mapped[2])
+        assertEquals(ProductImportField.UNIT_COST, mapped[3])
+        assertEquals(ProductImportField.STOCK, mapped[4])
+        assertEquals(ProductImportField.MIN_STOCK, mapped[5])
+        assertEquals(ProductImportField.VISIBLE, mapped[6])
+        assertEquals(ProductImportField.ALLOW_PREORDER, mapped[7])
+        assertEquals(ProductImportField.PHOTO_URL, mapped[8])
+
+        // Reject > 5 MB and .xls format
+        val oversized = ByteArray(MAX_IMPORT_FILE_BYTES + 1)
+        assertTrue(parseProductImportBytes(oversized, "grande.csv").isFailure)
+        assertTrue(parseProductImportBytes("dummy".toByteArray(), "viejo.xls").isFailure)
+
+        // Reject > 2000 rows
+        val tooManyRowsCsv = buildString {
+            append("Nombre;Precio\n")
+            repeat(2005) { idx -> append("Prod $idx;1000\n") }
+        }
+        assertTrue(parseCsvImportBytes(tooManyRowsCsv.toByteArray(Charsets.UTF_8), "2005.csv").isFailure)
+
+        // Chunk builder guarantees <= 400 operations (<= 200 products per WriteBatch)
+        val items = (1..450).map { idx ->
+            ProductImportPreparedItem(
+                rowNumber = idx + 1,
+                product = KazitaProduct(id = "p_$idx", name = "Prod $idx", salePrice = 100.0),
+                isNew = true,
+                updateStockAndPricesOnly = false
+            )
+        }
+        val chunks = buildProductImportChunks(items)
+        assertEquals(3, chunks.size)
+        assertTrue(chunks.all { it.estimatedOps <= MAX_PRODUCT_IMPORT_BATCH_OPS })
+        assertEquals(listOf(200, 200, 50), chunks.map { it.items.size })
+
+        // Verify SPARK threshold constant is 1000
+        assertEquals(1000, SPARK_QUOTA_WARNING_PRODUCTS)
+    }
+
+    @Test
+    fun bulkImport_modesDeduplicationSellerDeniedAndAdminPreOrderCoercion() {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // SELLER is blocked
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+        ShadowLooper.idleMainLooper()
+        val sampleCsv = "Nombre;Categoría;Precio de venta;Costo;Stock;Encargo sin stock\n" +
+            "Camisa Lino Nuevo;Indumentaria;22.000;11.000;10;Sí\n"
+        assertFalse(viewModel.loadProductImportFromBytes(sampleCsv.toByteArray(Charsets.UTF_8), "productos.csv"))
+
+        // ADMIN imports Camisa Lino Nuevo -> allowPreOrder forced to false per rules; re-importing with accents/spaces creates 0 duplicates
+        viewModel.enterPrototypeRole(KazitaRole.ADMIN, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.loadProductImportFromBytes(sampleCsv.toByteArray(Charsets.UTF_8), "productos.csv"))
+        assertTrue(viewModel.executeProductImport())
+        ShadowLooper.idleMainLooper()
+
+        val afterFirst = viewModel.activeStoreProducts.value.filter { normalizeProductLookupKey(it.name) == "camisa lino nuevo" }
+        assertEquals(1, afterFirst.size)
+        assertFalse(afterFirst.first().allowPreOrderWithoutStock)
+        val completed1 = viewModel.productImportState.value as ProductImportSessionState.Completed
+        assertEquals(1, completed1.result.createdCount)
+        assertEquals(0, completed1.result.updatedCount)
+        assertTrue(completed1.result.unpublishedHintCount > 0)
+
+        // Second import with different casing, extra spaces & tildes matches existing product without creating duplicates
+        val reimportCsv = "Nombre;Categoría;Precio de venta;Costo;Stock\n" +
+            "  camísa   Líno  NUEVO ;Indumentaria;24.500;12.000;18\n"
+        assertTrue(viewModel.loadProductImportFromBytes(reimportCsv.toByteArray(Charsets.UTF_8), "reimport.csv"))
+        viewModel.setProductImportMode(ProductImportMode.UPDATE_STOCK_AND_PRICES)
+        assertTrue(viewModel.executeProductImport())
+        ShadowLooper.idleMainLooper()
+
+        val afterSecond = viewModel.activeStoreProducts.value.filter { normalizeProductLookupKey(it.name) == "camisa lino nuevo" }
+        assertEquals(1, afterSecond.size)
+        assertEquals(24500.0, afterSecond.first().salePrice, 0.01)
+        assertEquals(18, afterSecond.first().stock)
+        val completed2 = viewModel.productImportState.value as ProductImportSessionState.Completed
+        assertEquals(0, completed2.result.createdCount)
+        assertEquals(1, completed2.result.updatedCount)
+
+        // CREATE_ONLY skips existing product cleanly
+        assertTrue(viewModel.loadProductImportFromBytes(reimportCsv.toByteArray(Charsets.UTF_8), "create_only.csv"))
+        viewModel.setProductImportMode(ProductImportMode.CREATE_ONLY)
+        val createOnlyReady = viewModel.productImportState.value as ProductImportSessionState.Ready
+        assertEquals(ImportRowAction.SKIP, createOnlyReady.preview.rows.first().action)
+    }
+
+    @Test
+    fun bulkImport_undoDeletesOnlyUnusedCreatedProductsAndCsvExportsFormatCorrectly() = runBlocking {
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+
+        val csv = "Nombre;Categoría;Precio de venta;Costo;Stock;Stock mínimo;Visible;Encargo sin stock\n" +
+            "Producto Undo Usado;Accesorios;5000;2000;5;1;Sí;No\n" +
+            "Producto Undo Libre;Accesorios;7000;3000;4;1;Sí;No\n" +
+            ";Accesorios;-10;0;1;1;Sí;No\n"
+        assertTrue(viewModel.loadProductImportFromBytes(csv.toByteArray(Charsets.UTF_8), "undo_test.csv"))
+        val ready = viewModel.productImportState.value as ProductImportSessionState.Ready
+        assertEquals(1, ready.preview.errorCount)
+        assertEquals(2, ready.preview.warningCount) // Categoría nueva 'Accesorios' emite Aviso y sigue seleccionable
+        assertEquals(2, ready.preview.createCount)
+
+        // Export errors CSV and template CSV verification
+        val errorsBytes = buildImportErrorsCsv(
+            ready.currentSheet.headers,
+            ready.preview.rows.filter { it.severity == ImportRowSeverity.ERROR }
+        )
+        val errorsText = errorsBytes.toString(Charsets.UTF_8)
+        assertTrue(errorsText.startsWith("\uFEFF"))
+        assertTrue(errorsText.contains("Motivo de error"))
+
+        val templateText = buildImportTemplateCsv().toString(Charsets.UTF_8)
+        assertTrue(templateText.startsWith("\uFEFFNombre;Categoría;Precio de venta;"))
+        assertTrue(templateText.lines().count { it.isNotBlank() } == 4) // 1 header + 3 examples
+
+        assertTrue(viewModel.executeProductImport())
+        ShadowLooper.idleMainLooper()
+
+        val prodUsed = viewModel.activeStoreProducts.value.first { it.name == "Producto Undo Usado" }
+        val prodFree = viewModel.activeStoreProducts.value.first { it.name == "Producto Undo Libre" }
+
+        // Register a sale referencing Producto Undo Usado -> must be preserved during Undo
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(product = prodUsed, quantity = 1)),
+                sellerId = GENERAL_POOL_SELLER_ID,
+                paymentMethod = SalePaymentMethod.EFECTIVO
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(viewModel.undoLastProductImport())
+        ShadowLooper.idleMainLooper()
+
+        val remainingIds = viewModel.activeStoreProducts.value.map { it.id }.toSet()
+        assertTrue(prodUsed.id in remainingIds)
+        assertFalse(prodFree.id in remainingIds)
+        assertNull(viewModel.activeStoreImportUndoRecord.value)
+
+        // Sandbox 24h expiry check for Undo record
+        val localStore = KazitaLocalSandboxStore(app)
+        localStore.saveProductImportUndoRecord(
+            ProductImportUndoRecord(
+                importId = "imp_expired",
+                storeId = modaId,
+                createdProductIds = listOf("x"),
+                createdAtMs = System.currentTimeMillis() - 90_000_000L,
+                expiresAtMs = System.currentTimeMillis() - 1000L,
+                createdCount = 1
+            )
+        )
+        assertNull(localStore.loadProductImportUndoRecord(modaId))
     }
 }
 

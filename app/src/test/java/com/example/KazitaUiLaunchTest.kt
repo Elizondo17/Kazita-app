@@ -1344,6 +1344,64 @@ class KazitaUiLaunchTest {
             vm.resetPrototypeSampleData()
         }
     }
+
+    @Test
+    fun bulkImport_stockMenuRoleGateAndPreviewDialogUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) SELLER on Stock cannot see overflow menu (⋮)
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SELLER, modaId, "mem_diego")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_stock").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stock_overflow_menu_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("empty_products_import_button").assertDoesNotExist()
+
+        // 2) OWNER on Stock sees overflow menu -> opens Import dialog -> loads CSV -> sees preview -> imports -> sees summary & catalog update CTA
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_stock").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stock_overflow_menu_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stock_menu_download_template").assertIsDisplayed()
+        composeRule.onNodeWithTag("stock_menu_import_products").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("product_bulk_import_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("import_pick_file_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("import_download_template_button").assertIsDisplayed()
+
+        val sampleCsv = "Nombre;Categoría;Precio de venta;Costo;Stock\n" +
+            "Buzo UI Importado;Indumentaria;29.000;14.000;5\n"
+        composeRule.runOnUiThread {
+            assertTrue(vm.loadProductImportFromBytes(sampleCsv.toByteArray(Charsets.UTF_8), "ui_test.csv"))
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("import_preview_row_2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("import_execute_button").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("import_completed_summary").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("import_unpublished_catalog_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("import_update_catalog_button").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("import_done_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)

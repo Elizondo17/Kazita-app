@@ -473,6 +473,7 @@ class KazitaLocalSandboxStore(context: Context) {
                             put("label", off.label)
                         })
                     }
+                    put("importId", p.importId)
                 })
             }
         })
@@ -871,7 +872,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 updatedAtMs = o.optLong("updatedAtMs", 0L),
                 inStock = o.optBoolean("inStock", loadedStock > 0),
                 commission = commission,
-                offer = parsedOffer
+                offer = parsedOffer,
+                importId = o.optString("importId", "")
             )
         }
 
@@ -1196,6 +1198,63 @@ class KazitaLocalSandboxStore(context: Context) {
             cashMovements = cashMovements,
             cashSessions = cashSessions
         )
+    }
+
+    fun saveProductImportUndoRecord(record: com.example.data.model.ProductImportUndoRecord?) {
+        val storeId = record?.storeId?.trim().orEmpty()
+        if (record == null || storeId.isBlank()) return
+        val rawMap = runCatching {
+            JSONObject(prefs.getString("product_import_undo_map", "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+        rawMap.put(
+            storeId,
+            JSONObject().apply {
+                put("importId", record.importId)
+                put("storeId", record.storeId)
+                put("createdProductIds", JSONArray(record.createdProductIds))
+                put("createdAtMs", record.createdAtMs)
+                put("expiresAtMs", record.expiresAtMs)
+                put("createdCount", record.createdCount)
+            }
+        )
+        prefs.edit().putString("product_import_undo_map", rawMap.toString()).apply()
+    }
+
+    fun loadProductImportUndoRecord(
+        storeId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): com.example.data.model.ProductImportUndoRecord? {
+        if (storeId.isBlank()) return null
+        val rawMap = runCatching {
+            JSONObject(prefs.getString("product_import_undo_map", "{}") ?: "{}")
+        }.getOrNull() ?: return null
+        val obj = rawMap.optJSONObject(storeId) ?: return null
+        val ids = readStringList(obj.optJSONArray("createdProductIds")).filter { it.isNotBlank() }
+        val expiresAtMs = obj.optLong("expiresAtMs", 0L)
+        if (ids.isEmpty() || nowMs > expiresAtMs) {
+            rawMap.remove(storeId)
+            prefs.edit().putString("product_import_undo_map", rawMap.toString()).apply()
+            return null
+        }
+        return com.example.data.model.ProductImportUndoRecord(
+            importId = obj.optString("importId", ""),
+            storeId = storeId,
+            createdProductIds = ids,
+            createdAtMs = obj.optLong("createdAtMs", 0L),
+            expiresAtMs = expiresAtMs,
+            createdCount = obj.optInt("createdCount", ids.size)
+        )
+    }
+
+    fun clearProductImportUndoRecord(storeId: String) {
+        if (storeId.isBlank()) return
+        val rawMap = runCatching {
+            JSONObject(prefs.getString("product_import_undo_map", "{}") ?: "{}")
+        }.getOrNull() ?: return
+        if (rawMap.has(storeId)) {
+            rawMap.remove(storeId)
+            prefs.edit().putString("product_import_undo_map", rawMap.toString()).apply()
+        }
     }
 }
 

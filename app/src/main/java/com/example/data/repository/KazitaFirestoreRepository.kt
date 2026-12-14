@@ -33,6 +33,8 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.ProductImportChunk
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
 import com.example.data.model.ProductPrivateData
@@ -712,7 +714,8 @@ class KazitaFirestoreRepository(context: Context) {
             updatedAtMs = doc.getLong("updatedAtMs") ?: 0L,
             inStock = inStock,
             commission = commission,
-            offer = offer
+            offer = offer,
+            importId = doc.getString("importId") ?: ""
         )
     }
 
@@ -4343,6 +4346,9 @@ class KazitaFirestoreRepository(context: Context) {
                 if (offerMap != null) {
                     payload["offer"] = offerMap
                 }
+                if (product.importId.isNotBlank()) {
+                    payload["importId"] = product.importId.trim().take(80)
+                }
                 batch.set(docRef, payload)
             } else {
                 // Elimina unitCost del documento público/vendedor; mantiene stock en products/{id}.
@@ -4436,6 +4442,202 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun importProductsChunkBatch(
+        storeId: String,
+        chunk: ProductImportChunk
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val firstProdPath = chunk.items.firstOrNull()?.let {
+            storeRef.collection("products").document(it.product.id).path
+        } ?: "${storeRef.path}/products"
+        return try {
+            requireUserId()
+            val batch = db.batch()
+            val nowMs = System.currentTimeMillis()
+            chunk.items.forEach { item ->
+                val product = item.product
+                val docRef = storeRef.collection("products").document(product.id)
+                val privateRef = docRef.collection("private").document("data")
+                val cleanStock = product.stock.coerceAtLeast(0)
+                val cleanMinStock = product.minStock.coerceAtLeast(0)
+                val cleanUnitCost = product.unitCost.coerceAtLeast(0.0)
+                val inStock = cleanStock > 0
+                val cleanColors = product.detectedColors
+                    .map { it.trim().take(24) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(6)
+                val resolvedCommission = SellerCommission(
+                    type = product.commission.normalizedType(),
+                    value = product.commission.value.coerceAtLeast(0.0),
+                    enabled = product.commission.enabled
+                )
+                val resolvedProfit = product.copy(
+                    unitCost = cleanUnitCost,
+                    commission = resolvedCommission
+                ).effectiveSellerProfitPerUnit()
+
+                if (item.isNew) {
+                    val payload = linkedMapOf<String, Any>(
+                        "storeId" to storeId,
+                        "name" to product.name.trim().take(80),
+                        "category" to product.category.trim().take(40).ifBlank { "General" },
+                        "photoUrl" to product.photoUrl.trim().take(600),
+                        "detectedColors" to cleanColors,
+                        "stock" to cleanStock,
+                        "inStock" to inStock,
+                        "minStock" to cleanMinStock,
+                        "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                        "commission" to mapOf(
+                            "type" to resolvedCommission.normalizedType(),
+                            "value" to resolvedCommission.value,
+                            "enabled" to resolvedCommission.enabled
+                        ),
+                        "fixedSellerProfit" to resolvedProfit,
+                        "visible" to product.visible,
+                        "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                        "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
+                        "lowStockAlertSent" to (cleanStock in 1..cleanMinStock && product.lowStockAlertSent),
+                        "active" to true,
+                        "updatedAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (product.importId.isNotBlank()) {
+                        payload["importId"] = product.importId.trim().take(80)
+                    }
+                    batch.set(docRef, payload)
+                } else if (item.updateStockAndPricesOnly) {
+                    batch.update(
+                        docRef,
+                        mapOf(
+                            "stock" to cleanStock,
+                            "inStock" to inStock,
+                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                            "fixedSellerProfit" to resolvedProfit,
+                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
+                            "unitCost" to FieldValue.delete(),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.update(
+                        docRef,
+                        mapOf(
+                            "name" to product.name.trim().take(80),
+                            "category" to product.category.trim().take(40).ifBlank { "General" },
+                            "photoUrl" to product.photoUrl.trim().take(600),
+                            "stock" to cleanStock,
+                            "inStock" to inStock,
+                            "minStock" to cleanMinStock,
+                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                            "fixedSellerProfit" to resolvedProfit,
+                            "visible" to product.visible,
+                            "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
+                            "unitCost" to FieldValue.delete(),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.set(
+                    privateRef,
+                    mapOf(
+                        "unitCost" to cleanUnitCost,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val wrapped = wrapFirestoreFailure(
+                e,
+                OperationType.WRITE,
+                "$firstProdPath (lote ${chunk.chunkIndex + 1}/${chunk.totalChunks})"
+            )
+            handleFirestoreError(wrapped, OperationType.WRITE, firstProdPath)
+            Result.failure(wrapped)
+        }
+    }
+
+    suspend fun findProductIdsUsedInCloudSalesOrPreOrders(
+        storeId: String,
+        candidateIds: Set<String>
+    ): Result<Set<String>> {
+        if (candidateIds.isEmpty()) return Result.success(emptySet())
+        val storeRef = db.collection("stores").document(storeId)
+        return try {
+            requireUserId()
+            val used = mutableSetOf<String>()
+            val salesSnap = storeRef.collection("sales").get().await()
+            salesSnap.documents.forEach { doc ->
+                val rawLines = doc.get("lineItems") as? List<*>
+                rawLines?.forEach { entry ->
+                    val map = entry as? Map<*, *>
+                    val pid = map?.get("productId")?.toString()?.trim().orEmpty()
+                    if (pid.isNotBlank() && pid in candidateIds) {
+                        used += pid
+                    }
+                }
+            }
+            val preOrdersSnap = storeRef.collection("pre_orders").get().await()
+            preOrdersSnap.documents.forEach { doc ->
+                val pid = doc.getString("productId")?.trim().orEmpty()
+                if (pid.isNotBlank() && pid in candidateIds) {
+                    used += pid
+                }
+            }
+            Result.success(used)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.LIST, "${storeRef.path}/sales"))
+        }
+    }
+
+    suspend fun deleteProductsBatchInChunks(
+        storeId: String,
+        productIds: List<String>
+    ): Result<Int> {
+        if (productIds.isEmpty()) return Result.success(0)
+        val storeRef = db.collection("stores").document(storeId)
+        val maxItemsPerBatch = (MAX_PRODUCT_IMPORT_BATCH_OPS / 2).coerceAtLeast(1)
+        val chunks = productIds.distinct().chunked(maxItemsPerBatch)
+        var deletedCount = 0
+        return try {
+            requireUserId()
+            for ((idx, chunk) in chunks.withIndex()) {
+                val batch = db.batch()
+                chunk.forEach { pid ->
+                    val prodRef = storeRef.collection("products").document(pid)
+                    batch.delete(prodRef.collection("private").document("data"))
+                    batch.delete(prodRef)
+                }
+                try {
+                    batch.commit().await()
+                    deletedCount += chunk.size
+                } catch (e: Exception) {
+                    throw wrapFirestoreFailure(
+                        e,
+                        OperationType.DELETE,
+                        "${storeRef.path}/products (deshacer lote ${idx + 1}/${chunks.size})"
+                    )
+                }
+            }
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

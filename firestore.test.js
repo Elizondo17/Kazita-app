@@ -4799,3 +4799,116 @@ test("Users/{uid}: authenticated user can update own lastReadAnnouncementId with
     })
   );
 });
+
+test("Bulk CSV/XLSX product import: OWNER/ADMIN batch create/update with importId, ADMIN preOrder guard, SELLER denied, and undo delete", async () => {
+  const storeId = "store_moda";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
+      storeId,
+      uid: "uid-owner",
+      name: "Dueña Moda",
+      email: OWNER_MODA_EMAIL,
+      roleRaw: "OWNER",
+      active: true,
+      enabled: true,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_admin").set({
+      storeId,
+      uid: "uid-admin",
+      name: "Admin Moda",
+      email: ADMIN_MODA_EMAIL,
+      roleRaw: "ADMIN",
+      active: true,
+      enabled: true,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_seller").set({
+      storeId,
+      uid: "uid-seller",
+      name: "Vendedor Moda",
+      email: SELLER_MODA_EMAIL,
+      roleRaw: "SELLER",
+      active: true,
+      enabled: true,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-seller", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  // 1) SELLER is strictly denied from creating products or private/data via import
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_seller").set({
+      ...buildProductDoc(storeId),
+      importId: "imp_test_1",
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_seller").collection("private").doc("data").set({
+      unitCost: 5000,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // 2) OWNER can batch create products with importId + private/data unitCost
+  const ownerBatch = ownerDb.batch();
+  const ownerProdRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_owner_1");
+  ownerBatch.set(ownerProdRef, {
+    ...buildProductDoc(storeId),
+    allowPreOrderWithoutStock: true,
+    importId: "imp_test_owner",
+  });
+  ownerBatch.set(ownerProdRef.collection("private").doc("data"), {
+    unitCost: 7200,
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(100),
+  });
+  await assertSucceeds(ownerBatch.commit());
+
+  // 3) ADMIN cannot enable allowPreOrderWithoutStock on create, CAN batch import with false
+  await assertFails(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_admin_bad").set({
+      ...buildProductDoc(storeId),
+      allowPreOrderWithoutStock: true,
+      importId: "imp_test_admin",
+    })
+  );
+  const adminBatch = adminDb.batch();
+  const adminProdRef = adminDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_admin_ok");
+  adminBatch.set(adminProdRef, {
+    ...buildProductDoc(storeId),
+    allowPreOrderWithoutStock: false,
+    importId: "imp_test_admin",
+  });
+  adminBatch.set(adminProdRef.collection("private").doc("data"), {
+    unitCost: 4500,
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(100),
+  });
+  await assertSucceeds(adminBatch.commit());
+
+  // 4) Reject excessively long importId (> 80 chars)
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_long").set({
+      ...buildProductDoc(storeId),
+      importId: "x".repeat(81),
+    })
+  );
+
+  // 5) Undo import: SELLER cannot delete; OWNER CAN batch delete product + private/data
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_owner_1").delete());
+  const undoBatch = ownerDb.batch();
+  undoBatch.delete(ownerProdRef.collection("private").doc("data"));
+  undoBatch.delete(ownerProdRef);
+  await assertSucceeds(undoBatch.commit());
+});
+

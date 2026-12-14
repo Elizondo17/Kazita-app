@@ -203,6 +203,7 @@
             "label": { "type": "string" }
           }
         },
+        "importId": { "type": "string" },
         "lowStockAlertSent": { "type": "boolean" },
         "active": { "type": "boolean" },
         "updatedAtMs": { "type": "integer" },

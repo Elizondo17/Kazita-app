@@ -21,4 +21,7 @@
     <cache-path
         name="social_posts"
         path="social_posts/" />
+    <cache-path
+        name="product_imports"
+        path="product_imports/" />
 </paths>

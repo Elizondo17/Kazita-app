@@ -5,11 +5,22 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.io.ByteArrayInputStream
+import java.io.StringReader
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
+import java.text.Normalizer
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipInputStream
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 
 const val GENERAL_POOL_SELLER_ID = "GENERAL_POOL"
 const val BLOCKED_REASON_PAYMENT = "PAYMENT"
@@ -567,7 +578,8 @@ data class KazitaProduct(
     } else {
         SellerCommission()
     },
-    val offer: ProductOffer? = null
+    val offer: ProductOffer? = null,
+    val importId: String = ""
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
@@ -3563,5 +3575,1302 @@ fun buildCleanupAuditSummary(
     val body = parts.joinToString(" y ").ifBlank { "0 elementos" }
     return "Limpieza de pendientes: $body por ${actorEmail.trim().lowercase()}.".take(300)
 }
+
+// ==================== IMPORTACIÓN MASIVA DE PRODUCTOS (CSV / XLSX) ====================
+
+const val MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
+const val MAX_IMPORT_ROWS = 2_000
+const val SPARK_QUOTA_WARNING_PRODUCTS = 1_000
+const val MAX_PRODUCT_IMPORT_BATCH_OPS = 400
+const val IMPORT_UNDO_WINDOW_MS = 24L * 60L * 60L * 1000L
+private const val MAX_IMPORT_ZIP_ENTRY_BYTES = 20 * 1024 * 1024
+
+enum class ProductImportFileFormat(val label: String) {
+    CSV("CSV"),
+    XLSX("Excel (.xlsx)")
+}
+
+enum class ProductImportField(val label: String) {
+    IGNORE("Ignorar"),
+    NAME("Nombre *"),
+    CATEGORY("Categoría"),
+    SALE_PRICE("Precio de venta *"),
+    UNIT_COST("Costo"),
+    STOCK("Stock"),
+    MIN_STOCK("Stock mínimo"),
+    VISIBLE("Visible"),
+    ALLOW_PREORDER("Encargo sin stock"),
+    PHOTO_URL("Foto URL")
+}
+
+enum class ProductImportMode(val label: String, val subtitle: String) {
+    CREATE_ONLY(
+        label = "Solo crear nuevos",
+        subtitle = "Crea productos nuevos y omite los que ya existen"
+    ),
+    CREATE_AND_UPDATE(
+        label = "Crear nuevos y actualizar",
+        subtitle = "Crea nuevos y actualiza precio, costo, stock, mínimo y categoría"
+    ),
+    UPDATE_STOCK_AND_PRICES(
+        label = "Solo actualizar stock y precios",
+        subtitle = "Actualiza stock, precio y costo en existentes; omite los nuevos"
+    )
+}
+
+enum class ImportRowSeverity {
+    VALID,
+    WARNING,
+    ERROR
+}
+
+enum class ImportRowAction {
+    CREATE,
+    UPDATE,
+    SKIP,
+    ERROR
+}
+
+data class ImportSheetData(
+    val name: String,
+    val headers: List<String>,
+    val rows: List<List<String>>,
+    val detectedDelimiter: Char? = null,
+    val detectedEncoding: String = "UTF-8"
+)
+
+data class ParsedProductImportWorkbook(
+    val fileName: String,
+    val format: ProductImportFileFormat,
+    val sheets: List<ImportSheetData>,
+    val rawByteSize: Int
+)
+
+data class ParsedProductValues(
+    val name: String,
+    val category: String,
+    val salePrice: Double,
+    val unitCost: Double,
+    val stock: Int,
+    val minStock: Int,
+    val visible: Boolean,
+    val allowPreOrderWithoutStock: Boolean,
+    val photoUrl: String
+)
+
+data class ProductImportRowPreview(
+    val rowNumber: Int,
+    val rawCells: List<String>,
+    val parsed: ParsedProductValues,
+    val action: ImportRowAction,
+    val severity: ImportRowSeverity,
+    val statusMessage: String,
+    val matchedProductId: String? = null,
+    val defaultSelected: Boolean = severity != ImportRowSeverity.ERROR && action != ImportRowAction.SKIP
+)
+
+data class ProductImportPreviewSummary(
+    val rows: List<ProductImportRowPreview>,
+    val validCount: Int,
+    val warningCount: Int,
+    val errorCount: Int,
+    val createCount: Int,
+    val updateCount: Int,
+    val skipCount: Int
+) {
+    val totalRows: Int get() = rows.size
+}
+
+data class ProductImportPreparedItem(
+    val rowNumber: Int,
+    val product: KazitaProduct,
+    val isNew: Boolean,
+    val updateStockAndPricesOnly: Boolean
+)
+
+data class ProductImportChunk(
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val estimatedOps: Int,
+    val items: List<ProductImportPreparedItem>
+)
+
+data class ProductImportUndoRecord(
+    val importId: String,
+    val storeId: String,
+    val createdProductIds: List<String>,
+    val createdAtMs: Long,
+    val expiresAtMs: Long,
+    val createdCount: Int
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs > expiresAtMs
+}
+
+data class ProductImportExecutionResult(
+    val importId: String,
+    val createdCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int,
+    val errorRows: List<ProductImportRowPreview>,
+    val createdProductIds: List<String>,
+    val unpublishedHintCount: Int,
+    val undoRecord: ProductImportUndoRecord?
+)
+
+sealed class ProductImportSessionState {
+    data object Idle : ProductImportSessionState()
+    data class Parsing(val fileName: String) : ProductImportSessionState()
+    data class LoadError(val message: String) : ProductImportSessionState()
+    data class Ready(
+        val workbook: ParsedProductImportWorkbook,
+        val selectedSheetIndex: Int,
+        val columnMapping: Map<Int, ProductImportField>,
+        val mode: ProductImportMode,
+        val preview: ProductImportPreviewSummary,
+        val selectedRowNumbers: Set<Int>
+    ) : ProductImportSessionState() {
+        val currentSheet: ImportSheetData
+            get() = workbook.sheets[selectedSheetIndex.coerceIn(0, workbook.sheets.lastIndex)]
+    }
+    data class Running(
+        val processedCount: Int,
+        val totalCount: Int,
+        val currentBatch: Int,
+        val totalBatches: Int
+    ) : ProductImportSessionState()
+    data class PausedWithError(
+        val errorMessage: String,
+        val failedBatchIndex: Int,
+        val totalBatches: Int,
+        val completedCount: Int,
+        val totalCount: Int,
+        val pendingChunks: List<ProductImportChunk>,
+        val accumulatedCreatedIds: List<String>,
+        val accumulatedCreatedCount: Int,
+        val accumulatedUpdatedCount: Int,
+        val skippedCount: Int,
+        val errorRows: List<ProductImportRowPreview>,
+        val headers: List<String>,
+        val importId: String
+    ) : ProductImportSessionState()
+    data class Completed(
+        val result: ProductImportExecutionResult,
+        val headers: List<String>
+    ) : ProductImportSessionState()
+}
+
+private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+private val MULTI_SPACE_REGEX = Regex("\\s+")
+private val HEADER_PUNCT_REGEX = Regex("[_\\-./:()\\[\\]]+")
+private val THOUSANDS_DOT_ONLY_REGEX = Regex("^\\d{1,3}(\\.\\d{3})+$")
+private val THOUSANDS_COMMA_ONLY_REGEX = Regex("^\\d{1,3}(,\\d{3})+$")
+private val CURRENCY_STRIP_REGEX = Regex("(?i)(ars|usd|u\\\$s|us\\$|\\$|\\s|\\u00A0)")
+
+fun normalizeProductLookupKey(raw: String): String {
+    val decomposed = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
+    val withoutMarks = COMBINING_MARKS_REGEX.replace(decomposed, "")
+    return MULTI_SPACE_REGEX.replace(withoutMarks.lowercase(Locale.ROOT), " ").trim()
+}
+
+fun normalizeImportHeader(raw: String): String {
+    val clean = normalizeProductLookupKey(raw)
+    val noPunct = HEADER_PUNCT_REGEX.replace(clean, " ")
+    return MULTI_SPACE_REGEX.replace(noPunct, " ").trim()
+}
+
+private val IMPORT_HEADER_SYNONYMS: List<Pair<ProductImportField, List<String>>> = listOf(
+    ProductImportField.NAME to listOf(
+        "nombre", "nombre del producto", "producto", "articulo", "detalle", "descripcion", "item", "titulo"
+    ),
+    ProductImportField.CATEGORY to listOf(
+        "categoria", "rubro", "tipo", "linea", "familia", "seccion"
+    ),
+    ProductImportField.SALE_PRICE to listOf(
+        "precio de venta", "precio venta", "precio", "pvp", "venta", "precio unitario", "precio lista", "valor"
+    ),
+    ProductImportField.UNIT_COST to listOf(
+        "costo", "precio de costo", "costo unitario", "costo base", "precio costo", "compra", "precio compra"
+    ),
+    ProductImportField.STOCK to listOf(
+        "stock", "cantidad", "existencia", "existencias", "unidades", "stock actual", "disponible"
+    ),
+    ProductImportField.MIN_STOCK to listOf(
+        "stock minimo", "minimo", "stock min", "min", "alerta stock", "stock de alerta"
+    ),
+    ProductImportField.VISIBLE to listOf(
+        "visible", "en catalogo", "publicado", "mostrar", "catalogo"
+    ),
+    ProductImportField.ALLOW_PREORDER to listOf(
+        "encargo sin stock", "encargo", "por encargo", "permite encargo", "permitir encargo", "se encarga"
+    ),
+    ProductImportField.PHOTO_URL to listOf(
+        "foto", "foto url", "url foto", "imagen", "url imagen", "link foto", "url"
+    )
+)
+
+fun autoMapImportColumns(headers: List<String>): Map<Int, ProductImportField> {
+    val result = linkedMapOf<Int, ProductImportField>()
+    val assignedFields = mutableSetOf<ProductImportField>()
+    val normalizedHeaders = headers.map { normalizeImportHeader(it) }
+
+    // Pass 1: exact normalized match
+    normalizedHeaders.forEachIndexed { colIdx, norm ->
+        if (norm.isBlank()) {
+            result[colIdx] = ProductImportField.IGNORE
+            return@forEachIndexed
+        }
+        val exact = IMPORT_HEADER_SYNONYMS.firstOrNull { (field, syns) ->
+            field !in assignedFields && syns.any { it == norm }
+        }?.first
+        if (exact != null) {
+            assignedFields += exact
+            result[colIdx] = exact
+        }
+    }
+
+    // Pass 2: prefix/contains heuristic for remaining columns
+    normalizedHeaders.forEachIndexed { colIdx, norm ->
+        if (colIdx in result) return@forEachIndexed
+        if (norm.isBlank()) {
+            result[colIdx] = ProductImportField.IGNORE
+            return@forEachIndexed
+        }
+        val partial = IMPORT_HEADER_SYNONYMS.firstOrNull { (field, syns) ->
+            field !in assignedFields && syns.any { syn ->
+                norm.startsWith("$syn ") || norm.endsWith(" $syn") || (syn.length >= 5 && norm.contains(syn))
+            }
+        }?.first
+        if (partial != null) {
+            assignedFields += partial
+            result[colIdx] = partial
+        } else {
+            result[colIdx] = ProductImportField.IGNORE
+        }
+    }
+    return result
+}
+
+fun parseArgentineNumber(raw: String): Double? {
+    val trimmed = CURRENCY_STRIP_REGEX.replace(raw, "").trim()
+    if (trimmed.isEmpty()) return null
+    val negative = trimmed.startsWith("-")
+    val body = if (negative || trimmed.startsWith("+")) trimmed.substring(1) else trimmed
+    if (body.isEmpty()) return null
+    if (!body.all { it.isDigit() || it == '.' || it == ',' }) return null
+    if (!body.any { it.isDigit() }) return null
+
+    val hasDot = '.' in body
+    val hasComma = ',' in body
+    val normalized: String = when {
+        hasDot && hasComma -> {
+            val lastDot = body.lastIndexOf('.')
+            val lastComma = body.lastIndexOf(',')
+            if (lastComma > lastDot) {
+                // Format like 10.000,50 -> strip dots, comma becomes decimal
+                val intPart = body.substring(0, lastComma)
+                val decPart = body.substring(lastComma + 1)
+                if (',' in intPart || '.' in decPart || decPart.isEmpty()) return null
+                intPart.replace(".", "") + "." + decPart
+            } else {
+                // Format like 10,000.50 -> strip commas, dot remains decimal
+                val intPart = body.substring(0, lastDot)
+                val decPart = body.substring(lastDot + 1)
+                if ('.' in intPart || ',' in decPart || decPart.isEmpty()) return null
+                intPart.replace(",", "") + "." + decPart
+            }
+        }
+        hasComma -> {
+            val commaCount = body.count { it == ',' }
+            if (commaCount > 1) {
+                if (THOUSANDS_COMMA_ONLY_REGEX.matches(body)) body.replace(",", "") else return null
+            } else {
+                val idx = body.indexOf(',')
+                val before = body.substring(0, idx)
+                val after = body.substring(idx + 1)
+                if (before.isEmpty() || after.isEmpty()) return null
+                "$before.$after"
+            }
+        }
+        hasDot -> {
+            val dotCount = body.count { it == '.' }
+            if (dotCount > 1) {
+                if (THOUSANDS_DOT_ONLY_REGEX.matches(body)) body.replace(".", "") else return null
+            } else {
+                val idx = body.indexOf('.')
+                val before = body.substring(0, idx)
+                val after = body.substring(idx + 1)
+                if (before.isEmpty() || after.isEmpty()) return null
+                // Argentine rule: "10.000" / "1.500" -> 10000 / 1500, while "0.500" / "10.50" -> decimal
+                if (before != "0" && after.length == 3) {
+                    before + after
+                } else {
+                    "$before.$after"
+                }
+            }
+        }
+        else -> body
+    }
+    val value = normalized.toDoubleOrNull() ?: return null
+    if (!value.isFinite()) return null
+    return if (negative) -value else value
+}
+
+fun parseSpanishBoolean(raw: String, defaultValue: Boolean): Pair<Boolean, Boolean> {
+    val clean = normalizeProductLookupKey(raw)
+    if (clean.isEmpty()) return defaultValue to true
+    return when (clean) {
+        "si", "s", "true", "1", "yes", "y", "activo", "activa", "visible", "x" -> true to true
+        "no", "n", "false", "0", "oculto", "oculta", "inactivo" -> false to true
+        else -> defaultValue to false
+    }
+}
+
+fun decodeCsvBytesWithEncoding(bytes: ByteArray): Pair<String, String> {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) {
+        val text = String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        return text to "UTF-8 (BOM)"
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+        val text = String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        return text to "UTF-16LE"
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+        val text = String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        return text to "UTF-16BE"
+    }
+    return try {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val decoded = decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        decoded to "UTF-8"
+    } catch (_: Exception) {
+        val win1252 = Charset.forName("windows-1252")
+        String(bytes, win1252) to "Windows-1252"
+    }
+}
+
+fun detectCsvDelimiter(text: String): Char {
+    val candidates = listOf(';', ',', '\t')
+    val sampleLines = text.lineSequence()
+        .filter { it.trim().isNotEmpty() }
+        .take(15)
+        .toList()
+    if (sampleLines.isEmpty()) return ';'
+
+    var bestChar = ';'
+    var bestScore = -1
+    for (delim in candidates) {
+        val counts = sampleLines.map { line ->
+            var cols = 1
+            var inQuotes = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                if (c == '"') {
+                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                    }
+                } else if (c == delim && !inQuotes) {
+                    cols++
+                }
+                i++
+            }
+            cols
+        }
+        val firstCols = counts.firstOrNull() ?: 1
+        if (firstCols <= 1 && counts.max() <= 1) continue
+        val consistentLines = counts.count { it == firstCols && it > 1 }
+        val score = consistentLines * 100 + counts.sum() + if (delim == ';') 1 else 0
+        if (score > bestScore) {
+            bestScore = score
+            bestChar = delim
+        }
+    }
+    return bestChar
+}
+
+fun parseCsvGrid(text: String, delimiter: Char): List<List<String>> {
+    val rows = mutableListOf<List<String>>()
+    var currentRow = mutableListOf<String>()
+    val cell = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    val len = text.length
+
+    while (i < len) {
+        val ch = text[i]
+        if (inQuotes) {
+            if (ch == '"') {
+                if (i + 1 < len && text[i + 1] == '"') {
+                    cell.append('"')
+                    i += 2
+                    continue
+                } else {
+                    inQuotes = false
+                }
+            } else {
+                cell.append(ch)
+            }
+        } else {
+            when (ch) {
+                '"' -> {
+                    if (cell.isEmpty()) {
+                        inQuotes = true
+                    } else {
+                        cell.append(ch)
+                    }
+                }
+                delimiter -> {
+                    currentRow.add(cell.toString().trim())
+                    cell.clear()
+                }
+                '\r' -> {
+                    currentRow.add(cell.toString().trim())
+                    cell.clear()
+                    if (currentRow.any { it.isNotBlank() }) {
+                        rows.add(currentRow)
+                    }
+                    currentRow = mutableListOf()
+                    if (i + 1 < len && text[i + 1] == '\n') {
+                        i++
+                    }
+                }
+                '\n' -> {
+                    currentRow.add(cell.toString().trim())
+                    cell.clear()
+                    if (currentRow.any { it.isNotBlank() }) {
+                        rows.add(currentRow)
+                    }
+                    currentRow = mutableListOf()
+                }
+                else -> cell.append(ch)
+            }
+        }
+        i++
+    }
+    if (cell.isNotEmpty() || currentRow.isNotEmpty()) {
+        currentRow.add(cell.toString().trim())
+        if (currentRow.any { it.isNotBlank() }) {
+            rows.add(currentRow)
+        }
+    }
+    return rows
+}
+
+fun parseCsvImportBytes(
+    bytes: ByteArray,
+    fileName: String = "productos.csv"
+): Result<ParsedProductImportWorkbook> {
+    if (bytes.size > MAX_IMPORT_FILE_BYTES) {
+        return Result.failure(IllegalArgumentException("El archivo supera el límite de 5 MB."))
+    }
+    if (bytes.isEmpty()) {
+        return Result.failure(IllegalArgumentException("El archivo está vacío."))
+    }
+    val (decodedText, encodingName) = decodeCsvBytesWithEncoding(bytes)
+    val delimiter = detectCsvDelimiter(decodedText)
+    val grid = parseCsvGrid(decodedText, delimiter)
+    if (grid.isEmpty()) {
+        return Result.failure(IllegalArgumentException("No se encontraron filas con datos en el archivo CSV."))
+    }
+    val headers = grid.first().mapIndexed { idx, value ->
+        value.trim().ifBlank { "Columna ${idx + 1}" }
+    }
+    val dataRows = grid.drop(1)
+    if (dataRows.size > MAX_IMPORT_ROWS) {
+        return Result.failure(
+            IllegalArgumentException(
+                "El archivo tiene ${dataRows.size} filas de datos y supera el límite de $MAX_IMPORT_ROWS filas por archivo."
+            )
+        )
+    }
+    val normalizedRows = dataRows.map { row ->
+        val padded = row.toMutableList()
+        while (padded.size < headers.size) padded.add("")
+        padded
+    }
+    return Result.success(
+        ParsedProductImportWorkbook(
+            fileName = fileName,
+            format = ProductImportFileFormat.CSV,
+            sheets = listOf(
+                ImportSheetData(
+                    name = "CSV",
+                    headers = headers,
+                    rows = normalizedRows,
+                    detectedDelimiter = delimiter,
+                    detectedEncoding = encodingName
+                )
+            ),
+            rawByteSize = bytes.size
+        )
+    )
+}
+
+private fun parseExcelColumnRef(cellRef: String): Int {
+    if (cellRef.isBlank()) return -1
+    var col = 0
+    var hasLetter = false
+    for (ch in cellRef) {
+        if (ch in 'A'..'Z') {
+            hasLetter = true
+            col = col * 26 + (ch - 'A' + 1)
+        } else if (ch in 'a'..'z') {
+            hasLetter = true
+            col = col * 26 + (ch - 'a' + 1)
+        } else if (ch.isDigit()) {
+            break
+        }
+    }
+    return if (hasLetter) col - 1 else -1
+}
+
+private fun normalizeZipEntryPath(rawPath: String): String {
+    val clean = rawPath.replace('\\', '/').trimStart('/')
+    return if (clean.startsWith("xl/", ignoreCase = true) || clean.startsWith("_rels/", ignoreCase = true)) {
+        clean
+    } else if (clean.startsWith("../")) {
+        clean.removePrefix("../")
+    } else {
+        "xl/$clean"
+    }
+}
+
+private fun formatXlsxNumericCachedValue(rawValue: String): String {
+    val clean = rawValue.trim()
+    if (clean.isEmpty()) return ""
+    val dec = try {
+        BigDecimal(clean)
+    } catch (_: Exception) {
+        return clean
+    }
+    val rounded = dec.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros()
+    val plain = rounded.toPlainString()
+    val dotIdx = plain.indexOf('.')
+    if (dotIdx > 0) {
+        val after = plain.substring(dotIdx + 1)
+        // Preserve 3-digit fractional numbers unambiguously as comma-decimal for Argentine parser
+        if (after.length == 3) {
+            return plain.replace('.', ',')
+        }
+    }
+    return plain
+}
+
+private fun parseXlsxSharedStrings(xmlBytes: ByteArray): List<String> {
+    val list = mutableListOf<String>()
+    val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+    val parser = factory.newPullParser()
+    parser.setInput(StringReader(String(xmlBytes, Charsets.UTF_8)))
+    var inSi = false
+    var inT = false
+    var rPhDepth = 0
+    val sb = StringBuilder()
+    var event = parser.eventType
+    while (event != XmlPullParser.END_DOCUMENT) {
+        when (event) {
+            XmlPullParser.START_TAG -> {
+                val tag = parser.name?.substringAfter(':')
+                when (tag) {
+                    "si" -> {
+                        inSi = true
+                        sb.clear()
+                    }
+                    "rPh" -> if (inSi) rPhDepth++
+                    "t" -> if (inSi && rPhDepth == 0) inT = true
+                }
+            }
+            XmlPullParser.TEXT -> {
+                if (inSi && inT && rPhDepth == 0) {
+                    sb.append(parser.text ?: "")
+                }
+            }
+            XmlPullParser.END_TAG -> {
+                val tag = parser.name?.substringAfter(':')
+                when (tag) {
+                    "t" -> inT = false
+                    "rPh" -> if (rPhDepth > 0) rPhDepth--
+                    "si" -> {
+                        if (inSi) {
+                            list.add(sb.toString())
+                            inSi = false
+                        }
+                    }
+                }
+            }
+        }
+        event = parser.next()
+    }
+    return list
+}
+
+private fun parseXlsxWorkbookRels(xmlBytes: ByteArray): Map<String, String> {
+    val rels = linkedMapOf<String, String>()
+    val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+    val parser = factory.newPullParser()
+    parser.setInput(StringReader(String(xmlBytes, Charsets.UTF_8)))
+    var event = parser.eventType
+    while (event != XmlPullParser.END_DOCUMENT) {
+        if (event == XmlPullParser.START_TAG && parser.name?.substringAfter(':') == "Relationship") {
+            var id = ""
+            var target = ""
+            for (idx in 0 until parser.attributeCount) {
+                when (parser.getAttributeName(idx).substringAfter(':')) {
+                    "Id" -> id = parser.getAttributeValue(idx)
+                    "Target" -> target = parser.getAttributeValue(idx)
+                }
+            }
+            if (id.isNotBlank() && target.isNotBlank()) {
+                rels[id] = normalizeZipEntryPath(target)
+            }
+        }
+        event = parser.next()
+    }
+    return rels
+}
+
+private fun parseXlsxWorkbookSheets(
+    workbookBytes: ByteArray,
+    rels: Map<String, String>
+): List<Pair<String, String>> {
+    val sheets = mutableListOf<Pair<String, String>>()
+    val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+    val parser = factory.newPullParser()
+    parser.setInput(StringReader(String(workbookBytes, Charsets.UTF_8)))
+    var event = parser.eventType
+    var seq = 1
+    while (event != XmlPullParser.END_DOCUMENT) {
+        if (event == XmlPullParser.START_TAG && parser.name?.substringAfter(':') == "sheet") {
+            var name = ""
+            var rId = ""
+            for (idx in 0 until parser.attributeCount) {
+                val attrName = parser.getAttributeName(idx)
+                when {
+                    attrName == "name" -> name = parser.getAttributeValue(idx)
+                    attrName == "r:id" || attrName.endsWith(":id") || attrName == "id" -> {
+                        if (rId.isBlank() || attrName == "r:id" || attrName.endsWith(":id")) {
+                            rId = parser.getAttributeValue(idx)
+                        }
+                    }
+                }
+            }
+            val resolvedPath = rels[rId] ?: "xl/worksheets/sheet$seq.xml"
+            sheets += (name.ifBlank { "Hoja $seq" }) to resolvedPath
+            seq++
+        }
+        event = parser.next()
+    }
+    return sheets
+}
+
+private fun parseExcelRowRef(cellRef: String): Int {
+    var row = 0
+    var hasDigit = false
+    for (ch in cellRef) {
+        if (ch in '0'..'9') {
+            hasDigit = true
+            row = row * 10 + (ch - '0')
+        }
+    }
+    return if (hasDigit) row else -1
+}
+
+private fun parseXlsxSheetRows(
+    sheetBytes: ByteArray,
+    sharedStrings: List<String>
+): List<List<String>> {
+    data class MergeRegion(val startRow: Int, val endRow: Int, val startCol: Int, val endCol: Int)
+    data class IndexedRow(val excelRow: Int, val cells: MutableMap<Int, String>)
+
+    val rawRows = mutableListOf<IndexedRow>()
+    val mergeRegions = mutableListOf<MergeRegion>()
+    var maxColIdx = 0
+    val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+    val parser = factory.newPullParser()
+    parser.setInput(StringReader(String(sheetBytes, Charsets.UTF_8)))
+
+    var inSheetData = false
+    var inMergeCells = false
+    var inRow = false
+    var inCell = false
+    var cellType = ""
+    var cellColIdx = -1
+    var nextSequentialCol = 0
+    var currentRowNum = 0
+    var nextSequentialRow = 1
+    var inV = false
+    var inIs = false
+    var inT = false
+    var inF = false
+    val vBuffer = StringBuilder()
+    val isBuffer = StringBuilder()
+    var currentRowCells = sortedMapOf<Int, String>()
+
+    var event = parser.eventType
+    while (event != XmlPullParser.END_DOCUMENT) {
+        when (event) {
+            XmlPullParser.START_TAG -> {
+                val tag = parser.name?.substringAfter(':')
+                when (tag) {
+                    "sheetData" -> inSheetData = true
+                    "mergeCells" -> inMergeCells = true
+                    "mergeCell" -> if (inMergeCells) {
+                        var refAttr = ""
+                        for (idx in 0 until parser.attributeCount) {
+                            if (parser.getAttributeName(idx).substringAfter(':') == "ref") {
+                                refAttr = parser.getAttributeValue(idx)
+                            }
+                        }
+                        val parts = refAttr.split(':')
+                        if (parts.size == 2) {
+                            val c1 = parseExcelColumnRef(parts[0])
+                            val r1 = parseExcelRowRef(parts[0])
+                            val c2 = parseExcelColumnRef(parts[1])
+                            val r2 = parseExcelRowRef(parts[1])
+                            if (c1 >= 0 && r1 >= 1 && c2 >= c1 && r2 >= r1) {
+                                mergeRegions += MergeRegion(r1, r2, c1, c2)
+                            }
+                        }
+                    }
+                    "row" -> if (inSheetData && !inMergeCells) {
+                        inRow = true
+                        nextSequentialCol = 0
+                        currentRowCells = sortedMapOf()
+                        var parsedRow = -1
+                        for (idx in 0 until parser.attributeCount) {
+                            if (parser.getAttributeName(idx).substringAfter(':') == "r") {
+                                parsedRow = parser.getAttributeValue(idx).toIntOrNull() ?: -1
+                            }
+                        }
+                        currentRowNum = if (parsedRow >= 1) parsedRow else nextSequentialRow
+                        nextSequentialRow = currentRowNum + 1
+                    }
+                    "c" -> if (inRow) {
+                        inCell = true
+                        cellType = ""
+                        var colFromRef = -1
+                        for (idx in 0 until parser.attributeCount) {
+                            when (parser.getAttributeName(idx).substringAfter(':')) {
+                                "r" -> colFromRef = parseExcelColumnRef(parser.getAttributeValue(idx))
+                                "t" -> cellType = parser.getAttributeValue(idx)
+                            }
+                        }
+                        cellColIdx = if (colFromRef >= 0) colFromRef else nextSequentialCol
+                        nextSequentialCol = cellColIdx + 1
+                        vBuffer.clear()
+                        isBuffer.clear()
+                    }
+                    "f" -> if (inCell) inF = true
+                    "v" -> if (inCell && !inF) inV = true
+                    "is" -> if (inCell) inIs = true
+                    "t" -> if (inCell && inIs) inT = true
+                }
+            }
+            XmlPullParser.TEXT -> {
+                if (inCell && !inF) {
+                    if (inV) vBuffer.append(parser.text ?: "")
+                    if (inIs && inT) isBuffer.append(parser.text ?: "")
+                }
+            }
+            XmlPullParser.END_TAG -> {
+                val tag = parser.name?.substringAfter(':')
+                when (tag) {
+                    "t" -> inT = false
+                    "is" -> inIs = false
+                    "v" -> inV = false
+                    "f" -> inF = false
+                    "c" -> if (inCell) {
+                        val rawV = vBuffer.toString()
+                        val resolved = when (cellType) {
+                            "s" -> {
+                                val ssIdx = rawV.trim().toIntOrNull()
+                                if (ssIdx != null && ssIdx in sharedStrings.indices) sharedStrings[ssIdx].trim() else ""
+                            }
+                            "inlineStr" -> isBuffer.toString().trim()
+                            "str" -> rawV.trim()
+                            "b" -> if (rawV.trim() == "1" || rawV.trim().equals("true", ignoreCase = true)) "Sí" else "No"
+                            "e" -> rawV.trim()
+                            else -> {
+                                if (rawV.isNotBlank()) formatXlsxNumericCachedValue(rawV) else isBuffer.toString().trim()
+                            }
+                        }
+                        if (resolved.isNotBlank()) {
+                            currentRowCells[cellColIdx] = resolved
+                            if (cellColIdx > maxColIdx) maxColIdx = cellColIdx
+                        }
+                        inCell = false
+                    }
+                    "row" -> if (inRow) {
+                        if (currentRowCells.values.any { it.isNotBlank() }) {
+                            rawRows.add(IndexedRow(currentRowNum, currentRowCells.toMutableMap()))
+                        }
+                        inRow = false
+                    }
+                    "mergeCells" -> inMergeCells = false
+                    "sheetData" -> inSheetData = false
+                }
+            }
+        }
+        event = parser.next()
+    }
+
+    val filteredRows = if (mergeRegions.isEmpty()) {
+        rawRows
+    } else {
+        rawRows.mapNotNull { indexed ->
+            val r = indexed.excelRow
+            val cleaned = indexed.cells.filterKeys { c ->
+                val childOfMerge = mergeRegions.any { m ->
+                    r in m.startRow..m.endRow && c in m.startCol..m.endCol && !(r == m.startRow && c == m.startCol)
+                }
+                !childOfMerge
+            }.toMutableMap()
+            if (cleaned.values.none { it.isNotBlank() }) return@mapNotNull null
+            val horizMergesOnRow = mergeRegions.filter { r in it.startRow..it.endRow && it.endCol > it.startCol }
+            val onlyMergedBannerCells = horizMergesOnRow.isNotEmpty() && cleaned.entries.all { (col, valStr) ->
+                valStr.isBlank() || horizMergesOnRow.any { col in it.startCol..it.endCol }
+            }
+            if (onlyMergedBannerCells) null else IndexedRow(r, cleaned)
+        }
+    }
+
+    if (filteredRows.isEmpty()) return emptyList()
+    val effectiveMaxCol = filteredRows.maxOfOrNull { row -> row.cells.keys.maxOrNull() ?: 0 } ?: maxColIdx
+    val colCount = (effectiveMaxCol + 1).coerceAtLeast(1)
+    return filteredRows.map { row ->
+        List(colCount) { idx -> row.cells[idx]?.trim().orEmpty() }
+    }
+}
+
+fun parseXlsxImportBytes(
+    bytes: ByteArray,
+    fileName: String = "productos.xlsx"
+): Result<ParsedProductImportWorkbook> {
+    if (bytes.size > MAX_IMPORT_FILE_BYTES) {
+        return Result.failure(IllegalArgumentException("El archivo supera el límite de 5 MB."))
+    }
+    if (bytes.isEmpty()) {
+        return Result.failure(IllegalArgumentException("El archivo está vacío."))
+    }
+    val entries = linkedMapOf<String, ByteArray>()
+    try {
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val normName = entry.name.replace('\\', '/').trimStart('/')
+                val lowerName = normName.lowercase(Locale.ROOT)
+                val shouldRead = !entry.isDirectory && (
+                    lowerName == "xl/workbook.xml" ||
+                        lowerName == "xl/_rels/workbook.xml.rels" ||
+                        lowerName == "xl/sharedstrings.xml" ||
+                        (lowerName.startsWith("xl/worksheets/") && lowerName.endsWith(".xml"))
+                    )
+                if (shouldRead) {
+                    val out = java.io.ByteArrayOutputStream()
+                    var totalRead = 0
+                    while (true) {
+                        val n = zis.read(buf)
+                        if (n <= 0) break
+                        totalRead += n
+                        if (totalRead > MAX_IMPORT_ZIP_ENTRY_BYTES) {
+                            return Result.failure(IllegalArgumentException("La hoja Excel es demasiado pesada para procesarse."))
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    entries[lowerName] = out.toByteArray()
+                }
+                zis.closeEntry()
+            }
+        }
+    } catch (e: Exception) {
+        return Result.failure(IllegalArgumentException("No se pudo leer el archivo Excel (.xlsx). Verificá que no esté dañado."))
+    }
+
+    if (entries.isEmpty()) {
+        return Result.failure(IllegalArgumentException("El archivo no parece un Excel (.xlsx) válido."))
+    }
+
+    val sharedStrings = entries["xl/sharedstrings.xml"]?.let { parseXlsxSharedStrings(it) } ?: emptyList()
+    val rels = entries["xl/_rels/workbook.xml.rels"]?.let { parseXlsxWorkbookRels(it) } ?: emptyMap()
+    val declaredSheets = entries["xl/workbook.xml"]?.let { parseXlsxWorkbookSheets(it, rels) }
+        .orEmpty()
+        .ifEmpty {
+            entries.keys
+                .filter { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
+                .sorted()
+                .mapIndexed { idx, path -> "Hoja ${idx + 1}" to path }
+        }
+
+    val parsedSheets = mutableListOf<ImportSheetData>()
+    for ((sheetName, path) in declaredSheets) {
+        val sheetBytes = entries[path.lowercase(Locale.ROOT)] ?: continue
+        val grid = parseXlsxSheetRows(sheetBytes, sharedStrings)
+        if (grid.isEmpty()) continue
+        val headers = grid.first().mapIndexed { idx, h -> h.trim().ifBlank { "Columna ${idx + 1}" } }
+        val dataRows = grid.drop(1)
+        if (dataRows.size > MAX_IMPORT_ROWS) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "La hoja '$sheetName' tiene ${dataRows.size} filas de datos y supera el límite de $MAX_IMPORT_ROWS filas por archivo."
+                )
+            )
+        }
+        val normalizedRows = dataRows.map { row ->
+            val padded = row.toMutableList()
+            while (padded.size < headers.size) padded.add("")
+            padded
+        }
+        parsedSheets += ImportSheetData(
+            name = sheetName,
+            headers = headers,
+            rows = normalizedRows,
+            detectedDelimiter = null,
+            detectedEncoding = "XLSX"
+        )
+    }
+
+    if (parsedSheets.isEmpty()) {
+        return Result.failure(IllegalArgumentException("No se encontraron filas con datos en las hojas del Excel."))
+    }
+    return Result.success(
+        ParsedProductImportWorkbook(
+            fileName = fileName,
+            format = ProductImportFileFormat.XLSX,
+            sheets = parsedSheets,
+            rawByteSize = bytes.size
+        )
+    )
+}
+
+fun parseProductImportBytes(
+    bytes: ByteArray,
+    fileName: String,
+    mimeType: String = ""
+): Result<ParsedProductImportWorkbook> {
+    if (bytes.size > MAX_IMPORT_FILE_BYTES) {
+        return Result.failure(IllegalArgumentException("El archivo supera el límite máximo de 5 MB."))
+    }
+    val lowerName = fileName.lowercase(Locale.ROOT)
+    val lowerMime = mimeType.lowercase(Locale.ROOT)
+    val isZipMagic = bytes.size >= 4 &&
+        bytes[0] == 0x50.toByte() &&
+        bytes[1] == 0x4B.toByte() &&
+        bytes[2] == 0x03.toByte() &&
+        bytes[3] == 0x04.toByte()
+    return when {
+        lowerName.endsWith(".xlsx") || lowerMime.contains("spreadsheetml") || isZipMagic ->
+            parseXlsxImportBytes(bytes, fileName)
+        lowerName.endsWith(".xls") ->
+            Result.failure(IllegalArgumentException("El formato antiguo .xls no es compatible. Guardalo como .xlsx o .csv desde Excel."))
+        lowerName.endsWith(".csv") || lowerName.endsWith(".txt") || lowerMime.contains("csv") || lowerMime.contains("text") ->
+            parseCsvImportBytes(bytes, fileName)
+        else -> Result.failure(IllegalArgumentException("Formato no compatible. Elegí un archivo .xlsx o .csv."))
+    }
+}
+
+fun evaluateProductImportPreview(
+    sheet: ImportSheetData,
+    columnMapping: Map<Int, ProductImportField>,
+    mode: ProductImportMode,
+    existingProducts: List<KazitaProduct>,
+    callerIsOwner: Boolean
+): ProductImportPreviewSummary {
+    val existingByNormName = linkedMapOf<String, KazitaProduct>()
+    val existingCategories = mutableSetOf<String>()
+    existingProducts.forEach { prod ->
+        val norm = normalizeProductLookupKey(prod.name)
+        if (norm.isNotBlank() && norm !in existingByNormName) {
+            existingByNormName[norm] = prod
+        }
+        val catNorm = normalizeProductLookupKey(prod.category)
+        if (catNorm.isNotBlank()) existingCategories += catNorm
+    }
+
+    val fieldToColIdx = mutableMapOf<ProductImportField, Int>()
+    columnMapping.forEach { (idx, field) ->
+        if (field != ProductImportField.IGNORE && field !in fieldToColIdx) {
+            fieldToColIdx[field] = idx
+        }
+    }
+
+    fun cellFor(row: List<String>, field: ProductImportField): String {
+        val idx = fieldToColIdx[field] ?: return ""
+        return row.getOrNull(idx)?.trim().orEmpty()
+    }
+
+    val seenFileNormNames = mutableSetOf<String>()
+    val previews = mutableListOf<ProductImportRowPreview>()
+
+    sheet.rows.forEachIndexed { idx, rawRow ->
+        val rowNum = idx + 2 // 1-based Excel/CSV row (header = row 1)
+        val rawName = cellFor(rawRow, ProductImportField.NAME).trim()
+        val rawCategory = cellFor(rawRow, ProductImportField.CATEGORY).trim()
+        val rawPrice = cellFor(rawRow, ProductImportField.SALE_PRICE).trim()
+        val rawCost = cellFor(rawRow, ProductImportField.UNIT_COST).trim()
+        val rawStock = cellFor(rawRow, ProductImportField.STOCK).trim()
+        val rawMinStock = cellFor(rawRow, ProductImportField.MIN_STOCK).trim()
+        val rawVisible = cellFor(rawRow, ProductImportField.VISIBLE).trim()
+        val rawPreOrder = cellFor(rawRow, ProductImportField.ALLOW_PREORDER).trim()
+        val rawPhoto = cellFor(rawRow, ProductImportField.PHOTO_URL).trim()
+
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        if (rawName.length < 2 || rawName.length > 80) {
+            errors += if (rawName.isBlank()) "Falta el nombre" else "El nombre debe tener entre 2 y 80 caracteres"
+        }
+
+        val normName = normalizeProductLookupKey(rawName)
+        val matchedExisting = if (normName.isNotBlank()) existingByNormName[normName] else null
+        val isDuplicateInFile = normName.isNotBlank() && !seenFileNormNames.add(normName)
+
+        // Price evaluation
+        val parsedPrice: Double = if (rawPrice.isBlank()) {
+            when {
+                mode == ProductImportMode.UPDATE_STOCK_AND_PRICES && matchedExisting != null ->
+                    matchedExisting.salePrice
+                mode == ProductImportMode.UPDATE_STOCK_AND_PRICES && matchedExisting == null ->
+                    0.0 // will be SKIP below
+                else -> {
+                    errors += "Falta precio de venta"
+                    0.0
+                }
+            }
+        } else {
+            val n = parseArgentineNumber(rawPrice)
+            if (n == null || n <= 0.0) {
+                errors += "Precio de venta inválido ($rawPrice)"
+                0.0
+            } else n
+        }
+
+        // Cost evaluation
+        val parsedCost: Double = if (rawCost.isBlank()) {
+            if (matchedExisting != null && fieldToColIdx[ProductImportField.UNIT_COST] == null) {
+                matchedExisting.unitCost
+            } else {
+                0.0
+            }
+        } else {
+            val n = parseArgentineNumber(rawCost)
+            if (n == null || n < 0.0) {
+                errors += "Costo inválido ($rawCost)"
+                0.0
+            } else n
+        }
+
+        // Stock evaluation
+        val parsedStock: Int = if (rawStock.isBlank()) {
+            if (matchedExisting != null && fieldToColIdx[ProductImportField.STOCK] == null) {
+                matchedExisting.stock
+            } else {
+                0
+            }
+        } else {
+            val n = parseArgentineNumber(rawStock)
+            if (n == null || n < 0.0 || n > 1_000_000.0 || kotlin.math.abs(n - n.toInt()) > 0.001) {
+                errors += "Stock inválido ($rawStock)"
+                0
+            } else n.toInt()
+        }
+
+        // Min stock evaluation
+        val parsedMinStock: Int = if (rawMinStock.isBlank()) {
+            matchedExisting?.minStock ?: 3
+        } else {
+            val n = parseArgentineNumber(rawMinStock)
+            if (n == null || n < 0.0 || n > 100_000.0 || kotlin.math.abs(n - n.toInt()) > 0.001) {
+                errors += "Stock mínimo inválido ($rawMinStock)"
+                3
+            } else n.toInt()
+        }
+
+        val resolvedCategory = rawCategory.take(40).ifBlank {
+            matchedExisting?.category?.ifBlank { "General" } ?: "General"
+        }
+        val catNorm = normalizeProductLookupKey(resolvedCategory)
+        if (catNorm.isNotBlank() && catNorm != "general" && catNorm !in existingCategories) {
+            warnings += "Categoría nueva: $resolvedCategory"
+        }
+
+        val (parsedVisible, visibleValid) = parseSpanishBoolean(
+            rawVisible,
+            defaultValue = matchedExisting?.visible ?: true
+        )
+        if (!visibleValid) {
+            warnings += "Visible '$rawVisible' no reconocido (se usará ${if (parsedVisible) "Sí" else "No"})"
+        }
+
+        val (requestedPreOrder, preOrderValid) = parseSpanishBoolean(
+            rawPreOrder,
+            defaultValue = matchedExisting?.allowPreOrderWithoutStock ?: false
+        )
+        if (!preOrderValid) {
+            warnings += "Encargo '$rawPreOrder' no reconocido"
+        }
+        val resolvedAllowPreOrder = if (callerIsOwner) {
+            requestedPreOrder
+        } else {
+            if (matchedExisting != null) {
+                if (rawPreOrder.isNotBlank() && requestedPreOrder != matchedExisting.allowPreOrderWithoutStock) {
+                    warnings += "Encargo sin stock solo puede cambiarlo el dueño"
+                }
+                matchedExisting.allowPreOrderWithoutStock
+            } else {
+                if (requestedPreOrder) {
+                    warnings += "Encargo sin stock quedó en No (solo dueño)"
+                }
+                false
+            }
+        }
+
+        val resolvedPhotoUrl = when {
+            rawPhoto.isBlank() -> matchedExisting?.photoUrl.orEmpty()
+            rawPhoto.startsWith("http://", ignoreCase = true) || rawPhoto.startsWith("https://", ignoreCase = true) -> {
+                if (rawPhoto.length > 600) {
+                    warnings += "URL de foto supera 600 caracteres (se recortará)"
+                }
+                rawPhoto.take(600)
+            }
+            else -> {
+                warnings += "Foto '$rawPhoto' no es una URL http/https (se omitió)"
+                matchedExisting?.photoUrl.orEmpty()
+            }
+        }
+
+        val action: ImportRowAction = when {
+            errors.isNotEmpty() -> ImportRowAction.ERROR
+            matchedExisting != null -> when (mode) {
+                ProductImportMode.CREATE_ONLY -> ImportRowAction.SKIP
+                ProductImportMode.CREATE_AND_UPDATE,
+                ProductImportMode.UPDATE_STOCK_AND_PRICES -> ImportRowAction.UPDATE
+            }
+            else -> when (mode) {
+                ProductImportMode.UPDATE_STOCK_AND_PRICES -> ImportRowAction.SKIP
+                ProductImportMode.CREATE_ONLY,
+                ProductImportMode.CREATE_AND_UPDATE -> ImportRowAction.CREATE
+            }
+        }
+
+        if (matchedExisting != null && action == ImportRowAction.SKIP) {
+            warnings += "Ya existe en el stock (se omitirá)"
+        } else if (matchedExisting != null && action == ImportRowAction.UPDATE) {
+            warnings += "Ya existe: se actualizará"
+        } else if (matchedExisting == null && action == ImportRowAction.SKIP) {
+            warnings += "No existe en la tienda (se omitirá)"
+        }
+        if (isDuplicateInFile && errors.isEmpty() && action != ImportRowAction.SKIP) {
+            warnings += "Nombre repetido en el archivo (no se duplicará)"
+        }
+
+        val severity = when {
+            errors.isNotEmpty() -> ImportRowSeverity.ERROR
+            warnings.isNotEmpty() -> ImportRowSeverity.WARNING
+            else -> ImportRowSeverity.VALID
+        }
+        val statusMsg = when {
+            errors.isNotEmpty() -> errors.joinToString(" · ")
+            warnings.isNotEmpty() -> warnings.joinToString(" · ")
+            action == ImportRowAction.CREATE -> "Listo para crear"
+            action == ImportRowAction.UPDATE -> "Listo para actualizar"
+            else -> "Omitido"
+        }
+
+        previews += ProductImportRowPreview(
+            rowNumber = rowNum,
+            rawCells = rawRow,
+            parsed = ParsedProductValues(
+                name = rawName.take(80),
+                category = resolvedCategory,
+                salePrice = parsedPrice,
+                unitCost = parsedCost,
+                stock = parsedStock,
+                minStock = parsedMinStock,
+                visible = parsedVisible,
+                allowPreOrderWithoutStock = resolvedAllowPreOrder,
+                photoUrl = resolvedPhotoUrl
+            ),
+            action = action,
+            severity = severity,
+            statusMessage = statusMsg,
+            matchedProductId = matchedExisting?.id
+        )
+    }
+
+    return ProductImportPreviewSummary(
+        rows = previews,
+        validCount = previews.count { it.severity == ImportRowSeverity.VALID },
+        warningCount = previews.count { it.severity == ImportRowSeverity.WARNING },
+        errorCount = previews.count { it.severity == ImportRowSeverity.ERROR },
+        createCount = previews.count { it.action == ImportRowAction.CREATE },
+        updateCount = previews.count { it.action == ImportRowAction.UPDATE },
+        skipCount = previews.count { it.action == ImportRowAction.SKIP }
+    )
+}
+
+fun buildProductImportChunks(
+    items: List<ProductImportPreparedItem>,
+    maxOpsPerBatch: Int = MAX_PRODUCT_IMPORT_BATCH_OPS
+): List<ProductImportChunk> {
+    if (items.isEmpty()) return emptyList()
+    val safeLimit = maxOpsPerBatch.coerceIn(2, MAX_PRODUCT_IMPORT_BATCH_OPS)
+    val opsPerProduct = 2 // products/{id} + products/{id}/private/data
+    val maxItemsPerBatch = (safeLimit / opsPerProduct).coerceAtLeast(1)
+    val grouped = items.chunked(maxItemsPerBatch)
+    val total = grouped.size
+    return grouped.mapIndexed { idx, group ->
+        ProductImportChunk(
+            chunkIndex = idx,
+            totalChunks = total,
+            estimatedOps = group.size * opsPerProduct,
+            items = group
+        )
+    }
+}
+
+private fun escapeCsvSemicolonCell(value: String): String {
+    val needsQuotes = value.contains(';') || value.contains('"') || value.contains('\n') || value.contains('\r')
+    if (!needsQuotes) return value
+    return "\"" + value.replace("\"", "\"\"") + "\""
+}
+
+fun buildImportTemplateCsv(): ByteArray {
+    val sb = StringBuilder("\uFEFF")
+    sb.append("Nombre;Categoría;Precio de venta;Costo;Stock;Stock mínimo;Visible;Encargo sin stock;Foto URL\r\n")
+    val sampleRows = listOf(
+        listOf("Remera Oversize Algodón", "Indumentaria", "18500", "9200", "15", "3", "Sí", "No", ""),
+        listOf("Gorra Gabardina Clásica", "Accesorios", "12.500", "5.800", "24", "5", "Sí", "Sí", ""),
+        listOf("Buzo Canguro Friza", "Indumentaria", "34.900,50", "19.500", "8", "2", "Sí", "No", "")
+    )
+    sampleRows.forEach { row ->
+        sb.append(row.joinToString(";") { escapeCsvSemicolonCell(it) }).append("\r\n")
+    }
+    return sb.toString().toByteArray(Charsets.UTF_8)
+}
+
+fun buildImportErrorsCsv(
+    headers: List<String>,
+    errorRows: List<ProductImportRowPreview>
+): ByteArray {
+    val sb = StringBuilder("\uFEFF")
+    val finalHeaders = headers + "Motivo de error"
+    sb.append(finalHeaders.joinToString(";") { escapeCsvSemicolonCell(it) }).append("\r\n")
+    errorRows.forEach { row ->
+        val padded = row.rawCells.toMutableList()
+        while (padded.size < headers.size) padded.add("")
+        val fullRow = padded.take(headers.size) + row.statusMessage
+        sb.append(fullRow.joinToString(";") { escapeCsvSemicolonCell(it) }).append("\r\n")
+    }
+    return sb.toString().toByteArray(Charsets.UTF_8)
+}
+
 
 

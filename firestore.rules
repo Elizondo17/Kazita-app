@@ -740,7 +740,7 @@ service cloud.firestore {
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
                'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
-               'offer', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'offer', 'importId', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -755,6 +755,7 @@ service cloud.firestore {
              data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
              (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
              (!('offer' in data) || isValidProductOfferMap(data.offer, data.salePrice)) &&
+             (!('importId' in data) || (data.importId is string && data.importId.size() <= 80)) &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
              data.lowStockAlertSent is bool &&
