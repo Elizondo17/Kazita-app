@@ -3759,6 +3759,48 @@ sealed class ProductImportSessionState {
     ) : ProductImportSessionState()
 }
 
+sealed class ProductImportSessionState {
+    data object Idle : ProductImportSessionState()
+    data class Parsing(val fileName: String) : ProductImportSessionState()
+    data class LoadError(val message: String) : ProductImportSessionState()
+    data class Ready(
+        val workbook: ParsedProductImportWorkbook,
+        val selectedSheetIndex: Int,
+        val columnMapping: Map<Int, ProductImportField>,
+        val mode: ProductImportMode,
+        val preview: ProductImportPreviewSummary,
+        val selectedRowNumbers: Set<Int>
+    ) : ProductImportSessionState() {
+        val currentSheet: ImportSheetData
+            get() = workbook.sheets[selectedSheetIndex.coerceIn(0, workbook.sheets.lastIndex)]
+    }
+    data class Running(
+        val processedCount: Int,
+        val totalCount: Int,
+        val currentBatch: Int,
+        val totalBatches: Int
+    ) : ProductImportSessionState()
+    data class PausedWithError(
+        val errorMessage: String,
+        val failedBatchIndex: Int,
+        val totalBatches: Int,
+        val completedCount: Int,
+        val totalCount: Int,
+        val pendingChunks: List<ProductImportChunk>,
+        val accumulatedCreatedIds: List<String>,
+        val accumulatedCreatedCount: Int,
+        val accumulatedUpdatedCount: Int,
+        val skippedCount: Int,
+        val errorRows: List<ProductImportRowPreview>,
+        val headers: List<String>,
+        val importId: String
+    ) : ProductImportSessionState()
+    data class Completed(
+        val result: ProductImportExecutionResult,
+        val headers: List<String>
+    ) : ProductImportSessionState()
+}
+
 private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val MULTI_SPACE_REGEX = Regex("\\s+")
 private val HEADER_PUNCT_REGEX = Regex("[_\\-./:()\\[\\]]+")

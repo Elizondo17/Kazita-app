@@ -303,6 +303,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
+    private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
+
     private val _productImportState = MutableStateFlow<ProductImportSessionState>(ProductImportSessionState.Idle)
     val productImportState: StateFlow<ProductImportSessionState> = _productImportState.asStateFlow()
 
