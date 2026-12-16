@@ -4912,116 +4912,213 @@ test("Bulk CSV/XLSX product import: OWNER/ADMIN batch create/update with importI
   await assertSucceeds(undoBatch.commit());
 });
 
+test("Superuser Pro C/D/E: stats/summary telemetry & pruning, platform_store_notes, app_config/plans and message_templates", async () => {
+  const path = require("path");
+  const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
+  const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
+  const firebaseCompat = firebaseCompatMod.default || firebaseCompatMod;
+  const FieldValue = firebaseCompat.firestore.FieldValue;
 
-test("Bulk CSV/XLSX product import: OWNER/ADMIN batch create/update with importId, ADMIN preOrder guard, SELLER denied, and undo delete", async () => {
-  const storeId = "store_moda";
+  const storeId = "store_su_pro_stats";
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await db.collection("stores").doc(storeId).set(buildStoreDoc());
-    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
-      storeId,
-      uid: "uid-owner",
-      name: "Dueña Moda",
-      email: OWNER_MODA_EMAIL,
-      roleRaw: "OWNER",
-      active: true,
-      enabled: true,
-      createdAt: pastDate(5000),
-      updatedAt: pastDate(5000),
-    });
-    await db.collection("stores").doc(storeId).collection("members").doc("m_admin").set({
-      storeId,
-      uid: "uid-admin",
-      name: "Admin Moda",
-      email: ADMIN_MODA_EMAIL,
-      roleRaw: "ADMIN",
-      active: true,
-      enabled: true,
-      createdAt: pastDate(5000),
-      updatedAt: pastDate(5000),
-    });
-    await db.collection("stores").doc(storeId).collection("members").doc("m_seller").set({
-      storeId,
-      uid: "uid-seller",
-      name: "Vendedor Moda",
-      email: SELLER_MODA_EMAIL,
-      roleRaw: "SELLER",
-      active: true,
-      enabled: true,
-      createdAt: pastDate(5000),
-      updatedAt: pastDate(5000),
-    });
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        ownerEmails: [OWNER_MODA_EMAIL],
+        adminEmails: [ADMIN_MODA_EMAIL],
+        sellerEmails: [SELLER_MODA_EMAIL],
+        memberEmails: [OWNER_MODA_EMAIL, ADMIN_MODA_EMAIL, SELLER_MODA_EMAIL],
+        currentOwnersCount: 1,
+        currentAdminsCount: 1,
+        currentSellersCount: 1,
+      })
+    );
   });
 
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
   const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
   const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
-  const sellerDb = testEnv.authenticatedContext("uid-seller", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext("uid-intruder", { email: INTRUDER_EMAIL, email_verified: true }).firestore();
 
-  // 1) SELLER is strictly denied from creating products or private/data via import
-  await assertFails(
-    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_seller").set({
-      ...buildProductDoc(storeId),
-      importId: "imp_test_1",
-    })
-  );
-  await assertFails(
-    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_seller").collection("private").doc("data").set({
-      unitCost: 5000,
-      updatedAtMs: Date.now() - 100,
-      updatedAt: pastDate(100),
-    })
-  );
+  const sellerStatsRef = sellerDb.collection("stores").doc(storeId).collection("stats").doc("summary");
+  const ownerStatsRef = ownerDb.collection("stores").doc(storeId).collection("stats").doc("summary");
+  const adminStatsRef = adminDb.collection("stores").doc(storeId).collection("stats").doc("summary");
+  const superStatsRef = superDb.collection("stores").doc(storeId).collection("stats").doc("summary");
 
-  // 2) OWNER can batch create products with importId + private/data unitCost
-  const ownerBatch = ownerDb.batch();
-  const ownerProdRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_owner_1");
-  ownerBatch.set(ownerProdRef, {
-    ...buildProductDoc(storeId),
-    allowPreOrderWithoutStock: true,
-    importId: "imp_test_owner",
-  });
-  ownerBatch.set(ownerProdRef.collection("private").doc("data"), {
-    unitCost: 7200,
-    updatedAtMs: Date.now() - 100,
-    updatedAt: pastDate(100),
-  });
-  await assertSucceeds(ownerBatch.commit());
-
-  // 3) ADMIN cannot enable allowPreOrderWithoutStock on create, CAN batch import with false
-  await assertFails(
-    adminDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_admin_bad").set({
-      ...buildProductDoc(storeId),
-      allowPreOrderWithoutStock: true,
-      importId: "imp_test_admin",
-    })
-  );
-  const adminBatch = adminDb.batch();
-  const adminProdRef = adminDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_admin_ok");
-  adminBatch.set(adminProdRef, {
-    ...buildProductDoc(storeId),
-    allowPreOrderWithoutStock: false,
-    importId: "imp_test_admin",
-  });
-  adminBatch.set(adminProdRef.collection("private").doc("data"), {
-    unitCost: 4500,
-    updatedAtMs: Date.now() - 100,
-    updatedAt: pastDate(100),
-  });
-  await assertSucceeds(adminBatch.commit());
-
-  // 4) Reject excessively long importId (> 80 chars)
-  await assertFails(
-    ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_long").set({
-      ...buildProductDoc(storeId),
-      importId: "x".repeat(81),
-    })
+  // 1) Seller creates stats/summary on first sale using FieldValue.increment
+  await assertSucceeds(
+    sellerStatsRef.set(
+      {
+        lastActivityAtMs: Date.now() - 100,
+        lastSaleAtMs: Date.now() - 100,
+        lastDayKey: "20261215",
+        updatedAtMs: Date.now() - 100,
+        updatedAt: pastDate(100),
+        days: {
+          "20261215": {
+            count: FieldValue.increment(1),
+            total: FieldValue.increment(25000),
+          },
+        },
+      },
+      { merge: true }
+    )
   );
 
-  // 5) Undo import: SELLER cannot delete; OWNER CAN batch delete product + private/data
-  await assertFails(sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_owner_1").delete());
-  const undoBatch = ownerDb.batch();
-  undoBatch.delete(ownerProdRef.collection("private").doc("data"));
-  undoBatch.delete(ownerProdRef);
-  await assertSucceeds(undoBatch.commit());
+  // 2) Seller CANNOT read stats/summary; Owner, Admin, Superuser CAN
+  await assertFails(sellerStatsRef.get());
+  await assertSucceeds(ownerStatsRef.get());
+  await assertSucceeds(adminStatsRef.get());
+  await assertSucceeds(superStatsRef.get());
+
+  // 3) Seller records second sale increment on same day
+  await assertSucceeds(
+    sellerStatsRef.set(
+      {
+        lastActivityAtMs: Date.now() - 50,
+        lastSaleAtMs: Date.now() - 50,
+        lastDayKey: "20261215",
+        updatedAtMs: Date.now() - 50,
+        updatedAt: pastDate(50),
+        days: {
+          "20261215": {
+            count: FieldValue.increment(1),
+            total: FieldValue.increment(10000),
+          },
+        },
+      },
+      { merge: true }
+    )
+  );
+
+  // 4) Seller CANNOT decrement day count or total
+  await assertFails(
+    sellerStatsRef.set(
+      {
+        lastActivityAtMs: Date.now(),
+        lastDayKey: "20261215",
+        updatedAtMs: Date.now(),
+        updatedAt: pastDate(10),
+        days: {
+          "20261215": {
+            count: 1,
+            total: 1000,
+          },
+        },
+      },
+      { merge: true }
+    )
+  );
+
+  // 5) Seller updates ONLY their own members[uid-s1] heartbeat; touching another uid fails
+  await assertSucceeds(
+    sellerStatsRef.set(
+      {
+        lastActivityAtMs: Date.now() - 20,
+        updatedAtMs: Date.now() - 20,
+        updatedAt: pastDate(20),
+        members: {
+          "uid-s1": {
+            v: 40,
+            vn: "1.3.36",
+            seen: Date.now() - 20,
+          },
+        },
+      },
+      { merge: true }
+    )
+  );
+  await assertFails(
+    sellerStatsRef.set(
+      {
+        lastActivityAtMs: Date.now() - 10,
+        updatedAtMs: Date.now() - 10,
+        updatedAt: pastDate(10),
+        members: {
+          "uid-owner": {
+            v: 1,
+            vn: "0.0.1",
+            seen: Date.now() - 10,
+          },
+        },
+      },
+      { merge: true }
+    )
+  );
+
+  // 6) Seed a >14d stale dayKey and verify OWNER/ADMIN can delete it, while SELLER CANNOT
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc(storeId).collection("stats").doc("summary").set(
+      {
+        days: {
+          "20261101": { count: 2, total: 5000 },
+        },
+      },
+      { merge: true }
+    );
+  });
+  await assertFails(
+    sellerStatsRef.update({
+      "days.20261101": FieldValue.delete(),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    adminStatsRef.update({
+      "days.20261101": FieldValue.delete(),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // 7) platform_store_notes: Superuser only (read + write)
+  const notePayload = {
+    notes: "Cliente VIP, paga del 1 al 5.",
+    contactName: "Carla Méndez",
+    contactPhone: "5491155551234",
+    contactEmail: OWNER_MODA_EMAIL,
+    nextContactAtMs: Date.now() + 86400000,
+    nextContactNote: "Llamar por renovación",
+    tags: ["VIP", "Puntual"],
+    updatedAtMs: Date.now() - 10,
+    updatedAt: pastDate(10),
+  };
+  await assertFails(ownerDb.collection("platform_store_notes").doc(storeId).set(notePayload));
+  await assertSucceeds(superDb.collection("platform_store_notes").doc(storeId).set(notePayload));
+  await assertFails(ownerDb.collection("platform_store_notes").doc(storeId).get());
+  await assertFails(sellerDb.collection("platform_store_notes").doc(storeId).get());
+  await assertFails(intruderDb.collection("platform_store_notes").doc(storeId).get());
+  await assertSucceeds(superDb.collection("platform_store_notes").doc(storeId).get());
+
+  // 8) app_config/plans and app_config/message_templates: Superuser only (read + write)
+  const plansPayload = {
+    plans: [
+      { id: "basico", name: "Básico", maxOwners: 1, maxAdmins: 1, maxSellers: 3, durationDays: 30 },
+    ],
+    updatedAtMs: Date.now() - 10,
+    updatedAt: pastDate(10),
+  };
+  await assertFails(ownerDb.collection("app_config").doc("plans").set(plansPayload));
+  await assertSucceeds(superDb.collection("app_config").doc("plans").set(plansPayload));
+  await assertFails(ownerDb.collection("app_config").doc("plans").get());
+  await assertSucceeds(superDb.collection("app_config").doc("plans").get());
+
+  const templatesPayload = {
+    welcome: "¡Hola {dueno}! Bienvenida a {tienda}",
+    paymentReminder: "Hola {dueno}, renovación {tienda} {fecha} {monto}",
+    expiringSoon: "Hola {dueno}, vence {fecha}",
+    newVersion: "Nueva versión {enlace}",
+    paymentBlocked: "Tienda pausada {fecha}",
+    updatedAtMs: Date.now() - 10,
+    updatedAt: pastDate(10),
+  };
+  await assertFails(ownerDb.collection("app_config").doc("message_templates").set(templatesPayload));
+  await assertSucceeds(superDb.collection("app_config").doc("message_templates").set(templatesPayload));
+  await assertFails(ownerDb.collection("app_config").doc("message_templates").get());
+  await assertSucceeds(superDb.collection("app_config").doc("message_templates").get());
 });
+
+
 

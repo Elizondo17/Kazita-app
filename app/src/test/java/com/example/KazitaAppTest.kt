@@ -105,33 +105,6 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import com.example.data.model.ImportRowAction
-import com.example.data.model.ImportRowSeverity
-import com.example.data.model.MAX_IMPORT_FILE_BYTES
-import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
-import com.example.data.model.ProductImportChunk
-import com.example.data.model.ProductImportField
-import com.example.data.model.ProductImportMode
-import com.example.data.model.ProductImportPreparedItem
-import com.example.data.model.ProductImportRowPreview
-import com.example.data.model.ProductImportSessionState
-import com.example.data.model.ProductImportUndoRecord
-import com.example.data.model.SPARK_QUOTA_WARNING_PRODUCTS
-import com.example.data.model.autoMapImportColumns
-import com.example.data.model.buildImportErrorsCsv
-import com.example.data.model.buildImportTemplateCsv
-import com.example.data.model.buildProductImportChunks
-import com.example.data.model.evaluateProductImportPreview
-import com.example.data.model.normalizeProductLookupKey
-import com.example.data.model.parseArgentineNumber
-import com.example.data.model.parseCsvImportBytes
-import com.example.data.model.parseProductImportBytes
-import com.example.data.model.parseSpanishBoolean
-import com.example.data.model.parseXlsxImportBytes
-import java.io.ByteArrayOutputStream
-import java.nio.charset.Charset
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SocialPostTemplate
 import com.example.data.model.SocialStockDisplay
@@ -4286,7 +4259,217 @@ class KazitaAppTest {
         )
         assertNull(localStore.loadProductImportUndoRecord(modaId))
     }
+
+    @Test
+    fun superuserPro_alertsPrioritySnoozeHealthTrafficLightAndPrivacyRules() {
+        val nowMs = 1_776_000_000_000L
+        val sBlocked = StoreSummary(
+            id = "s_blocked",
+            name = "Bloqueada SRL",
+            ownerEmail = "b@gmail.com",
+            active = false,
+            blockedReason = BLOCKED_REASON_PAYMENT,
+            blockedAtMs = nowMs - 2 * MILLIS_PER_DAY
+        )
+        val sExpired = StoreSummary(
+            id = "s_expired",
+            name = "Vencida Shop",
+            ownerEmail = "v@gmail.com",
+            active = true,
+            expiresAtMs = nowMs - MILLIS_PER_DAY
+        )
+        val sExp3d = StoreSummary(
+            id = "s_exp3",
+            name = "Tres Dias",
+            ownerEmail = "t3@gmail.com",
+            active = true,
+            expiresAtMs = nowMs + 2 * MILLIS_PER_DAY,
+            maxSellers = 5,
+            currentSellersCount = 4 // 80% quota full
+        )
+        val sHealthy = StoreSummary(
+            id = "s_ok",
+            name = "Sana Store",
+            ownerEmail = "ok@gmail.com",
+            active = true,
+            expiresAtMs = nowMs + 30 * MILLIS_PER_DAY,
+            createdAtMs = nowMs - 40 * MILLIS_PER_DAY
+        )
+        val todayKey = com.example.data.model.formatDayKey(nowMs)
+        val oldKey = com.example.data.model.formatDayKey(nowMs - 20 * MILLIS_PER_DAY)
+        val statsMap = mapOf(
+            "s_ok" to com.example.data.model.StoreStatsSummary(
+                storeId = "s_ok",
+                lastActivityAtMs = nowMs - MILLIS_PER_DAY,
+                days = mapOf(
+                    todayKey to com.example.data.model.StoreDayStats(count = 4, total = 85000.0),
+                    oldKey to com.example.data.model.StoreDayStats(count = 2, total = 10000.0)
+                ),
+                members = mapOf(
+                    "u1" to com.example.data.model.StoreMemberTelemetry(v = 45, vn = "1.4.0", seen = nowMs - MILLIS_PER_DAY),
+                    "u2" to com.example.data.model.StoreMemberTelemetry(v = 40, vn = "1.3.36", seen = nowMs - 10 * MILLIS_PER_DAY)
+                )
+            ),
+            "s_exp3" to com.example.data.model.StoreStatsSummary(
+                storeId = "s_exp3",
+                lastActivityAtMs = nowMs - 15 * MILLIS_PER_DAY,
+                lastSaleAtMs = nowMs - 16 * MILLIS_PER_DAY
+            )
+        )
+        val notesMap = mapOf(
+            "s_ok" to com.example.data.model.SuperuserStoreNote(
+                storeId = "s_ok",
+                nextContactAtMs = nowMs - 3600_000L,
+                nextContactNote = "Llamar por upgrade de plan"
+            )
+        )
+        val sols = listOf(
+            AccessSolicitud(id = "sol_1", nombre = "Mica", correo = "mica@gmail.com", estado = SolicitudStatus.PENDIENTE.raw)
+        )
+
+        val alerts = com.example.data.model.computeSuperuserAlerts(
+            stores = listOf(sBlocked, sExpired, sExp3d, sHealthy),
+            solicitudes = sols,
+            statsByStore = statsMap,
+            notesByStore = notesMap,
+            snoozedUntilById = mapOf("alert_expired_s_expired" to nowMs + MILLIS_PER_DAY),
+            latestVersionCode = 45,
+            nowMs = nowMs
+        )
+        assertTrue(alerts.any { it.id == "alert_blocked_s_blocked" })
+        assertFalse(alerts.any { it.id == "alert_expired_s_expired" }) // snoozed
+        assertTrue(alerts.any { it.id == "alert_exp3_s_exp3" })
+        assertTrue(alerts.any { it.id == "alert_quota_s_exp3" })
+        assertTrue(alerts.any { it.id == "alert_inact14_s_exp3" })
+        assertTrue(alerts.any { it.id == "alert_oldver_s_ok" })
+        assertTrue(alerts.any { it.id == "alert_contact_s_ok" })
+        assertTrue(alerts.any { it.id == "alert_sol_sol_1" })
+        // Priority descending: blocked (10) must be first
+        assertEquals("alert_blocked_s_blocked", alerts.first().id)
+
+        // StoreStatsSummary helpers
+        val okStats = statsMap["s_ok"]!!
+        val (count7d, total7d) = okStats.salesLast7Days(nowMs)
+        assertEquals(4, count7d)
+        assertEquals(85000.0, total7d, 0.01)
+        assertEquals(1, okStats.activeMembersLast7DaysCount(nowMs))
+        assertEquals(1 to 2, okStats.versionAdoptionCounts(45))
+        assertEquals(listOf(oldKey), okStats.staleDayKeys(14, nowMs))
+        assertEquals(com.example.data.model.StoreHealthTrafficLight.GREEN, com.example.data.model.evaluateStoreHealthTrafficLight(sHealthy, okStats, nowMs))
+        assertEquals(com.example.data.model.StoreHealthTrafficLight.RED, com.example.data.model.evaluateStoreHealthTrafficLight(sExp3d, statsMap["s_exp3"], nowMs))
+        assertEquals(
+            45,
+            com.example.data.model.resolveLatestKnownAppVersionCode(emptyList(), statsMap, currentAppVersionCode = 42)
+        )
+    }
+
+    @Test
+    fun superuserPro_filtersSortsChunkingTemplatesWizardAndLocalSaleStats() = runBlocking {
+        val nowMs = 1_776_000_000_000L
+        val a = StoreSummary(id = "s1", name = "Alpha", storeCode = "ALP1", ownerEmail = "alpha@gmail.com", active = true, expiresAtMs = nowMs + 2 * MILLIS_PER_DAY, maxOwners = 1, currentOwnersCount = 1, createdAtMs = 100L)
+        val b = StoreSummary(id = "s2", name = "Beta", storeCode = "BET2", ownerEmail = "beta@gmail.com", active = true, expiresAtMs = nowMs - MILLIS_PER_DAY, createdAtMs = 300L)
+        val c = StoreSummary(id = "s3", name = "Gamma", storeCode = "GAM3", ownerEmail = "gamma@gmail.com", active = false, blockedReason = BLOCKED_REASON_PAYMENT, createdAtMs = 200L)
+        val d = StoreSummary(id = "s4", name = "Delta", storeCode = "DEL4", ownerEmail = "delta@gmail.com", active = false, createdAtMs = 400L)
+        val all = listOf(a, b, c, d)
+        val stats = mapOf(
+            "s1" to com.example.data.model.StoreStatsSummary(storeId = "s1", lastActivityAtMs = nowMs - 10 * MILLIS_PER_DAY, members = mapOf("m1" to com.example.data.model.StoreMemberTelemetry(v = 39, vn = "1.3.35", seen = nowMs)))
+        )
+        val notes = mapOf(
+            "s2" to com.example.data.model.SuperuserStoreNote(storeId = "s2", contactPhone = "+5491177778888")
+        )
+
+        assertEquals(4, com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.ALL, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).size)
+        assertEquals(listOf("s1"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.ACTIVE, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s1"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.EXPIRING, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s2"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.EXPIRED, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s3"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.BLOCKED, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s4"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.ARCHIVED, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s1"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.QUOTA_FULL, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s1"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.INACTIVE, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s1"), com.example.data.model.filterAndSortSuperuserStores(all, "", com.example.data.model.SuperuserStoreFilter.OLD_VERSION, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+        assertEquals(listOf("s2"), com.example.data.model.filterAndSortSuperuserStores(all, "77778888", com.example.data.model.SuperuserStoreFilter.ALL, com.example.data.model.SuperuserStoreSort.NAME, stats, notes, 45, nowMs).map { it.id })
+
+        // Chunking always keeps ops <= MAX_BULK_STORE_BATCH_OPS (400)
+        val chunks = com.example.data.model.chunkBulkStoreActions((1..550).toList(), opsPerStore = 3)
+        assertEquals(5, chunks.size)
+        assertTrue(chunks.all { it.estimatedOps <= com.example.data.model.MAX_BULK_STORE_BATCH_OPS })
+
+        // Message template variable replacement
+        val rendered = com.example.data.model.renderSuperuserMessageTemplate(
+            templateText = "Hola {dueno} de {tienda} ({codigo}), vence {fecha}, monto {monto}, bajá en {enlace}",
+            dueno = "Carla",
+            tienda = "Moda Sur",
+            fecha = "25/05",
+            monto = "$ 20.000",
+            enlace = "https://elizondo17.github.io/Kazita-app/",
+            codigo = "MS4K9R"
+        )
+        assertEquals(
+            "Hola Carla de Moda Sur (MS4K9R), vence 25/05, monto $ 20.000, bajá en https://elizondo17.github.io/Kazita-app/",
+            rendered
+        )
+
+        // ViewModel integration: pending solicitud auto-approved via wizard + duplicate code check + plans/notes/bulk renew
+        viewModel.signInLocalEmailForTesting("wendy.wizard@gmail.com", "Wendy Wizard", "uid_wendy")
+        ShadowLooper.idleMainLooper()
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER)
+        ShadowLooper.idleMainLooper()
+
+        val existingCode = viewModel.stores.value.first().effectiveStoreCode()
+        val (dupOk, _) = viewModel.checkGuidedStoreCodeAvailable(existingCode)
+        assertFalse(dupOk)
+        val (newOk, normalizedNewCode) = viewModel.checkGuidedStoreCodeAvailable("wiz777")
+        assertTrue(newOk)
+        assertEquals("WIZ777", normalizedNewCode)
+
+        val (_, matchedSol, _) = viewModel.checkGuidedOwnerEmailAvailable("wendy.wizard@gmail.com")
+        assertNotNull(matchedSol)
+
+        val wizardRes = viewModel.createStoreWithGuidedWizard(
+            storeName = "Wizard Boutique",
+            customCode = "WIZ777",
+            ownerName = "Wendy Wizard",
+            ownerEmail = "wendy.wizard@gmail.com",
+            ownerPhone = "+5491166664444",
+            maxOwners = 2,
+            maxAdmins = 1,
+            maxSellers = 4,
+            durationDays = 45
+        )
+        ShadowLooper.idleMainLooper()
+        assertNotNull(wizardRes.store)
+        assertTrue(wizardRes.solicitudAutoApproved)
+        assertEquals(
+            SolicitudStatus.APROBADA,
+            viewModel.solicitudes.value.first { it.correo == "wendy.wizard@gmail.com" }.status
+        )
+        assertEquals("5491166664444", viewModel.storeNotesByStore.value[wizardRes.store!!.id]?.contactPhone)
+
+        // Save plans & custom templates, reset defaults, bulk renew
+        viewModel.saveStorePlans(listOf(com.example.data.model.StorePlanTemplate("pro", "Pro Test", 3, 2, 10, 60)))
+        assertEquals("Pro Test", viewModel.storePlans.value.first().name)
+        viewModel.saveMessageTemplates(com.example.data.model.SuperuserMessageTemplatesConfig(welcome = "Custom {tienda}"))
+        assertEquals("Custom {tienda}", viewModel.messageTemplates.value.welcome)
+        viewModel.resetMessageTemplatesToDefault()
+        assertTrue(viewModel.messageTemplates.value.welcome.contains("{dueno}"))
+
+        val moda = viewModel.stores.value.first { it.id == KazitaSampleData.MODA_SUR_STORE_ID }
+        val prevExp = moda.expiresAtMs
+        viewModel.bulkRenewStores(listOf(moda), addDays = 30, recordPayment = true, amountPerStore = 15000.0, note = "Lote")
+        assertTrue(viewModel.stores.value.first { it.id == moda.id }.expiresAtMs > prevExp)
+        assertEquals(1, viewModel.bulkActionResult.value?.succeededCount)
+
+        // Completing a sale increments local storeStatsByStore without extra Firestore reads
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, moda.id)
+        ShadowLooper.idleMainLooper()
+        val prod = viewModel.activeStoreProducts.value.first { it.stock > 0 }
+        val prevSalesCount = viewModel.storeStatsByStore.value[moda.id]?.salesLast7Days()?.first ?: 0
+        assertTrue(viewModel.completeSale(listOf(CartLineItem(prod, 1)), GENERAL_POOL_SELLER_ID, SalePaymentMethod.EFECTIVO))
+        val nextSalesCount = viewModel.storeStatsByStore.value[moda.id]?.salesLast7Days()?.first ?: 0
+        assertEquals(prevSalesCount + 1, nextSalesCount)
+    }
 }
+
 
 
 

@@ -3759,48 +3759,6 @@ sealed class ProductImportSessionState {
     ) : ProductImportSessionState()
 }
 
-sealed class ProductImportSessionState {
-    data object Idle : ProductImportSessionState()
-    data class Parsing(val fileName: String) : ProductImportSessionState()
-    data class LoadError(val message: String) : ProductImportSessionState()
-    data class Ready(
-        val workbook: ParsedProductImportWorkbook,
-        val selectedSheetIndex: Int,
-        val columnMapping: Map<Int, ProductImportField>,
-        val mode: ProductImportMode,
-        val preview: ProductImportPreviewSummary,
-        val selectedRowNumbers: Set<Int>
-    ) : ProductImportSessionState() {
-        val currentSheet: ImportSheetData
-            get() = workbook.sheets[selectedSheetIndex.coerceIn(0, workbook.sheets.lastIndex)]
-    }
-    data class Running(
-        val processedCount: Int,
-        val totalCount: Int,
-        val currentBatch: Int,
-        val totalBatches: Int
-    ) : ProductImportSessionState()
-    data class PausedWithError(
-        val errorMessage: String,
-        val failedBatchIndex: Int,
-        val totalBatches: Int,
-        val completedCount: Int,
-        val totalCount: Int,
-        val pendingChunks: List<ProductImportChunk>,
-        val accumulatedCreatedIds: List<String>,
-        val accumulatedCreatedCount: Int,
-        val accumulatedUpdatedCount: Int,
-        val skippedCount: Int,
-        val errorRows: List<ProductImportRowPreview>,
-        val headers: List<String>,
-        val importId: String
-    ) : ProductImportSessionState()
-    data class Completed(
-        val result: ProductImportExecutionResult,
-        val headers: List<String>
-    ) : ProductImportSessionState()
-}
-
 private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val MULTI_SPACE_REGEX = Regex("\\s+")
 private val HEADER_PUNCT_REGEX = Regex("[_\\-./:()\\[\\]]+")
@@ -4913,6 +4871,619 @@ fun buildImportErrorsCsv(
     }
     return sb.toString().toByteArray(Charsets.UTF_8)
 }
+
+// ---------------------------------------------------------------------------
+// Superusuario Pro (Partes A-E): Alertas, Filtros/Masivos, Salud, Alta Guiada, Notas y Plantillas
+// ---------------------------------------------------------------------------
+
+const val MAX_BULK_STORE_BATCH_OPS = 400
+const val STORE_STATS_RETENTION_DAYS = 14
+const val APP_CONFIG_PLANS_DOC = "plans"
+const val APP_CONFIG_MESSAGE_TEMPLATES_DOC = "message_templates"
+const val PLATFORM_STORE_NOTES_COLLECTION = "platform_store_notes"
+
+enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
+    ALL("Todas", "all"),
+    ACTIVE("Activas", "active"),
+    EXPIRING("Por vencer", "expiring"),
+    EXPIRED("Vencidas", "expired"),
+    BLOCKED("Bloqueadas", "blocked"),
+    ARCHIVED("Archivadas", "archived"),
+    QUOTA_FULL("Cupo lleno", "quota_full"),
+    INACTIVE("Sin actividad", "inactive"),
+    OLD_VERSION("Versión vieja", "old_version")
+}
+
+enum class SuperuserStoreSort(val label: String) {
+    NAME("Nombre"),
+    EXPIRATION("Vencimiento"),
+    ACTIVITY("Actividad"),
+    CREATED_AT("Creación")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreDayStats(
+    val count: Int = 0,
+    val total: Double = 0.0
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoreMemberTelemetry(
+    val v: Int = 0,
+    val vn: String = "",
+    val seen: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoreStatsSummary(
+    @DocumentId val storeId: String = "",
+    val lastActivityAtMs: Long = 0L,
+    val lastSaleAtMs: Long = 0L,
+    val lastDayKey: String = "",
+    val days: Map<String, StoreDayStats> = emptyMap(),
+    val members: Map<String, StoreMemberTelemetry> = emptyMap(),
+    val updatedAtMs: Long = 0L,
+    val fetchedAtMs: Long = 0L
+) {
+    fun recentDayKeys(daysCount: Int = 7, nowMs: Long = System.currentTimeMillis()): Set<String> {
+        val safeCount = daysCount.coerceIn(1, 60)
+        return buildSet {
+            for (i in 0 until safeCount) {
+                add(formatDayKey((nowMs - i.toLong() * MILLIS_PER_DAY).coerceAtLeast(1L)))
+            }
+        }
+    }
+
+    fun salesLast7Days(nowMs: Long = System.currentTimeMillis()): Pair<Int, Double> {
+        val keys = recentDayKeys(7, nowMs)
+        var countSum = 0
+        var totalSum = 0.0
+        days.forEach { (key, day) ->
+            if (key in keys) {
+                countSum += day.count.coerceAtLeast(0)
+                totalSum += day.total.coerceAtLeast(0.0)
+            }
+        }
+        return countSum to totalSum
+    }
+
+    fun activeMembersLast7DaysCount(nowMs: Long = System.currentTimeMillis()): Int {
+        val cutoff = nowMs - 7L * MILLIS_PER_DAY
+        return members.values.count { it.seen >= cutoff && it.seen > 0L }
+    }
+
+    fun staleDayKeys(
+        retentionDays: Int = STORE_STATS_RETENTION_DAYS,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<String> {
+        val keepKeys = recentDayKeys(retentionDays, nowMs)
+        return days.keys.filter { it !in keepKeys }
+    }
+
+    fun versionAdoptionCounts(latestVersionCode: Int): Pair<Int, Int> {
+        val known = members.values.filter { it.v > 0 }
+        if (known.isEmpty()) return 0 to 0
+        val upToDate = known.count { it.v >= latestVersionCode }
+        return upToDate to known.size
+    }
+
+    fun hasOutdatedMembers(latestVersionCode: Int): Boolean {
+        if (latestVersionCode <= 0) return false
+        return members.values.any { it.v in 1 until latestVersionCode }
+    }
+
+    fun latestSeenVersionCode(): Int =
+        members.values.maxOfOrNull { it.v } ?: 0
+
+    fun effectiveActivityMs(): Long = maxOf(lastActivityAtMs, lastSaleAtMs)
+
+    fun isInactiveSince(
+        days: Int,
+        storeCreatedAtMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val refMs = effectiveActivityMs().takeIf { it > 0L } ?: storeCreatedAtMs
+        if (refMs <= 0L) return false
+        return (nowMs - refMs) >= days.coerceAtLeast(1).toLong() * MILLIS_PER_DAY
+    }
+}
+
+fun resolveLatestKnownAppVersionCode(
+    announcements: List<AppAnnouncementConfig>,
+    statsByStore: Map<String, StoreStatsSummary>,
+    currentAppVersionCode: Int
+): Int {
+    val fromAnn = announcements
+        .filter { it.active }
+        .maxOfOrNull { maxOf(it.recommendedVersionCode, it.minimumVersionCode) } ?: 0
+    val fromStats = statsByStore.values.maxOfOrNull { it.latestSeenVersionCode() } ?: 0
+    return maxOf(currentAppVersionCode, fromAnn, fromStats).coerceAtLeast(1)
+}
+
+fun StoreSummary.hasQuotaNearFull(ratio: Double = 0.80): Boolean {
+    val ownerFull = maxOwners > 0 && currentOwnersCount.toDouble() / maxOwners.toDouble() >= ratio
+    val adminFull = maxAdmins > 0 && currentAdminsCount.toDouble() / maxAdmins.toDouble() >= ratio
+    val sellerFull = maxSellers > 0 && currentSellersCount.toDouble() / maxSellers.toDouble() >= ratio
+    return ownerFull || adminFull || sellerFull
+}
+
+fun StoreSummary.isAnyQuotaFull(): Boolean {
+    val ownerFull = maxOwners > 0 && currentOwnersCount >= maxOwners
+    val adminFull = maxAdmins > 0 && currentAdminsCount >= maxAdmins
+    val sellerFull = maxSellers > 0 && currentSellersCount >= maxSellers
+    return ownerFull || adminFull || sellerFull
+}
+
+enum class StoreHealthTrafficLight(val label: String) {
+    GREEN("Verde"),
+    AMBER("Ámbar"),
+    RED("Rojo")
+}
+
+fun evaluateStoreHealthTrafficLight(
+    store: StoreSummary,
+    stats: StoreStatsSummary?,
+    nowMs: Long = System.currentTimeMillis()
+): StoreHealthTrafficLight {
+    if (!store.active || store.isExpiredAt(nowMs)) return StoreHealthTrafficLight.RED
+    if (stats != null && stats.isInactiveSince(14, store.createdAtMs, nowMs)) {
+        return StoreHealthTrafficLight.RED
+    }
+    if (store.isExpiringWithinDaysAt(7L, nowMs) || store.hasQuotaNearFull(0.80)) {
+        return StoreHealthTrafficLight.AMBER
+    }
+    if (stats != null && stats.isInactiveSince(7, store.createdAtMs, nowMs)) {
+        return StoreHealthTrafficLight.AMBER
+    }
+    return StoreHealthTrafficLight.GREEN
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StorePlanTemplate(
+    val id: String = "",
+    val name: String = "",
+    val maxOwners: Int = 1,
+    val maxAdmins: Int = 1,
+    val maxSellers: Int = 3,
+    val durationDays: Int = 30
+)
+
+val DEFAULT_STORE_PLANS: List<StorePlanTemplate> = listOf(
+    StorePlanTemplate(
+        id = "basico",
+        name = "Básico",
+        maxOwners = 1,
+        maxAdmins = 1,
+        maxSellers = 3,
+        durationDays = 30
+    ),
+    StorePlanTemplate(
+        id = "estandar",
+        name = "Estándar",
+        maxOwners = 2,
+        maxAdmins = 2,
+        maxSellers = 6,
+        durationDays = 30
+    ),
+    StorePlanTemplate(
+        id = "personalizado",
+        name = "Personalizado",
+        maxOwners = 2,
+        maxAdmins = 3,
+        maxSellers = 10,
+        durationDays = 30
+    )
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SuperuserStoreNote(
+    @DocumentId val storeId: String = "",
+    val notes: String = "",
+    val contactName: String = "",
+    val contactPhone: String = "",
+    val contactEmail: String = "",
+    val nextContactAtMs: Long = 0L,
+    val nextContactNote: String = "",
+    val tags: List<String> = emptyList(),
+    val updatedAtMs: Long = 0L
+) {
+    fun hasContent(): Boolean =
+        notes.isNotBlank() ||
+            contactName.isNotBlank() ||
+            contactPhone.isNotBlank() ||
+            contactEmail.isNotBlank() ||
+            nextContactAtMs > 0L ||
+            nextContactNote.isNotBlank() ||
+            tags.isNotEmpty()
+}
+
+enum class SuperuserMessageTemplateKey(val fieldKey: String, val label: String) {
+    WELCOME("welcome", "Bienvenida"),
+    PAYMENT_REMINDER("paymentReminder", "Recordatorio de pago"),
+    EXPIRING_SOON("expiringSoon", "Por vencer"),
+    NEW_VERSION("newVersion", "Nueva versión"),
+    PAYMENT_BLOCKED("paymentBlocked", "Bloqueo por falta de pago")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SuperuserMessageTemplatesConfig(
+    val welcome: String = defaultTemplateFor(SuperuserMessageTemplateKey.WELCOME),
+    val paymentReminder: String = defaultTemplateFor(SuperuserMessageTemplateKey.PAYMENT_REMINDER),
+    val expiringSoon: String = defaultTemplateFor(SuperuserMessageTemplateKey.EXPIRING_SOON),
+    val newVersion: String = defaultTemplateFor(SuperuserMessageTemplateKey.NEW_VERSION),
+    val paymentBlocked: String = defaultTemplateFor(SuperuserMessageTemplateKey.PAYMENT_BLOCKED),
+    val updatedAtMs: Long = 0L
+) {
+    fun textFor(key: SuperuserMessageTemplateKey): String = when (key) {
+        SuperuserMessageTemplateKey.WELCOME -> welcome
+        SuperuserMessageTemplateKey.PAYMENT_REMINDER -> paymentReminder
+        SuperuserMessageTemplateKey.EXPIRING_SOON -> expiringSoon
+        SuperuserMessageTemplateKey.NEW_VERSION -> newVersion
+        SuperuserMessageTemplateKey.PAYMENT_BLOCKED -> paymentBlocked
+    }
+
+    fun withUpdated(key: SuperuserMessageTemplateKey, newText: String): SuperuserMessageTemplatesConfig =
+        when (key) {
+            SuperuserMessageTemplateKey.WELCOME -> copy(welcome = newText)
+            SuperuserMessageTemplateKey.PAYMENT_REMINDER -> copy(paymentReminder = newText)
+            SuperuserMessageTemplateKey.EXPIRING_SOON -> copy(expiringSoon = newText)
+            SuperuserMessageTemplateKey.NEW_VERSION -> copy(newVersion = newText)
+            SuperuserMessageTemplateKey.PAYMENT_BLOCKED -> copy(paymentBlocked = newText)
+        }
+
+    companion object {
+        fun defaultTemplateFor(key: SuperuserMessageTemplateKey): String = when (key) {
+            SuperuserMessageTemplateKey.WELCOME ->
+                "¡Hola {dueno}! Ya quedó lista tu tienda *{tienda}* en Kazita (código {codigo}). Descargá la app acá: {enlace} y entrá con tu Google. Cualquier duda me escribís."
+            SuperuserMessageTemplateKey.PAYMENT_REMINDER ->
+                "¡Hola {dueno}! Te escribo por la renovación de *{tienda}* en Kazita (vence {fecha}, monto {monto}). ¿Coordinamos el pago así sigue activa sin cortes?"
+            SuperuserMessageTemplateKey.EXPIRING_SOON ->
+                "¡Hola {dueno}! Te aviso que tu tienda *{tienda}* vence el {fecha}. Si querés renovarla antes de que se corte, avisame por acá."
+            SuperuserMessageTemplateKey.NEW_VERSION ->
+                "¡Hola {dueno}! Hay una nueva versión de Kazita para *{tienda}* con mejoras importantes. Descargala acá: {enlace} (se instala encima y no perdés nada)."
+            SuperuserMessageTemplateKey.PAYMENT_BLOCKED ->
+                "¡Hola {dueno}! Tu tienda *{tienda}* quedó pausada por pago pendiente desde el {fecha} (monto {monto}). Avisame cuando quieras reactivarla."
+        }
+
+        fun defaults(): SuperuserMessageTemplatesConfig = SuperuserMessageTemplatesConfig()
+    }
+}
+
+fun renderSuperuserMessageTemplate(
+    templateText: String,
+    dueno: String,
+    tienda: String,
+    fecha: String = "",
+    monto: String = "",
+    enlace: String = KazitaSampleData.effectiveHostingBaseUrl(),
+    codigo: String = ""
+): String {
+    val safeDueno = dueno.trim().ifBlank { "equipo" }
+    val safeTienda = tienda.trim().ifBlank { "Kazita" }
+    val safeFecha = fecha.trim().ifBlank { "pronto" }
+    val safeMonto = monto.trim().ifBlank { "a confirmar" }
+    val safeEnlace = enlace.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
+    val safeCodigo = codigo.trim()
+    return templateText
+        .replace("{dueno}", safeDueno)
+        .replace("{tienda}", safeTienda)
+        .replace("{fecha}", safeFecha)
+        .replace("{monto}", safeMonto)
+        .replace("{enlace}", safeEnlace)
+        .replace("{codigo}", safeCodigo)
+        .replace(Regex(" {2,}"), " ")
+        .trim()
+}
+
+fun buildWhatsappUrlForMessage(rawPhone: String, message: String): String {
+    val encoded = java.net.URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    val digits = sanitizeWhatsappNumber(rawPhone)
+    return if (hasValidWhatsappNumber(digits)) {
+        "https://wa.me/$digits?text=$encoded"
+    } else {
+        "https://wa.me/?text=$encoded"
+    }
+}
+
+enum class SuperuserAlertType(val label: String, val priority: Int) {
+    PAYMENT_BLOCKED("Bloqueada por pago", 10),
+    EXPIRED("Plan vencido", 9),
+    EXPIRING_3D("Vence en 3 días o menos", 8),
+    SCHEDULED_CONTACT("Contacto programado", 7),
+    PENDING_SOLICITUD("Solicitud pendiente", 6),
+    EXPIRING_7D("Vence en 7 días", 5),
+    QUOTA_NEAR_FULL("Cupo casi lleno (80%+)", 4),
+    INACTIVE_14D("Sin actividad (14+ días)", 3),
+    INACTIVE_7D("Sin actividad (7+ días)", 2),
+    OLD_VERSION("App desactualizada", 1)
+}
+
+data class SuperuserAlertItem(
+    val id: String,
+    val type: SuperuserAlertType,
+    val title: String,
+    val subtitle: String,
+    val storeId: String = "",
+    val solicitudId: String = "",
+    val defaultTemplateKey: SuperuserMessageTemplateKey = SuperuserMessageTemplateKey.PAYMENT_REMINDER,
+    val priority: Int = type.priority
+)
+
+fun computeSuperuserAlerts(
+    stores: List<StoreSummary>,
+    solicitudes: List<AccessSolicitud>,
+    statsByStore: Map<String, StoreStatsSummary>,
+    notesByStore: Map<String, SuperuserStoreNote>,
+    snoozedUntilById: Map<String, Long>,
+    latestVersionCode: Int,
+    nowMs: Long = System.currentTimeMillis()
+): List<SuperuserAlertItem> {
+    val raw = mutableListOf<SuperuserAlertItem>()
+
+    stores.forEach { store ->
+        val stats = statsByStore[store.id]
+        val note = notesByStore[store.id]
+
+        when {
+            store.isPaymentBlocked() -> {
+                raw += SuperuserAlertItem(
+                    id = "alert_blocked_${store.id}",
+                    type = SuperuserAlertType.PAYMENT_BLOCKED,
+                    title = "${store.name} · Bloqueada por pago",
+                    subtitle = "Bloqueada${if (store.blockedAtMs > 0L) " el ${formatShortDate(store.blockedAtMs)}" else ""}. Contactá a ${store.ownerName.ifBlank { store.ownerEmail }}.",
+                    storeId = store.id,
+                    defaultTemplateKey = SuperuserMessageTemplateKey.PAYMENT_BLOCKED
+                )
+            }
+            store.active && store.isExpiredAt(nowMs) -> {
+                raw += SuperuserAlertItem(
+                    id = "alert_expired_${store.id}",
+                    type = SuperuserAlertType.EXPIRED,
+                    title = "${store.name} · Vencida",
+                    subtitle = "Venció el ${formatShortDate(store.expiresAtMs)}. Conviene renovar o pausar.",
+                    storeId = store.id,
+                    defaultTemplateKey = SuperuserMessageTemplateKey.PAYMENT_REMINDER
+                )
+            }
+            store.isExpiringWithinDaysAt(3L, nowMs) -> {
+                val rem = store.remainingDaysAt(nowMs) ?: 0L
+                raw += SuperuserAlertItem(
+                    id = "alert_exp3_${store.id}",
+                    type = SuperuserAlertType.EXPIRING_3D,
+                    title = "${store.name} · Vence en ${if (rem <= 0L) "hoy" else "$rem d"}",
+                    subtitle = "Fecha límite ${formatShortDate(store.expiresAtMs)}. Mandale recordatorio hoy.",
+                    storeId = store.id,
+                    defaultTemplateKey = SuperuserMessageTemplateKey.EXPIRING_SOON
+                )
+            }
+            store.isExpiringWithinDaysAt(7L, nowMs) -> {
+                val rem = store.remainingDaysAt(nowMs) ?: 0L
+                raw += SuperuserAlertItem(
+                    id = "alert_exp7_${store.id}",
+                    type = SuperuserAlertType.EXPIRING_7D,
+                    title = "${store.name} · Vence en $rem días",
+                    subtitle = "Vence el ${formatShortDate(store.expiresAtMs)}.",
+                    storeId = store.id,
+                    defaultTemplateKey = SuperuserMessageTemplateKey.EXPIRING_SOON
+                )
+            }
+        }
+
+        if (store.active && store.hasQuotaNearFull(0.80)) {
+            val parts = buildList {
+                if (store.maxOwners > 0 && store.currentOwnersCount.toDouble() / store.maxOwners >= 0.80) {
+                    add("Dueños ${store.currentOwnersCount}/${store.maxOwners}")
+                }
+                if (store.maxAdmins > 0 && store.currentAdminsCount.toDouble() / store.maxAdmins >= 0.80) {
+                    add("Admins ${store.currentAdminsCount}/${store.maxAdmins}")
+                }
+                if (store.maxSellers > 0 && store.currentSellersCount.toDouble() / store.maxSellers >= 0.80) {
+                    add("Vendedores ${store.currentSellersCount}/${store.maxSellers}")
+                }
+            }
+            raw += SuperuserAlertItem(
+                id = "alert_quota_${store.id}",
+                type = SuperuserAlertType.QUOTA_NEAR_FULL,
+                title = "${store.name} · Cupo al 80%+",
+                subtitle = parts.joinToString(" · "),
+                storeId = store.id,
+                defaultTemplateKey = SuperuserMessageTemplateKey.PAYMENT_REMINDER
+            )
+        }
+
+        if (store.active && stats != null) {
+            when {
+                stats.isInactiveSince(14, store.createdAtMs, nowMs) -> {
+                    raw += SuperuserAlertItem(
+                        id = "alert_inact14_${store.id}",
+                        type = SuperuserAlertType.INACTIVE_14D,
+                        title = "${store.name} · Sin actividad hace 14+ días",
+                        subtitle = if (stats.effectiveActivityMs() > 0L) {
+                            "Último movimiento ${formatShortDate(stats.effectiveActivityMs())}."
+                        } else {
+                            "Todavía no registró ventas ni actividad reciente."
+                        },
+                        storeId = store.id,
+                        defaultTemplateKey = SuperuserMessageTemplateKey.WELCOME
+                    )
+                }
+                stats.isInactiveSince(7, store.createdAtMs, nowMs) -> {
+                    raw += SuperuserAlertItem(
+                        id = "alert_inact7_${store.id}",
+                        type = SuperuserAlertType.INACTIVE_7D,
+                        title = "${store.name} · Sin actividad hace 7+ días",
+                        subtitle = if (stats.effectiveActivityMs() > 0L) {
+                            "Último movimiento ${formatShortDate(stats.effectiveActivityMs())}."
+                        } else {
+                            "Sin ventas en los últimos 7 días."
+                        },
+                        storeId = store.id,
+                        defaultTemplateKey = SuperuserMessageTemplateKey.WELCOME
+                    )
+                }
+            }
+            if (stats.hasOutdatedMembers(latestVersionCode)) {
+                val (up, total) = stats.versionAdoptionCounts(latestVersionCode)
+                raw += SuperuserAlertItem(
+                    id = "alert_oldver_${store.id}",
+                    type = SuperuserAlertType.OLD_VERSION,
+                    title = "${store.name} · App desactualizada",
+                    subtitle = "$up de $total con la última versión.",
+                    storeId = store.id,
+                    defaultTemplateKey = SuperuserMessageTemplateKey.NEW_VERSION
+                )
+            }
+        }
+
+        if (note != null && note.nextContactAtMs > 0L && note.nextContactAtMs <= nowMs) {
+            raw += SuperuserAlertItem(
+                id = "alert_contact_${store.id}",
+                type = SuperuserAlertType.SCHEDULED_CONTACT,
+                title = "${store.name} · Contacto programado",
+                subtitle = note.nextContactNote.ifBlank {
+                    "Agendado para el ${formatShortDate(note.nextContactAtMs)}."
+                },
+                storeId = store.id,
+                defaultTemplateKey = SuperuserMessageTemplateKey.PAYMENT_REMINDER
+            )
+        }
+    }
+
+    solicitudes
+        .filter { it.status == SolicitudStatus.PENDIENTE }
+        .forEach { sol ->
+            raw += SuperuserAlertItem(
+                id = "alert_sol_${sol.id}",
+                type = SuperuserAlertType.PENDING_SOLICITUD,
+                title = "Solicitud de ${sol.nombre.ifBlank { sol.correo }}",
+                subtitle = "${sol.correo}${if (sol.codigoTienda.isNotBlank()) " · Código ${sol.codigoTienda}" else ""}",
+                storeId = sol.targetStoreId,
+                solicitudId = sol.id,
+                defaultTemplateKey = SuperuserMessageTemplateKey.WELCOME
+            )
+        }
+
+    return raw
+        .filter { item ->
+            val until = snoozedUntilById[item.id] ?: 0L
+            until <= nowMs
+        }
+        .sortedWith(compareByDescending<SuperuserAlertItem> { it.priority }.thenBy { it.title.lowercase() })
+}
+
+fun filterAndSortSuperuserStores(
+    stores: List<StoreSummary>,
+    query: String,
+    filter: SuperuserStoreFilter,
+    sort: SuperuserStoreSort,
+    statsByStore: Map<String, StoreStatsSummary>,
+    notesByStore: Map<String, SuperuserStoreNote>,
+    latestVersionCode: Int,
+    nowMs: Long = System.currentTimeMillis()
+): List<StoreSummary> {
+    val q = query.trim().lowercase()
+    return stores
+        .filter { store ->
+            val note = notesByStore[store.id]
+            val matchesQuery = q.isBlank() ||
+                store.name.lowercase().contains(q) ||
+                store.effectiveStoreCode().lowercase().contains(q) ||
+                store.storeCode.lowercase().contains(q) ||
+                store.resolvedOwnerEmails().any { it.contains(q) } ||
+                store.ownerName.lowercase().contains(q) ||
+                (note?.contactPhone?.lowercase()?.contains(q) == true) ||
+                (note?.contactName?.lowercase()?.contains(q) == true) ||
+                (note?.contactEmail?.lowercase()?.contains(q) == true)
+
+            val stats = statsByStore[store.id]
+            val matchesFilter = when (filter) {
+                SuperuserStoreFilter.ALL -> true
+                SuperuserStoreFilter.ACTIVE -> store.active && !store.isExpiredAt(nowMs)
+                SuperuserStoreFilter.EXPIRING -> store.isExpiringWithinDaysAt(7L, nowMs)
+                SuperuserStoreFilter.EXPIRED -> store.active && store.isExpiredAt(nowMs)
+                SuperuserStoreFilter.BLOCKED -> store.isPaymentBlocked()
+                SuperuserStoreFilter.ARCHIVED -> store.isArchivedOnly()
+                SuperuserStoreFilter.QUOTA_FULL -> store.isAnyQuotaFull()
+                SuperuserStoreFilter.INACTIVE -> stats != null && stats.isInactiveSince(7, store.createdAtMs, nowMs)
+                SuperuserStoreFilter.OLD_VERSION -> stats != null && stats.hasOutdatedMembers(latestVersionCode)
+            }
+            matchesQuery && matchesFilter
+        }
+        .sortedWith(
+            when (sort) {
+                SuperuserStoreSort.NAME -> compareBy<StoreSummary> { it.name.lowercase() }
+                SuperuserStoreSort.EXPIRATION -> compareBy<StoreSummary> {
+                    if (it.expiresAtMs > 0L) it.expiresAtMs else Long.MAX_VALUE
+                }.thenBy { it.name.lowercase() }
+                SuperuserStoreSort.ACTIVITY -> compareByDescending<StoreSummary> {
+                    val s = statsByStore[it.id]
+                    maxOf(s?.lastActivityAtMs ?: 0L, s?.lastSaleAtMs ?: 0L, it.updatedAtMs)
+                }.thenBy { it.name.lowercase() }
+                SuperuserStoreSort.CREATED_AT -> compareByDescending<StoreSummary> {
+                    it.createdAtMs
+                }.thenBy { it.name.lowercase() }
+            }
+        )
+}
+
+enum class BulkStoreActionType(val label: String) {
+    RENEW("Renovar"),
+    BLOCK("Bloquear por pago"),
+    UNBLOCK("Desbloquear"),
+    ARCHIVE("Archivar"),
+    CHANGE_PLAN("Cambiar plan o cupos"),
+    WHATSAPP("Avisar por WhatsApp"),
+    SEND_VERSION_NOTICE("Enviar aviso de versión")
+}
+
+data class BulkStoreChunkPlan<T>(
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val estimatedOps: Int,
+    val items: List<T>
+)
+
+fun <T> chunkBulkStoreActions(
+    items: List<T>,
+    opsPerStore: Int,
+    maxOps: Int = MAX_BULK_STORE_BATCH_OPS
+): List<BulkStoreChunkPlan<T>> {
+    if (items.isEmpty()) return emptyList()
+    val safeOpsPerStore = opsPerStore.coerceAtLeast(1)
+    val safeMaxOps = maxOps.coerceIn(safeOpsPerStore, MAX_BULK_STORE_BATCH_OPS)
+    val maxStoresPerBatch = (safeMaxOps / safeOpsPerStore).coerceAtLeast(1)
+    val grouped = items.chunked(maxStoresPerBatch)
+    val total = grouped.size
+    return grouped.mapIndexed { idx, group ->
+        BulkStoreChunkPlan(
+            chunkIndex = idx,
+            totalChunks = total,
+            estimatedOps = group.size * safeOpsPerStore,
+            items = group
+        )
+    }
+}
+
+data class BulkStoreFailureItem(
+    val storeId: String,
+    val storeName: String,
+    val errorMessage: String
+)
+
+data class BulkStoreActionResultSummary(
+    val actionLabel: String,
+    val succeededCount: Int,
+    val failures: List<BulkStoreFailureItem>
+) {
+    val failedCount: Int get() = failures.size
+}
+
 
 
 

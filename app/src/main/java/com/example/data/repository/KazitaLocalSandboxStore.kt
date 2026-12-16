@@ -18,6 +18,7 @@ import com.example.data.model.CashMovement
 import com.example.data.model.CashMovementType
 import com.example.data.model.CashSession
 import com.example.data.model.CashSessionStatus
+import com.example.data.model.DEFAULT_STORE_PLANS
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
@@ -42,10 +43,16 @@ import com.example.data.model.SocialPostTemplate
 import com.example.data.model.SocialStockDisplay
 import com.example.data.model.StartScreenOption
 import com.example.data.model.StoreClient
+import com.example.data.model.StoreDayStats
 import com.example.data.model.StoreMember
+import com.example.data.model.StoreMemberTelemetry
 import com.example.data.model.StorePayment
+import com.example.data.model.StorePlanTemplate
+import com.example.data.model.StoreStatsSummary
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.SuperuserMessageTemplatesConfig
+import com.example.data.model.SuperuserStoreNote
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.first
@@ -1256,6 +1263,253 @@ class KazitaLocalSandboxStore(context: Context) {
             prefs.edit().putString("product_import_undo_map", rawMap.toString()).apply()
         }
     }
+
+    // ---- Superusuario Pro: posponer alertas, caché de salud, notas, planes y plantillas ----
+
+    fun loadSuperuserAlertSnoozes(nowMs: Long = System.currentTimeMillis()): Map<String, Long> {
+        val raw = prefs.getString("superuser_alert_snoozes_json", null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, Long>()
+            var changed = false
+            val keys = obj.keys().asSequence().toList()
+            keys.forEach { key ->
+                val until = obj.optLong(key, 0L)
+                if (until > nowMs) {
+                    result[key] = until
+                } else {
+                    obj.remove(key)
+                    changed = true
+                }
+            }
+            if (changed) {
+                prefs.edit().putString("superuser_alert_snoozes_json", obj.toString()).apply()
+            }
+            result
+        }.getOrElse { emptyMap() }
+    }
+
+    fun saveSuperuserAlertSnooze(alertId: String, snoozedUntilMs: Long): Map<String, Long> {
+        val nowMs = System.currentTimeMillis()
+        val current = loadSuperuserAlertSnoozes(nowMs).toMutableMap()
+        if (alertId.isNotBlank() && snoozedUntilMs > nowMs) {
+            current[alertId] = snoozedUntilMs
+        } else {
+            current.remove(alertId)
+        }
+        val obj = JSONObject()
+        current.entries.toList().takeLast(200).forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString("superuser_alert_snoozes_json", obj.toString()).apply()
+        return current
+    }
+
+    fun loadSuperuserStoreStatsMap(): Map<String, StoreStatsSummary> {
+        val raw = prefs.getString("superuser_store_stats_cache_json", null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                root.keys().forEach { storeId ->
+                    val o = root.optJSONObject(storeId) ?: return@forEach
+                    val daysObj = o.optJSONObject("days")
+                    val days = buildMap {
+                        daysObj?.keys()?.forEach { dayKey ->
+                            val d = daysObj.optJSONObject(dayKey) ?: return@forEach
+                            put(
+                                dayKey,
+                                StoreDayStats(
+                                    count = d.optInt("count", 0),
+                                    total = d.optDouble("total", 0.0)
+                                )
+                            )
+                        }
+                    }
+                    val membersObj = o.optJSONObject("members")
+                    val members = buildMap {
+                        membersObj?.keys()?.forEach { uid ->
+                            val m = membersObj.optJSONObject(uid) ?: return@forEach
+                            put(
+                                uid,
+                                StoreMemberTelemetry(
+                                    v = m.optInt("v", 0),
+                                    vn = m.optString("vn", ""),
+                                    seen = m.optLong("seen", 0L)
+                                )
+                            )
+                        }
+                    }
+                    put(
+                        storeId,
+                        StoreStatsSummary(
+                            storeId = storeId,
+                            lastActivityAtMs = o.optLong("lastActivityAtMs", 0L),
+                            lastSaleAtMs = o.optLong("lastSaleAtMs", 0L),
+                            lastDayKey = o.optString("lastDayKey", ""),
+                            days = days,
+                            members = members,
+                            updatedAtMs = o.optLong("updatedAtMs", 0L),
+                            fetchedAtMs = o.optLong("fetchedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    fun saveSuperuserStoreStatsMap(statsMap: Map<String, StoreStatsSummary>) {
+        val root = JSONObject()
+        statsMap.forEach { (storeId, stats) ->
+            if (storeId.isBlank()) return@forEach
+            val daysObj = JSONObject()
+            stats.days.forEach { (dayKey, day) ->
+                daysObj.put(
+                    dayKey,
+                    JSONObject().apply {
+                        put("count", day.count)
+                        put("total", day.total)
+                    }
+                )
+            }
+            val membersObj = JSONObject()
+            stats.members.forEach { (uid, m) ->
+                membersObj.put(
+                    uid,
+                    JSONObject().apply {
+                        put("v", m.v)
+                        put("vn", m.vn)
+                        put("seen", m.seen)
+                    }
+                )
+            }
+            root.put(
+                storeId,
+                JSONObject().apply {
+                    put("lastActivityAtMs", stats.lastActivityAtMs)
+                    put("lastSaleAtMs", stats.lastSaleAtMs)
+                    put("lastDayKey", stats.lastDayKey)
+                    put("days", daysObj)
+                    put("members", membersObj)
+                    put("updatedAtMs", stats.updatedAtMs)
+                    put("fetchedAtMs", stats.fetchedAtMs)
+                }
+            )
+        }
+        prefs.edit().putString("superuser_store_stats_cache_json", root.toString()).apply()
+    }
+
+    fun loadSuperuserStoreNotesMap(): Map<String, SuperuserStoreNote> {
+        val raw = prefs.getString("superuser_store_notes_cache_json", null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                root.keys().forEach { storeId ->
+                    val o = root.optJSONObject(storeId) ?: return@forEach
+                    put(
+                        storeId,
+                        SuperuserStoreNote(
+                            storeId = storeId,
+                            notes = o.optString("notes", ""),
+                            contactName = o.optString("contactName", ""),
+                            contactPhone = o.optString("contactPhone", ""),
+                            contactEmail = o.optString("contactEmail", ""),
+                            nextContactAtMs = o.optLong("nextContactAtMs", 0L),
+                            nextContactNote = o.optString("nextContactNote", ""),
+                            tags = readStringList(o.optJSONArray("tags")),
+                            updatedAtMs = o.optLong("updatedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    fun saveSuperuserStoreNotesMap(notesMap: Map<String, SuperuserStoreNote>) {
+        val root = JSONObject()
+        notesMap.forEach { (storeId, note) ->
+            if (storeId.isBlank()) return@forEach
+            root.put(
+                storeId,
+                JSONObject().apply {
+                    put("notes", note.notes)
+                    put("contactName", note.contactName)
+                    put("contactPhone", note.contactPhone)
+                    put("contactEmail", note.contactEmail)
+                    put("nextContactAtMs", note.nextContactAtMs)
+                    put("nextContactNote", note.nextContactNote)
+                    put("tags", JSONArray(note.tags))
+                    put("updatedAtMs", note.updatedAtMs)
+                }
+            )
+        }
+        prefs.edit().putString("superuser_store_notes_cache_json", root.toString()).apply()
+    }
+
+    fun loadSuperuserPlans(): List<StorePlanTemplate> {
+        val raw = prefs.getString("superuser_plans_cache_json", null) ?: return DEFAULT_STORE_PLANS
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id", "").trim()
+                val name = o.optString("name", "").trim()
+                if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                StorePlanTemplate(
+                    id = id,
+                    name = name,
+                    maxOwners = o.optInt("maxOwners", 1).coerceIn(1, 20),
+                    maxAdmins = o.optInt("maxAdmins", 1).coerceIn(0, 50),
+                    maxSellers = o.optInt("maxSellers", 3).coerceIn(0, 200),
+                    durationDays = o.optInt("durationDays", 30).coerceIn(1, 3650)
+                )
+            }
+            if (list.isEmpty()) DEFAULT_STORE_PLANS else list
+        }.getOrElse { DEFAULT_STORE_PLANS }
+    }
+
+    fun saveSuperuserPlans(plans: List<StorePlanTemplate>) {
+        val arr = JSONArray()
+        plans.forEach { p ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("maxOwners", p.maxOwners)
+                    put("maxAdmins", p.maxAdmins)
+                    put("maxSellers", p.maxSellers)
+                    put("durationDays", p.durationDays)
+                }
+            )
+        }
+        prefs.edit().putString("superuser_plans_cache_json", arr.toString()).apply()
+    }
+
+    fun loadSuperuserMessageTemplates(): SuperuserMessageTemplatesConfig {
+        val raw = prefs.getString("superuser_message_templates_cache_json", null)
+            ?: return SuperuserMessageTemplatesConfig.defaults()
+        return runCatching {
+            val o = JSONObject(raw)
+            val defaults = SuperuserMessageTemplatesConfig.defaults()
+            SuperuserMessageTemplatesConfig(
+                welcome = o.optString("welcome", defaults.welcome).ifBlank { defaults.welcome },
+                paymentReminder = o.optString("paymentReminder", defaults.paymentReminder).ifBlank { defaults.paymentReminder },
+                expiringSoon = o.optString("expiringSoon", defaults.expiringSoon).ifBlank { defaults.expiringSoon },
+                newVersion = o.optString("newVersion", defaults.newVersion).ifBlank { defaults.newVersion },
+                paymentBlocked = o.optString("paymentBlocked", defaults.paymentBlocked).ifBlank { defaults.paymentBlocked },
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrElse { SuperuserMessageTemplatesConfig.defaults() }
+    }
+
+    fun saveSuperuserMessageTemplates(config: SuperuserMessageTemplatesConfig) {
+        val obj = JSONObject().apply {
+            put("welcome", config.welcome)
+            put("paymentReminder", config.paymentReminder)
+            put("expiringSoon", config.expiringSoon)
+            put("newVersion", config.newVersion)
+            put("paymentBlocked", config.paymentBlocked)
+            put("updatedAtMs", config.updatedAtMs)
+        }
+        prefs.edit().putString("superuser_message_templates_cache_json", obj.toString()).apply()
+    }
 }
 
 class KazitaUserPreferencesDataStore(context: Context) {
@@ -1455,6 +1709,22 @@ class KazitaUserPreferencesDataStore(context: Context) {
             if (currentUidOrEmail.isNotBlank()) {
                 prefs[lastSeenWhatsNewSeqKey(currentUidOrEmail)] = 0
             }
+        }
+    }
+
+    private fun dailyTelemetryKey(uid: String, storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("daily_telemetry_day_${sanitizeKeyPart(uid)}_${sanitizeKeyPart(storeId)}")
+
+    suspend fun shouldRecordDailyTelemetry(uid: String, storeId: String, dayKey: String): Boolean {
+        if (uid.isBlank() || storeId.isBlank() || dayKey.isBlank()) return false
+        val prefs = appContext.kazitaUserPrefsDataStore.data.first()
+        return prefs[dailyTelemetryKey(uid, storeId)] != dayKey
+    }
+
+    suspend fun markDailyTelemetryRecorded(uid: String, storeId: String, dayKey: String) {
+        if (uid.isBlank() || storeId.isBlank() || dayKey.isBlank()) return
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[dailyTelemetryKey(uid, storeId)] = dayKey
         }
     }
 

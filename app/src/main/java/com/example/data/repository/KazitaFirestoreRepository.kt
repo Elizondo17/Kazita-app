@@ -9,16 +9,23 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.model.APP_CONFIG_MESSAGE_TEMPLATES_DOC
+import com.example.data.model.APP_CONFIG_PLANS_DOC
 import com.example.data.model.AccessSolicitud
+import com.example.data.model.AnnouncementLevel
+import com.example.data.model.AnnouncementScope
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BLOCKED_REASON_PAYMENT
+import com.example.data.model.BulkStoreActionResultSummary
+import com.example.data.model.BulkStoreFailureItem
 import com.example.data.model.CartLineItem
 import com.example.data.model.CashMovement
 import com.example.data.model.CashMovementType
 import com.example.data.model.CashSession
 import com.example.data.model.CashSessionStatus
 import com.example.data.model.CatalogPublishResult
+import com.example.data.model.DEFAULT_STORE_PLANS
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
@@ -32,8 +39,11 @@ import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaTeamNotification
-import com.example.data.model.PreOrderStatus
+import com.example.data.model.MAX_BULK_STORE_BATCH_OPS
+import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.PLATFORM_STORE_NOTES_COLLECTION
+import com.example.data.model.PreOrderStatus
 import com.example.data.model.ProductImportChunk
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
@@ -53,16 +63,23 @@ import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreCodeLookup
+import com.example.data.model.StoreDayStats
 import com.example.data.model.StoreDeletionImpact
 import com.example.data.model.StoreDeletionRunFailure
 import com.example.data.model.StoreDeletionStage
 import com.example.data.model.StoreDeletionStageException
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.StoreMemberTelemetry
 import com.example.data.model.StorePayment
+import com.example.data.model.StorePlanTemplate
+import com.example.data.model.StoreStatsSummary
 import com.example.data.model.StoreSummary
 import com.example.data.model.SuperuserInboxNotice
-import com.example.data.model.MAX_DELETE_BATCH_OPS
+import com.example.data.model.SuperuserMessageTemplatesConfig
+import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.calculateRenewalExpiresAtMs
+import com.example.data.model.chunkBulkStoreActions
 import com.example.data.model.chunkCleanupItemsByOpCost
 import com.example.data.model.emailToClaimDocId
 import com.example.data.model.executeStagedBatchDeletes
@@ -2600,6 +2617,16 @@ class KazitaFirestoreRepository(context: Context) {
             currentPath = "${storeRef.path}/private"
             val storePrivateRefs = storeRef.collection("private").get().await().documents.map { it.reference }
 
+            val storeStatsSummaryRef = storeRef.collection("stats").document("summary")
+            val storeStatsRefs = if (runCatching { storeStatsSummaryRef.get().await().exists() }.getOrDefault(false)) {
+                listOf(storeStatsSummaryRef)
+            } else emptyList()
+
+            val platformNoteRef = db.collection(PLATFORM_STORE_NOTES_COLLECTION).document(storeId)
+            val platformNoteRefs = if (runCatching { platformNoteRef.get().await().exists() }.getOrDefault(false)) {
+                listOf(platformNoteRef)
+            } else emptyList()
+
             val pubRef = db.collection("public_catalog").document(storeId)
             val pubSubRefs = mutableListOf<DocumentReference>()
             currentPath = "${pubRef.path}/items"
@@ -2669,6 +2696,7 @@ class KazitaFirestoreRepository(context: Context) {
                 StoreDeletionStage("Eliminando auditoría de tienda", auditLogRefs),
                 StoreDeletionStage("Eliminando historial de pagos", paymentRefs),
                 StoreDeletionStage("Eliminando configuración privada de tienda", storePrivateRefs),
+                StoreDeletionStage("Eliminando resumen de salud y notas", storeStatsRefs + platformNoteRefs),
                 StoreDeletionStage("Eliminando subcolecciones de catálogo público", pubSubRefs),
                 StoreDeletionStage("Eliminando catálogo público", pubRootRefs),
                 StoreDeletionStage("Eliminando códigos y reclamos de dueño", codeRefsByPath.values.toList() + claimRefsByPath.values.toList()),
@@ -4642,202 +4670,6 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun importProductsChunkBatch(
-        storeId: String,
-        chunk: ProductImportChunk
-    ): Result<Unit> {
-        val storeRef = db.collection("stores").document(storeId)
-        val firstProdPath = chunk.items.firstOrNull()?.let {
-            storeRef.collection("products").document(it.product.id).path
-        } ?: "${storeRef.path}/products"
-        return try {
-            requireUserId()
-            val batch = db.batch()
-            val nowMs = System.currentTimeMillis()
-            chunk.items.forEach { item ->
-                val product = item.product
-                val docRef = storeRef.collection("products").document(product.id)
-                val privateRef = docRef.collection("private").document("data")
-                val cleanStock = product.stock.coerceAtLeast(0)
-                val cleanMinStock = product.minStock.coerceAtLeast(0)
-                val cleanUnitCost = product.unitCost.coerceAtLeast(0.0)
-                val inStock = cleanStock > 0
-                val cleanColors = product.detectedColors
-                    .map { it.trim().take(24) }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .take(6)
-                val resolvedCommission = SellerCommission(
-                    type = product.commission.normalizedType(),
-                    value = product.commission.value.coerceAtLeast(0.0),
-                    enabled = product.commission.enabled
-                )
-                val resolvedProfit = product.copy(
-                    unitCost = cleanUnitCost,
-                    commission = resolvedCommission
-                ).effectiveSellerProfitPerUnit()
-
-                if (item.isNew) {
-                    val payload = linkedMapOf<String, Any>(
-                        "storeId" to storeId,
-                        "name" to product.name.trim().take(80),
-                        "category" to product.category.trim().take(40).ifBlank { "General" },
-                        "photoUrl" to product.photoUrl.trim().take(600),
-                        "detectedColors" to cleanColors,
-                        "stock" to cleanStock,
-                        "inStock" to inStock,
-                        "minStock" to cleanMinStock,
-                        "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                        "commission" to mapOf(
-                            "type" to resolvedCommission.normalizedType(),
-                            "value" to resolvedCommission.value,
-                            "enabled" to resolvedCommission.enabled
-                        ),
-                        "fixedSellerProfit" to resolvedProfit,
-                        "visible" to product.visible,
-                        "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
-                        "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
-                        "lowStockAlertSent" to (cleanStock in 1..cleanMinStock && product.lowStockAlertSent),
-                        "active" to true,
-                        "updatedAtMs" to nowMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (product.importId.isNotBlank()) {
-                        payload["importId"] = product.importId.trim().take(80)
-                    }
-                    batch.set(docRef, payload)
-                } else if (item.updateStockAndPricesOnly) {
-                    batch.update(
-                        docRef,
-                        mapOf(
-                            "stock" to cleanStock,
-                            "inStock" to inStock,
-                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                            "fixedSellerProfit" to resolvedProfit,
-                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
-                            "unitCost" to FieldValue.delete(),
-                            "updatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    batch.update(
-                        docRef,
-                        mapOf(
-                            "name" to product.name.trim().take(80),
-                            "category" to product.category.trim().take(40).ifBlank { "General" },
-                            "photoUrl" to product.photoUrl.trim().take(600),
-                            "stock" to cleanStock,
-                            "inStock" to inStock,
-                            "minStock" to cleanMinStock,
-                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                            "fixedSellerProfit" to resolvedProfit,
-                            "visible" to product.visible,
-                            "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
-                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
-                            "unitCost" to FieldValue.delete(),
-                            "updatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                batch.set(
-                    privateRef,
-                    mapOf(
-                        "unitCost" to cleanUnitCost,
-                        "updatedAtMs" to nowMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val wrapped = wrapFirestoreFailure(
-                e,
-                OperationType.WRITE,
-                "$firstProdPath (lote ${chunk.chunkIndex + 1}/${chunk.totalChunks})"
-            )
-            handleFirestoreError(wrapped, OperationType.WRITE, firstProdPath)
-            Result.failure(wrapped)
-        }
-    }
-
-    suspend fun findProductIdsUsedInCloudSalesOrPreOrders(
-        storeId: String,
-        candidateIds: Set<String>
-    ): Result<Set<String>> {
-        if (candidateIds.isEmpty()) return Result.success(emptySet())
-        val storeRef = db.collection("stores").document(storeId)
-        return try {
-            requireUserId()
-            val used = mutableSetOf<String>()
-            val salesSnap = storeRef.collection("sales").get().await()
-            salesSnap.documents.forEach { doc ->
-                val rawLines = doc.get("lineItems") as? List<*>
-                rawLines?.forEach { entry ->
-                    val map = entry as? Map<*, *>
-                    val pid = map?.get("productId")?.toString()?.trim().orEmpty()
-                    if (pid.isNotBlank() && pid in candidateIds) {
-                        used += pid
-                    }
-                }
-            }
-            val preOrdersSnap = storeRef.collection("pre_orders").get().await()
-            preOrdersSnap.documents.forEach { doc ->
-                val pid = doc.getString("productId")?.trim().orEmpty()
-                if (pid.isNotBlank() && pid in candidateIds) {
-                    used += pid
-                }
-            }
-            Result.success(used)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(wrapFirestoreFailure(e, OperationType.LIST, "${storeRef.path}/sales"))
-        }
-    }
-
-    suspend fun deleteProductsBatchInChunks(
-        storeId: String,
-        productIds: List<String>
-    ): Result<Int> {
-        if (productIds.isEmpty()) return Result.success(0)
-        val storeRef = db.collection("stores").document(storeId)
-        val maxItemsPerBatch = (MAX_PRODUCT_IMPORT_BATCH_OPS / 2).coerceAtLeast(1)
-        val chunks = productIds.distinct().chunked(maxItemsPerBatch)
-        var deletedCount = 0
-        return try {
-            requireUserId()
-            for ((idx, chunk) in chunks.withIndex()) {
-                val batch = db.batch()
-                chunk.forEach { pid ->
-                    val prodRef = storeRef.collection("products").document(pid)
-                    batch.delete(prodRef.collection("private").document("data"))
-                    batch.delete(prodRef)
-                }
-                try {
-                    batch.commit().await()
-                    deletedCount += chunk.size
-                } catch (e: Exception) {
-                    throw wrapFirestoreFailure(
-                        e,
-                        OperationType.DELETE,
-                        "${storeRef.path}/products (deshacer lote ${idx + 1}/${chunks.size})"
-                    )
-                }
-            }
-            Result.success(deletedCount)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
     suspend fun adjustProductStockTransaction(
         storeId: String,
         productId: String,
@@ -5194,6 +5026,25 @@ class KazitaFirestoreRepository(context: Context) {
                     "totalCreditCreated" to FieldValue.increment(pendingBalance),
                     "updatedAtMs" to nowMs,
                     "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+
+            val statsSummaryRef = storeRef.collection("stats").document("summary")
+            batch.set(
+                statsSummaryRef,
+                mapOf(
+                    "lastActivityAtMs" to sale.createdAtMs.coerceAtLeast(0L),
+                    "lastSaleAtMs" to sale.createdAtMs.coerceAtLeast(0L),
+                    "lastDayKey" to dayKey,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "days" to mapOf(
+                        dayKey to mapOf(
+                            "count" to FieldValue.increment(1L),
+                            "total" to FieldValue.increment(sale.totalAmount.coerceAtLeast(0.0))
+                        )
+                    )
                 ),
                 SetOptions.merge()
             )
@@ -6700,6 +6551,689 @@ class KazitaFirestoreRepository(context: Context) {
             handleFirestoreError(e, OperationType.DELETE, storeRef.path)
             Result.failure(e)
         }
+    }
+
+    // ==================== SUPERUSUARIO PRO (PARTES A-E) ====================
+
+    suspend fun recordMemberDailyHeartbeat(
+        storeId: String,
+        uid: String,
+        versionCode: Int,
+        versionName: String
+    ): Result<Unit> {
+        if (!isFirebaseAvailable() || storeId.isBlank() || uid.isBlank()) return Result.success(Unit)
+        val statsRef = db.collection("stores").document(storeId).collection("stats").document("summary")
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val safeVersionCode = versionCode.coerceIn(1, 1_000_000)
+            val safeVersionName = versionName.trim().ifBlank { "1.0.0" }.take(40)
+            statsRef.set(
+                mapOf(
+                    "lastActivityAtMs" to nowMs,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "members" to mapOf(
+                        uid to mapOf(
+                            "v" to safeVersionCode,
+                            "vn" to safeVersionName,
+                            "seen" to nowMs
+                        )
+                    )
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, statsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pruneStaleStoreStatsDays(
+        storeId: String,
+        staleDayKeys: List<String>
+    ): Result<Unit> {
+        if (!isFirebaseAvailable() || storeId.isBlank() || staleDayKeys.isEmpty()) return Result.success(Unit)
+        val statsRef = db.collection("stores").document(storeId).collection("stats").document("summary")
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val updates = linkedMapOf<String, Any>(
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            staleDayKeys.take(30).forEach { key ->
+                if (Regex("^[0-9]{8}$").matches(key)) {
+                    updates["days.$key"] = FieldValue.delete()
+                }
+            }
+            if (updates.size <= 2) return Result.success(Unit)
+            statsRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, statsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchStoreStatsSummary(storeId: String): Result<StoreStatsSummary?> {
+        if (!isFirebaseAvailable() || storeId.isBlank()) return Result.success(null)
+        val statsRef = db.collection("stores").document(storeId).collection("stats").document("summary")
+        return try {
+            requireUserId()
+            val snap = statsRef.get().await()
+            if (!snap.exists()) return Result.success(null)
+            val nowMs = System.currentTimeMillis()
+            @Suppress("UNCHECKED_CAST")
+            val rawDays = snap.get("days") as? Map<String, Any?> ?: emptyMap()
+            val days = buildMap {
+                rawDays.forEach { (k, v) ->
+                    val m = v as? Map<*, *> ?: return@forEach
+                    val count = (m["count"] as? Number)?.toInt() ?: 0
+                    val total = (m["total"] as? Number)?.toDouble() ?: 0.0
+                    put(k, StoreDayStats(count = count, total = total))
+                }
+            }
+            @Suppress("UNCHECKED_CAST")
+            val rawMembers = snap.get("members") as? Map<String, Any?> ?: emptyMap()
+            val members = buildMap {
+                rawMembers.forEach { (uidKey, v) ->
+                    val m = v as? Map<*, *> ?: return@forEach
+                    put(
+                        uidKey,
+                        StoreMemberTelemetry(
+                            v = (m["v"] as? Number)?.toInt() ?: 0,
+                            vn = (m["vn"] as? String).orEmpty(),
+                            seen = (m["seen"] as? Number)?.toLong() ?: 0L
+                        )
+                    )
+                }
+            }
+            Result.success(
+                StoreStatsSummary(
+                    storeId = storeId,
+                    lastActivityAtMs = snap.getLong("lastActivityAtMs") ?: 0L,
+                    lastSaleAtMs = snap.getLong("lastSaleAtMs") ?: 0L,
+                    lastDayKey = snap.getString("lastDayKey").orEmpty(),
+                    days = days,
+                    members = members,
+                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
+                    fetchedAtMs = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, statsRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAllPlatformStoreNotesOnce(): Result<Map<String, SuperuserStoreNote>> {
+        if (!isFirebaseAvailable()) return Result.success(emptyMap())
+        val path = PLATFORM_STORE_NOTES_COLLECTION
+        return try {
+            requireUserId()
+            val docs = db.collection(PLATFORM_STORE_NOTES_COLLECTION)
+                .limit(150)
+                .get()
+                .await()
+            val map = buildMap {
+                docs.documents.forEach { doc ->
+                    val storeId = doc.id
+                    if (storeId.isNotBlank()) {
+                        @Suppress("UNCHECKED_CAST")
+                        val tags = (doc.get("tags") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                        put(
+                            storeId,
+                            SuperuserStoreNote(
+                                storeId = storeId,
+                                notes = doc.getString("notes").orEmpty(),
+                                contactName = doc.getString("contactName").orEmpty(),
+                                contactPhone = doc.getString("contactPhone").orEmpty(),
+                                contactEmail = doc.getString("contactEmail").orEmpty(),
+                                nextContactAtMs = doc.getLong("nextContactAtMs") ?: 0L,
+                                nextContactNote = doc.getString("nextContactNote").orEmpty(),
+                                tags = tags,
+                                updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                            )
+                        )
+                    }
+                }
+            }
+            Result.success(map)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePlatformStoreNote(note: SuperuserStoreNote): Result<SuperuserStoreNote> {
+        val docRef = db.collection(PLATFORM_STORE_NOTES_COLLECTION).document(note.storeId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = note.copy(
+                notes = note.notes.trim().take(2000),
+                contactName = note.contactName.trim().take(80),
+                contactPhone = note.contactPhone.trim().take(25),
+                contactEmail = note.contactEmail.trim().lowercase().take(120),
+                nextContactAtMs = note.nextContactAtMs.coerceAtLeast(0L),
+                nextContactNote = note.nextContactNote.trim().take(240),
+                tags = note.tags.map { it.trim().take(30) }.filter { it.isNotBlank() }.distinct().take(15),
+                updatedAtMs = nowMs
+            )
+            docRef.set(
+                mapOf(
+                    "notes" to clean.notes,
+                    "contactName" to clean.contactName,
+                    "contactPhone" to clean.contactPhone,
+                    "contactEmail" to clean.contactEmail,
+                    "nextContactAtMs" to clean.nextContactAtMs,
+                    "nextContactNote" to clean.nextContactNote,
+                    "tags" to clean.tags,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchAppPlans(): Result<List<StorePlanTemplate>> {
+        if (!isFirebaseAvailable()) return Result.success(DEFAULT_STORE_PLANS)
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_PLANS_DOC)
+        return try {
+            requireUserId()
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(DEFAULT_STORE_PLANS)
+            val rawPlans = snap.get("plans") as? List<*> ?: return Result.success(DEFAULT_STORE_PLANS)
+            val parsed = rawPlans.mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val id = (m["id"] as? String)?.trim().orEmpty()
+                val name = (m["name"] as? String)?.trim().orEmpty()
+                if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                StorePlanTemplate(
+                    id = id,
+                    name = name,
+                    maxOwners = ((m["maxOwners"] as? Number)?.toInt() ?: 1).coerceIn(1, 20),
+                    maxAdmins = ((m["maxAdmins"] as? Number)?.toInt() ?: 1).coerceIn(0, 50),
+                    maxSellers = ((m["maxSellers"] as? Number)?.toInt() ?: 3).coerceIn(0, 150),
+                    durationDays = ((m["durationDays"] as? Number)?.toInt() ?: 30).coerceIn(1, 3650)
+                )
+            }
+            Result.success(if (parsed.isEmpty()) DEFAULT_STORE_PLANS else parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAppPlans(plans: List<StorePlanTemplate>): Result<List<StorePlanTemplate>> {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_PLANS_DOC)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val sanitized = plans.take(10).mapIndexed { idx, p ->
+                val cleanName = p.name.trim().ifBlank { "Plan ${idx + 1}" }.take(40)
+                val cleanId = p.id.trim().ifBlank { "plan_${idx + 1}" }.take(40)
+                p.copy(
+                    id = cleanId,
+                    name = cleanName,
+                    maxOwners = p.maxOwners.coerceIn(1, 20),
+                    maxAdmins = p.maxAdmins.coerceIn(0, 50),
+                    maxSellers = p.maxSellers.coerceIn(0, 150),
+                    durationDays = p.durationDays.coerceIn(1, 3650)
+                )
+            }.ifEmpty { DEFAULT_STORE_PLANS }
+            val payloadList = sanitized.map { p ->
+                mapOf(
+                    "id" to p.id,
+                    "name" to p.name,
+                    "maxOwners" to p.maxOwners,
+                    "maxAdmins" to p.maxAdmins,
+                    "maxSellers" to p.maxSellers,
+                    "durationDays" to p.durationDays
+                )
+            }
+            docRef.set(
+                mapOf(
+                    "plans" to payloadList,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(sanitized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchMessageTemplates(): Result<SuperuserMessageTemplatesConfig> {
+        if (!isFirebaseAvailable()) return Result.success(SuperuserMessageTemplatesConfig.defaults())
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_MESSAGE_TEMPLATES_DOC)
+        return try {
+            requireUserId()
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(SuperuserMessageTemplatesConfig.defaults())
+            val defaults = SuperuserMessageTemplatesConfig.defaults()
+            Result.success(
+                SuperuserMessageTemplatesConfig(
+                    welcome = snap.getString("welcome")?.takeIf { it.isNotBlank() } ?: defaults.welcome,
+                    paymentReminder = snap.getString("paymentReminder")?.takeIf { it.isNotBlank() } ?: defaults.paymentReminder,
+                    expiringSoon = snap.getString("expiringSoon")?.takeIf { it.isNotBlank() } ?: defaults.expiringSoon,
+                    newVersion = snap.getString("newVersion")?.takeIf { it.isNotBlank() } ?: defaults.newVersion,
+                    paymentBlocked = snap.getString("paymentBlocked")?.takeIf { it.isNotBlank() } ?: defaults.paymentBlocked,
+                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveMessageTemplates(config: SuperuserMessageTemplatesConfig): Result<SuperuserMessageTemplatesConfig> {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_MESSAGE_TEMPLATES_DOC)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val defaults = SuperuserMessageTemplatesConfig.defaults()
+            val clean = SuperuserMessageTemplatesConfig(
+                welcome = config.welcome.trim().ifBlank { defaults.welcome }.take(1000),
+                paymentReminder = config.paymentReminder.trim().ifBlank { defaults.paymentReminder }.take(1000),
+                expiringSoon = config.expiringSoon.trim().ifBlank { defaults.expiringSoon }.take(1000),
+                newVersion = config.newVersion.trim().ifBlank { defaults.newVersion }.take(1000),
+                paymentBlocked = config.paymentBlocked.trim().ifBlank { defaults.paymentBlocked }.take(1000),
+                updatedAtMs = nowMs
+            )
+            docRef.set(
+                mapOf(
+                    "welcome" to clean.welcome,
+                    "paymentReminder" to clean.paymentReminder,
+                    "expiringSoon" to clean.expiringSoon,
+                    "newVersion" to clean.newVersion,
+                    "paymentBlocked" to clean.paymentBlocked,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun checkStoreCodeAvailable(rawCode: String): Result<Boolean> {
+        val clean = rawCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (clean.length !in 4..12) return Result.success(false)
+        if (!isFirebaseAvailable()) return Result.success(true)
+        val docRef = db.collection("store_codes").document(clean)
+        return try {
+            requireUserId()
+            val snap = docRef.get().await()
+            Result.success(!snap.exists())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkOwnerEmailAvailable(rawEmail: String): Result<Boolean> {
+        val clean = normalizeGoogleEmail(rawEmail)
+        if (!isValidGoogleEmail(clean)) return Result.success(false)
+        if (!isFirebaseAvailable()) return Result.success(true)
+        val claimId = emailToClaimDocId(clean)
+        return try {
+            requireUserId()
+            val snap = db.collection("owner_claims").document(claimId).get().await()
+            Result.success(!snap.exists())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun executeBulkRenewStores(
+        stores: List<StoreSummary>,
+        addDays: Int,
+        recordPayment: Boolean,
+        paymentAmountPerStore: Double,
+        note: String,
+        onChunkSucceeded: (List<Pair<StoreSummary, Long>>) -> Unit = {}
+    ): BulkStoreActionResultSummary {
+        val safeDays = addDays.coerceIn(1, 3650)
+        val safeAmount = paymentAmountPerStore.coerceAtLeast(0.0)
+        val cleanNote = note.trim().take(300)
+        val opsPerStore = if (recordPayment) 2 else 1
+        val chunks = chunkBulkStoreActions(stores, opsPerStore = opsPerStore, maxOps = MAX_BULK_STORE_BATCH_OPS - 1)
+        val uid = runCatching { requireUserId() }.getOrDefault("")
+        val email = runCatching { requireVerifiedEmail() }.getOrDefault("")
+        var succeeded = 0
+        val failures = mutableListOf<BulkStoreFailureItem>()
+
+        for (chunk in chunks) {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val batch = db.batch()
+                val renewedPairs = mutableListOf<Pair<StoreSummary, Long>>()
+                chunk.items.forEach { store ->
+                    val newExp = calculateRenewalExpiresAtMs(store.expiresAtMs, safeDays, nowMs)
+                    val storeRef = db.collection("stores").document(store.id)
+                    val storeUpdates = linkedMapOf<String, Any>(
+                        "active" to true,
+                        "blockedReason" to "",
+                        "blockedAtMs" to 0L,
+                        "blockMessage" to "",
+                        "expiresAtMs" to newExp,
+                        "expiryNotice5dSentForMs" to 0L,
+                        "expiryNotice3dSentForMs" to 0L,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (recordPayment) {
+                        storeUpdates["lastPaymentAtMs"] = nowMs
+                        storeUpdates["lastPaymentAmount"] = safeAmount
+                        val payId = "pay_${nowMs}_${UUID.randomUUID().toString().take(8)}"
+                        batch.set(
+                            storeRef.collection("payments").document(payId),
+                            mapOf(
+                                "storeId" to store.id,
+                                "amount" to safeAmount,
+                                "paidAtMs" to nowMs,
+                                "days" to safeDays,
+                                "newExpiresAtMs" to newExp,
+                                "note" to cleanNote,
+                                "recordedByUid" to uid,
+                                "recordedByEmail" to email.take(120),
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.update(storeRef, storeUpdates)
+                    renewedPairs += store to newExp
+                }
+                val logId = "plog_${nowMs}_${UUID.randomUUID().toString().take(8)}"
+                batch.set(
+                    db.collection("platform_audit_logs").document(logId),
+                    mapOf(
+                        "storeId" to "PLATFORM",
+                        "actorUid" to uid,
+                        "actorEmail" to email.take(120),
+                        "actorRole" to KazitaRole.SUPERUSER.name,
+                        "actionType" to "BULK_STORES_RENEWED",
+                        "targetId" to "BULK_${chunk.items.size}",
+                        "summary" to "Renovación masiva (+${safeDays}d) en ${chunk.items.size} tiendas".take(300),
+                        "createdAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+                renewedPairs.forEach { (store, newExp) ->
+                    syncStoreActiveStateToPublicAndCode(
+                        storeId = store.id,
+                        storeCode = store.effectiveStoreCode(),
+                        active = true,
+                        blockedReason = "",
+                        expiresAtMs = newExp,
+                        nowMs = nowMs
+                    )
+                }
+                succeeded += chunk.items.size
+                onChunkSucceeded(renewedPairs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = wrapFirestoreFailure(e, OperationType.WRITE, "stores/bulk_renew").message ?: "Error al renovar"
+                chunk.items.forEach { s ->
+                    failures += BulkStoreFailureItem(s.id, s.name, msg)
+                }
+            }
+        }
+        return BulkStoreActionResultSummary("Renovar (+${safeDays} días)", succeeded, failures)
+    }
+
+    suspend fun executeBulkStoreStateChange(
+        stores: List<StoreSummary>,
+        actionLabel: String,
+        auditActionType: String,
+        blockPayment: Boolean? = null,
+        archiveStore: Boolean? = null,
+        blockMessage: String = "",
+        maxOwners: Int? = null,
+        maxAdmins: Int? = null,
+        maxSellers: Int? = null,
+        onChunkSucceeded: (List<StoreSummary>) -> Unit = {}
+    ): BulkStoreActionResultSummary {
+        val chunks = chunkBulkStoreActions(stores, opsPerStore = 1, maxOps = MAX_BULK_STORE_BATCH_OPS - 1)
+        val uid = runCatching { requireUserId() }.getOrDefault("")
+        val email = runCatching { requireVerifiedEmail() }.getOrDefault("")
+        var succeeded = 0
+        val failures = mutableListOf<BulkStoreFailureItem>()
+
+        for (chunk in chunks) {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val batch = db.batch()
+                val updatedList = mutableListOf<StoreSummary>()
+                chunk.items.forEach { store ->
+                    val updates = linkedMapOf<String, Any>(
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    var nextStore = store.copy(updatedAtMs = nowMs)
+                    if (blockPayment != null) {
+                        if (blockPayment) {
+                            val cleanMsg = blockMessage.trim().take(300)
+                            updates["active"] = false
+                            updates["blockedReason"] = BLOCKED_REASON_PAYMENT
+                            updates["blockedAtMs"] = nowMs
+                            updates["blockMessage"] = cleanMsg
+                            nextStore = nextStore.copy(
+                                active = false,
+                                blockedReason = BLOCKED_REASON_PAYMENT,
+                                blockedAtMs = nowMs,
+                                blockMessage = cleanMsg
+                            )
+                        } else {
+                            updates["active"] = true
+                            updates["blockedReason"] = ""
+                            updates["blockedAtMs"] = 0L
+                            updates["blockMessage"] = ""
+                            nextStore = nextStore.copy(
+                                active = true,
+                                blockedReason = "",
+                                blockedAtMs = 0L,
+                                blockMessage = ""
+                            )
+                        }
+                    } else if (archiveStore != null) {
+                        val nextActive = !archiveStore
+                        updates["active"] = nextActive
+                        updates["blockedReason"] = ""
+                        updates["blockedAtMs"] = 0L
+                        updates["blockMessage"] = ""
+                        nextStore = nextStore.copy(
+                            active = nextActive,
+                            blockedReason = "",
+                            blockedAtMs = 0L,
+                            blockMessage = ""
+                        )
+                    }
+                    if (maxOwners != null && maxAdmins != null && maxSellers != null) {
+                        val safeOwners = maxOf(store.currentOwnersCount, maxOwners.coerceIn(1, 20))
+                        val safeAdmins = maxOf(store.currentAdminsCount, maxAdmins.coerceIn(0, 50))
+                        val safeSellers = maxOf(store.currentSellersCount, maxSellers.coerceIn(0, 150))
+                        updates["maxOwners"] = safeOwners
+                        updates["maxAdmins"] = safeAdmins
+                        updates["maxSellers"] = safeSellers
+                        nextStore = nextStore.copy(
+                            maxOwners = safeOwners,
+                            maxAdmins = safeAdmins,
+                            maxSellers = safeSellers
+                        )
+                    }
+                    batch.update(db.collection("stores").document(store.id), updates)
+                    updatedList += nextStore
+                }
+                val logId = "plog_${nowMs}_${UUID.randomUUID().toString().take(8)}"
+                batch.set(
+                    db.collection("platform_audit_logs").document(logId),
+                    mapOf(
+                        "storeId" to "PLATFORM",
+                        "actorUid" to uid,
+                        "actorEmail" to email.take(120),
+                        "actorRole" to KazitaRole.SUPERUSER.name,
+                        "actionType" to auditActionType,
+                        "targetId" to "BULK_${chunk.items.size}",
+                        "summary" to "$actionLabel en ${chunk.items.size} tiendas".take(300),
+                        "createdAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+                updatedList.forEach { s ->
+                    if (blockPayment != null || archiveStore != null) {
+                        syncStoreActiveStateToPublicAndCode(
+                            storeId = s.id,
+                            storeCode = s.effectiveStoreCode(),
+                            active = s.active,
+                            blockedReason = s.blockedReason,
+                            expiresAtMs = null,
+                            nowMs = nowMs
+                        )
+                    }
+                }
+                succeeded += chunk.items.size
+                onChunkSucceeded(updatedList)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = wrapFirestoreFailure(e, OperationType.WRITE, "stores/bulk_update").message ?: "Error al actualizar"
+                chunk.items.forEach { s ->
+                    failures += BulkStoreFailureItem(s.id, s.name, msg)
+                }
+            }
+        }
+        return BulkStoreActionResultSummary(actionLabel, succeeded, failures)
+    }
+
+    suspend fun executeBulkSendVersionAnnouncements(
+        stores: List<StoreSummary>,
+        title: String,
+        message: String,
+        recommendedVersionName: String,
+        recommendedVersionCode: Int,
+        downloadUrl: String,
+        level: AnnouncementLevel,
+        minimumVersionName: String,
+        minimumVersionCode: Int,
+        onChunkSucceeded: (List<AppAnnouncementConfig>) -> Unit = {}
+    ): BulkStoreActionResultSummary {
+        val chunks = chunkBulkStoreActions(stores, opsPerStore = 1, maxOps = MAX_BULK_STORE_BATCH_OPS - 1)
+        val uid = runCatching { requireUserId() }.getOrDefault("")
+        val email = runCatching { requireVerifiedEmail() }.getOrDefault("")
+        val cleanTitle = title.trim().ifBlank { "Nueva versión disponible" }.take(120)
+        val cleanMessage = message.trim().ifBlank { "Hay una nueva actualización de Kazita." }.take(1000)
+        val cleanUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }.take(500)
+        var succeeded = 0
+        val failures = mutableListOf<BulkStoreFailureItem>()
+
+        for (chunk in chunks) {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val batch = db.batch()
+                val createdAnns = mutableListOf<AppAnnouncementConfig>()
+                chunk.items.forEach { store ->
+                    val annId = "ann_${nowMs}_${store.id.take(16)}_${UUID.randomUUID().toString().take(6)}"
+                    val ann = AppAnnouncementConfig(
+                        id = annId,
+                        active = true,
+                        levelRaw = level.name,
+                        targetScope = AnnouncementScope.STORE.name,
+                        targetStoreId = store.id,
+                        recommendedVersionName = recommendedVersionName.trim().take(40),
+                        recommendedVersionCode = recommendedVersionCode.coerceIn(0, 1_000_000),
+                        minimumVersionName = minimumVersionName.trim().take(40),
+                        minimumVersionCode = minimumVersionCode.coerceIn(0, 1_000_000),
+                        title = cleanTitle,
+                        message = cleanMessage,
+                        downloadUrl = cleanUrl,
+                        publishedAtMs = nowMs
+                    )
+                    batch.set(
+                        db.collection("app_announcements").document(annId),
+                        mapOf(
+                            "active" to ann.active,
+                            "levelRaw" to ann.levelRaw,
+                            "targetScope" to ann.targetScope,
+                            "targetStoreId" to ann.targetStoreId,
+                            "recommendedVersionName" to ann.recommendedVersionName,
+                            "recommendedVersionCode" to ann.recommendedVersionCode,
+                            "minimumVersionName" to ann.minimumVersionName,
+                            "minimumVersionCode" to ann.minimumVersionCode,
+                            "title" to ann.title,
+                            "message" to ann.message,
+                            "downloadUrl" to ann.downloadUrl,
+                            "publishedAtMs" to nowMs,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    createdAnns += ann
+                }
+                val logId = "plog_${nowMs}_${UUID.randomUUID().toString().take(8)}"
+                batch.set(
+                    db.collection("platform_audit_logs").document(logId),
+                    mapOf(
+                        "storeId" to "PLATFORM",
+                        "actorUid" to uid,
+                        "actorEmail" to email.take(120),
+                        "actorRole" to KazitaRole.SUPERUSER.name,
+                        "actionType" to "BULK_VERSION_NOTICE_SENT",
+                        "targetId" to "BULK_${chunk.items.size}",
+                        "summary" to "Aviso de versión enviado a ${chunk.items.size} tiendas: $cleanTitle".take(300),
+                        "createdAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+                succeeded += chunk.items.size
+                onChunkSucceeded(createdAnns)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = wrapFirestoreFailure(e, OperationType.CREATE, "app_announcements").message ?: "Error al enviar aviso"
+                chunk.items.forEach { s ->
+                    failures += BulkStoreFailureItem(s.id, s.name, msg)
+                }
+            }
+        }
+        return BulkStoreActionResultSummary("Enviar aviso de versión", succeeded, failures)
     }
 
     private fun logFlowError(error: Throwable, op: OperationType, path: String, uid: String) {

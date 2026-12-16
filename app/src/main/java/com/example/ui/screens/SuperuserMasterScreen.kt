@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +20,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +46,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
@@ -53,10 +60,13 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -66,6 +76,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -93,11 +104,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -118,24 +132,40 @@ import com.example.data.model.AnnouncementScope
 import com.example.data.model.AppAnnouncementConfig
 import com.example.data.model.AppVersionUtils
 import com.example.data.model.AuditLogEntry
+import com.example.data.model.BulkStoreActionResultSummary
+import com.example.data.model.BulkStoreActionType
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreDeletionState
+import com.example.data.model.StoreHealthTrafficLight
 import com.example.data.model.StoreMember
 import com.example.data.model.StorePayment
+import com.example.data.model.StorePlanTemplate
+import com.example.data.model.StoreStatsSummary
 import com.example.data.model.StoreSummary
+import com.example.data.model.SuperuserAlertItem
+import com.example.data.model.SuperuserAlertType
+import com.example.data.model.SuperuserMessageTemplateKey
+import com.example.data.model.SuperuserMessageTemplatesConfig
+import com.example.data.model.SuperuserStoreFilter
+import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.SuperuserStoreSort
 import com.example.data.model.WhatsNewVersion
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.buildDefaultAnnouncementMessageFromWhatsNew
+import com.example.data.model.buildWhatsappUrlForMessage
 import com.example.data.model.calculateRenewalExpiresAtMs
+import com.example.data.model.evaluateStoreHealthTrafficLight
+import com.example.data.model.filterAndSortSuperuserStores
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.normalizeAndValidateWhatsappPhone
 import com.example.data.model.normalizeGoogleEmail
+import com.example.data.model.renderSuperuserMessageTemplate
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.KazitaTopHeader
@@ -151,10 +181,12 @@ import com.example.ui.theme.StockAmber
 import com.example.ui.theme.StockAmberTextLight
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 private enum class SuperuserTab(val label: String) {
+    ALERTS("Alertas"),
     STORES("Tiendas"),
     SOLICITUDES("Solicitudes"),
     INBOX("Avisos"),
@@ -162,18 +194,11 @@ private enum class SuperuserTab(val label: String) {
     AUDIT("Auditoría")
 }
 
-private enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
-    ALL("Todas", "all"),
-    ACTIVE("Activas", "active"),
-    EXPIRING("Vencen pronto", "expiring"),
-    BLOCKED("Bloqueadas", "blocked"),
-    ARCHIVED("Archivadas", "archived")
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val brand = LocalKazitaBrand.current
     val stores by viewModel.stores.collectAsState()
     val solicitudes by viewModel.solicitudes.collectAsState()
@@ -194,10 +219,31 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
     val whatsNewVersions by viewModel.whatsNewVersions.collectAsState()
 
-    var selectedTab by rememberSaveable { mutableStateOf(SuperuserTab.STORES) }
+    val superuserAlerts by viewModel.superuserAlerts.collectAsState()
+    val storeStatsByStore by viewModel.storeStatsByStore.collectAsState()
+    val storeNotesByStore by viewModel.storeNotesByStore.collectAsState()
+    val storePlans by viewModel.storePlans.collectAsState()
+    val messageTemplates by viewModel.messageTemplates.collectAsState()
+    val isRefreshingStoreStats by viewModel.isRefreshingStoreStats.collectAsState()
+    val showHealthMonetaryAmounts by viewModel.showHealthMonetaryAmounts.collectAsState()
+    val bulkActionInFlight by viewModel.bulkActionInFlight.collectAsState()
+    val bulkActionResult by viewModel.bulkActionResult.collectAsState()
+    val latestKnownAppVersionCode by viewModel.latestKnownAppVersionCode.collectAsState()
+
+    var selectedTab by rememberSaveable { mutableStateOf(SuperuserTab.ALERTS) }
+    var storeQuery by rememberSaveable { mutableStateOf("") }
     var storeFilter by rememberSaveable { mutableStateOf(SuperuserStoreFilter.ALL) }
+    var storeSort by rememberSaveable { mutableStateOf(SuperuserStoreSort.NAME) }
+    var selectedStoreIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var solicitudFilter by rememberSaveable { mutableStateOf<SolicitudStatus?>(null) }
-    var showCreateStoreDialog by remember { mutableStateOf(false) }
+
+    var showGuidedWizardDialog by remember { mutableStateOf(false) }
+    var showPlansDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
+    var healthAndNotesStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var activeBulkAction by remember { mutableStateOf<BulkStoreActionType?>(null) }
+    var whatsappStepperStores by remember { mutableStateOf<List<StoreSummary>?>(null) }
+
     var approvingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var rejectingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
@@ -220,6 +266,18 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         }
     }
 
+    LaunchedEffect(stores) {
+        val existingIds = stores.map { it.id }.toSet()
+        if (selectedStoreIds.any { it !in existingIds }) {
+            selectedStoreIds = selectedStoreIds.filter { it in existingIds }.toSet()
+        }
+        healthAndNotesStore?.let { openStore ->
+            stores.firstOrNull { it.id == openStore.id }?.let { fresh ->
+                healthAndNotesStore = fresh
+            }
+        }
+    }
+
     val pendingSolicitudes = remember(solicitudes) {
         solicitudes.filter { it.status == SolicitudStatus.PENDIENTE }
     }
@@ -228,23 +286,47 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
             .sortedBy { it.expiresAtMs }
     }
-    val filteredStores = remember(stores, storeFilter, nowMs) {
-        when (storeFilter) {
-            SuperuserStoreFilter.ALL -> stores
-            SuperuserStoreFilter.ACTIVE -> stores.filter { it.active && !it.isExpiredAt(nowMs) }
-            SuperuserStoreFilter.EXPIRING -> stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
-            SuperuserStoreFilter.BLOCKED -> stores.filter { it.isPaymentBlocked() || (it.active && it.isExpiredAt(nowMs)) }
-            SuperuserStoreFilter.ARCHIVED -> stores.filter { it.isArchivedOnly() }
-        }
+    val displayedStores = remember(
+        stores,
+        storeQuery,
+        storeFilter,
+        storeSort,
+        storeStatsByStore,
+        storeNotesByStore,
+        latestKnownAppVersionCode,
+        nowMs
+    ) {
+        filterAndSortSuperuserStores(
+            stores = stores,
+            query = storeQuery,
+            filter = storeFilter,
+            sort = storeSort,
+            statsByStore = storeStatsByStore,
+            notesByStore = storeNotesByStore,
+            latestVersionCode = latestKnownAppVersionCode,
+            nowMs = nowMs
+        )
     }
-    val activeStores = remember(filteredStores) {
-        filteredStores.filter { it.active }
+    val useSectionedStoreLayout = storeSort == SuperuserStoreSort.NAME &&
+        storeQuery.isBlank() &&
+        storeFilter in setOf(
+            SuperuserStoreFilter.ALL,
+            SuperuserStoreFilter.ACTIVE,
+            SuperuserStoreFilter.EXPIRING,
+            SuperuserStoreFilter.BLOCKED,
+            SuperuserStoreFilter.ARCHIVED
+        )
+    val activeStores = remember(displayedStores) {
+        displayedStores.filter { it.active }
     }
-    val paymentBlockedStores = remember(filteredStores) {
-        filteredStores.filter { it.isPaymentBlocked() }
+    val paymentBlockedStores = remember(displayedStores) {
+        displayedStores.filter { it.isPaymentBlocked() }
     }
-    val archivedStores = remember(filteredStores) {
-        filteredStores.filter { it.isArchivedOnly() }
+    val archivedStores = remember(displayedStores) {
+        displayedStores.filter { it.isArchivedOnly() }
+    }
+    val selectedStoresList = remember(stores, selectedStoreIds) {
+        stores.filter { it.id in selectedStoreIds }
     }
     val pendingSolsCount = pendingSolicitudes.size
     val unreadInboxCount = inbox.count { !it.read } + teamNotifications.count { !it.read } + expiryWarnings.size
@@ -264,6 +346,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
                 .imePadding()
         ) {
             ScrollableTabRow(
@@ -274,6 +357,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             ) {
                 SuperuserTab.entries.forEach { tab ->
                     val badgeCount = when (tab) {
+                        SuperuserTab.ALERTS -> superuserAlerts.size
                         SuperuserTab.SOLICITUDES -> pendingSolsCount
                         SuperuserTab.INBOX -> unreadInboxCount
                         else -> 0
@@ -286,7 +370,11 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                             if (badgeCount > 0) {
                                 BadgedBox(
                                     badge = {
-                                        Badge(containerColor = CoralVibrant, contentColor = Color.White) {
+                                        Badge(
+                                            containerColor = CoralVibrant,
+                                            contentColor = Color.White,
+                                            modifier = Modifier.testTag("superuser_tab_badge_${tab.name.lowercase()}")
+                                        ) {
                                             Text(badgeCount.toString(), fontSize = 10.sp)
                                         }
                                     }
@@ -312,19 +400,67 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             }
 
             when (selectedTab) {
+                SuperuserTab.ALERTS -> {
+                    SuperuserAlertsSection(
+                        alerts = superuserAlerts,
+                        stores = stores,
+                        onOpenStore = { store ->
+                            selectedTab = SuperuserTab.STORES
+                            healthAndNotesStore = store
+                        },
+                        onOpenSolicitudes = {
+                            selectedTab = SuperuserTab.SOLICITUDES
+                        },
+                        onGoToStoresTab = {
+                            selectedTab = SuperuserTab.STORES
+                        },
+                        onSendWhatsappReminder = { store, templateKey ->
+                            scope.launch {
+                                val url = viewModel.resolveWhatsappUrlForStore(store, templateKey)
+                                openSafeExternalUrl(context, url)
+                            }
+                        },
+                        onSnoozeAlert = { alertId, days ->
+                            viewModel.snoozeSuperuserAlert(alertId, days)
+                        }
+                    )
+                }
+
                 SuperuserTab.STORES -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("superuser_stores_lazy_column"),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 16.dp,
-                            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (selectedStoreIds.isNotEmpty()) {
+                            Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)) {
+                                BulkSelectionActionBar(
+                                    selectedCount = selectedStoresList.size,
+                                    totalDisplayed = displayedStores.size,
+                                    inFlight = bulkActionInFlight,
+                                    onSelectAllDisplayed = {
+                                        selectedStoreIds = displayedStores.map { it.id }.toSet()
+                                    },
+                                    onClearSelection = { selectedStoreIds = emptySet() },
+                                    onActionSelected = { actionType ->
+                                        if (actionType == BulkStoreActionType.WHATSAPP) {
+                                            whatsappStepperStores = selectedStoresList
+                                        } else {
+                                            activeBulkAction = actionType
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("superuser_stores_lazy_column"),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 12.dp,
+                                bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
                         item {
                             Card(
                                 shape = RoundedCornerShape(20.dp),
@@ -388,7 +524,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         Text("Ir a Mi Tienda Propia", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     }
                                     OutlinedButton(
-                                        onClick = { showCreateStoreDialog = true },
+                                        onClick = { showGuidedWizardDialog = true },
                                         border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.7f)),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
@@ -414,6 +550,80 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         Icon(Icons.Default.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Compartir Kazita (Enlace General)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("su_stores_tools_row"),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.refreshAllStoreStatsSummaries() },
+                                            enabled = !isRefreshingStoreStats,
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_refresh_all_health_button")
+                                        ) {
+                                            if (isRefreshingStoreStats) {
+                                                CircularProgressIndicator(
+                                                    color = Color.White,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_stores_refresh_health),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showPlansDialog = true },
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_open_plans_button")
+                                        ) {
+                                            Icon(Icons.Default.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_stores_plans_btn),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showTemplatesDialog = true },
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_open_templates_button")
+                                        ) {
+                                            Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_stores_templates_btn),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -564,7 +774,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                 ) {
                                     Icon(Icons.Default.Shield, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(20.dp))
                                     Text(
-                                        text = "Control Maestro: define por tienda la vigencia (días/vencimiento) y los cupos máximos de Admins y Vendedores.",
+                                        text = "Control Maestro: mantené apretada una tienda para elegir varias. Tocá «Salud y notas» para ver métricas e info de contacto.",
                                         color = brand.textSecondary,
                                         fontSize = 11.5.sp,
                                         lineHeight = 16.sp
@@ -693,47 +903,97 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                         }
 
                         item {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                SuperuserStoreFilter.entries.forEach { f ->
-                                    val count = when (f) {
-                                        SuperuserStoreFilter.ALL -> stores.size
-                                        SuperuserStoreFilter.ACTIVE -> stores.count { it.active && !it.isExpiredAt(nowMs) }
-                                        SuperuserStoreFilter.EXPIRING -> expiring7dStores.size
-                                        SuperuserStoreFilter.BLOCKED -> stores.count { it.isPaymentBlocked() || (it.active && it.isExpiredAt(nowMs)) }
-                                        SuperuserStoreFilter.ARCHIVED -> stores.count { it.isArchivedOnly() }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = storeQuery,
+                                    onValueChange = { storeQuery = it },
+                                    placeholder = { Text(stringResource(R.string.su_stores_search_placeholder), fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.textMuted) },
+                                    trailingIcon = {
+                                        if (storeQuery.isNotEmpty()) {
+                                            IconButton(onClick = { storeQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = brand.textMuted)
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("su_stores_search_input")
+                                )
+
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SuperuserStoreFilter.entries.forEach { f ->
+                                        val count = filterAndSortSuperuserStores(
+                                            stores = stores,
+                                            query = storeQuery,
+                                            filter = f,
+                                            sort = storeSort,
+                                            statsByStore = storeStatsByStore,
+                                            notesByStore = storeNotesByStore,
+                                            latestVersionCode = latestKnownAppVersionCode,
+                                            nowMs = nowMs
+                                        ).size
+                                        FilterChip(
+                                            selected = storeFilter == f,
+                                            onClick = { storeFilter = f },
+                                            label = { Text("${f.label} ($count)", fontSize = 12.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = brand.primary,
+                                                selectedLabelColor = brand.onPrimary
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("filter_chip_${f.tagKey}")
+                                        )
                                     }
-                                    FilterChip(
-                                        selected = storeFilter == f,
-                                        onClick = { storeFilter = f },
-                                        label = { Text("${f.label} ($count)", fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = brand.primary,
-                                            selectedLabelColor = brand.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("filter_chip_${f.tagKey}")
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.su_stores_sort_label)}:",
+                                        color = brand.textSecondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
                                     )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        SuperuserStoreSort.entries.forEach { sortOpt ->
+                                            FilterChip(
+                                                selected = storeSort == sortOpt,
+                                                onClick = { storeSort = sortOpt },
+                                                label = { Text(sortOpt.label, fontSize = 11.5.sp) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("su_sort_${sortOpt.name.lowercase()}")
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        if (activeStores.isNotEmpty() || (storeFilter != SuperuserStoreFilter.BLOCKED && storeFilter != SuperuserStoreFilter.ARCHIVED)) {
+                        if (!useSectionedStoreLayout) {
                             item {
                                 Text(
-                                    text = "Tiendas Activas (${activeStores.size})",
+                                    text = "Tiendas (${displayedStores.size})",
                                     color = brand.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp,
-                                    modifier = Modifier.testTag("active_stores_section_header")
+                                    modifier = Modifier.testTag("filtered_stores_section_header")
                                 )
                             }
-
-                            if (activeStores.isEmpty()) {
+                            if (displayedStores.isEmpty()) {
                                 item {
                                     Card(
                                         shape = RoundedCornerShape(14.dp),
@@ -742,7 +1002,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            text = "No hay tiendas activas en este filtro.",
+                                            text = "No hay tiendas que coincidan con tu búsqueda o filtro.",
                                             color = brand.textMuted,
                                             fontSize = 13.sp,
                                             modifier = Modifier.padding(14.dp)
@@ -750,13 +1010,257 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                     }
                                 }
                             } else {
-                                items(activeStores, key = { it.id }) { store ->
+                                items(displayedStores, key = { it.id }) { store ->
+                                    val stats = storeStatsByStore[store.id]
+                                    val note = storeNotesByStore[store.id]
+                                    val trafficLight = evaluateStoreHealthTrafficLight(store, stats, nowMs)
                                     StoreQuotaCard(
                                         store = store,
                                         payments = storePaymentsByStore[store.id].orEmpty(),
                                         ownerMembers = ownersByStore[store.id].orEmpty(),
                                         isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
                                         isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                        selectionMode = selectedStoreIds.isNotEmpty(),
+                                        isSelected = store.id in selectedStoreIds,
+                                        trafficLight = trafficLight,
+                                        storeNote = note,
+                                        onToggleSelect = {
+                                            selectedStoreIds = if (store.id in selectedStoreIds) {
+                                                selectedStoreIds - store.id
+                                            } else {
+                                                selectedStoreIds + store.id
+                                            }
+                                        },
+                                        onOpenHealthAndNotes = { healthAndNotesStore = store },
+                                        onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                        onSetPrimaryOwner = { email, name, uid ->
+                                            viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                        },
+                                        onRequestRemoveOwner = { email, member ->
+                                            removeOwnerCandidate = Triple(store, email, member)
+                                        },
+                                        onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                        onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                        onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                        onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                        onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                        onRemindPayment = {
+                                            viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                                openSafeExternalUrl(context, url)
+                                            }
+                                        },
+                                        onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
+                                        onRequestDeleteStore = {
+                                            deleteCandidateStore = store
+                                            viewModel.prepareDeleteStore(store)
+                                        },
+                                        onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                        onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                        onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                        onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                        onManualDate = { manualDateStore = store },
+                                        onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                        onToggleKazitaBrandHidden = { hidden ->
+                                            viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            if (activeStores.isNotEmpty() || (storeFilter != SuperuserStoreFilter.BLOCKED && storeFilter != SuperuserStoreFilter.ARCHIVED)) {
+                                item {
+                                    Text(
+                                        text = "Tiendas Activas (${activeStores.size})",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        modifier = Modifier.testTag("active_stores_section_header")
+                                    )
+                                }
+
+                                if (activeStores.isEmpty()) {
+                                    item {
+                                        Card(
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                            border = BorderStroke(1.dp, brand.border),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "No hay tiendas activas en este filtro.",
+                                                color = brand.textMuted,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier.padding(14.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(activeStores, key = { it.id }) { store ->
+                                        val stats = storeStatsByStore[store.id]
+                                        val note = storeNotesByStore[store.id]
+                                        val trafficLight = evaluateStoreHealthTrafficLight(store, stats, nowMs)
+                                        StoreQuotaCard(
+                                            store = store,
+                                            payments = storePaymentsByStore[store.id].orEmpty(),
+                                            ownerMembers = ownersByStore[store.id].orEmpty(),
+                                            isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                            isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                            selectionMode = selectedStoreIds.isNotEmpty(),
+                                            isSelected = store.id in selectedStoreIds,
+                                            trafficLight = trafficLight,
+                                            storeNote = note,
+                                            onToggleSelect = {
+                                                selectedStoreIds = if (store.id in selectedStoreIds) {
+                                                    selectedStoreIds - store.id
+                                                } else {
+                                                    selectedStoreIds + store.id
+                                                }
+                                            },
+                                            onOpenHealthAndNotes = { healthAndNotesStore = store },
+                                            onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                            onSetPrimaryOwner = { email, name, uid ->
+                                                viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                            },
+                                            onRequestRemoveOwner = { email, member ->
+                                                removeOwnerCandidate = Triple(store, email, member)
+                                            },
+                                            onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                            onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                            onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                            onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                            onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                            onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                            onRemindPayment = {
+                                                viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                                    openSafeExternalUrl(context, url)
+                                                }
+                                            },
+                                            onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
+                                            onRequestDeleteStore = {
+                                                deleteCandidateStore = store
+                                                viewModel.prepareDeleteStore(store)
+                                            },
+                                            onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                            onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                            onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                            onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                            onManualDate = { manualDateStore = store },
+                                            onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                            onToggleKazitaBrandHidden = { hidden ->
+                                                viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (paymentBlockedStores.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Bloqueadas por falta de pago (${paymentBlockedStores.size})",
+                                        color = brand.errorRed,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        modifier = Modifier
+                                            .padding(top = 6.dp)
+                                            .testTag("blocked_stores_section_header")
+                                    )
+                                }
+
+                                items(paymentBlockedStores, key = { it.id }) { store ->
+                                    val stats = storeStatsByStore[store.id]
+                                    val note = storeNotesByStore[store.id]
+                                    val trafficLight = evaluateStoreHealthTrafficLight(store, stats, nowMs)
+                                    StoreQuotaCard(
+                                        store = store,
+                                        payments = storePaymentsByStore[store.id].orEmpty(),
+                                        ownerMembers = ownersByStore[store.id].orEmpty(),
+                                        isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                        isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                        selectionMode = selectedStoreIds.isNotEmpty(),
+                                        isSelected = store.id in selectedStoreIds,
+                                        trafficLight = trafficLight,
+                                        storeNote = note,
+                                        onToggleSelect = {
+                                            selectedStoreIds = if (store.id in selectedStoreIds) {
+                                                selectedStoreIds - store.id
+                                            } else {
+                                                selectedStoreIds + store.id
+                                            }
+                                        },
+                                        onOpenHealthAndNotes = { healthAndNotesStore = store },
+                                        onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
+                                        onSetPrimaryOwner = { email, name, uid ->
+                                            viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
+                                        },
+                                        onRequestRemoveOwner = { email, member ->
+                                            removeOwnerCandidate = Triple(store, email, member)
+                                        },
+                                        onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
+                                        onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
+                                        onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
+                                        onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
+                                        onRequestRegisterPayment = { registerPaymentCandidateStore = store },
+                                        onRemindPayment = {
+                                            viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
+                                                openSafeExternalUrl(context, url)
+                                            }
+                                        },
+                                        onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
+                                        onRequestDeleteStore = {
+                                            deleteCandidateStore = store
+                                            viewModel.prepareDeleteStore(store)
+                                        },
+                                        onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
+                                        onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
+                                        onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
+                                        onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
+                                        onManualDate = { manualDateStore = store },
+                                        onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
+                                        onToggleKazitaBrandHidden = { hidden ->
+                                            viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (archivedStores.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "Tiendas Archivadas (${archivedStores.size})",
+                                        color = brand.textSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        modifier = Modifier
+                                            .padding(top = 6.dp)
+                                            .testTag("archived_stores_section_header")
+                                    )
+                                }
+
+                                items(archivedStores, key = { it.id }) { store ->
+                                    val stats = storeStatsByStore[store.id]
+                                    val note = storeNotesByStore[store.id]
+                                    val trafficLight = evaluateStoreHealthTrafficLight(store, stats, nowMs)
+                                    StoreQuotaCard(
+                                        store = store,
+                                        payments = storePaymentsByStore[store.id].orEmpty(),
+                                        ownerMembers = ownersByStore[store.id].orEmpty(),
+                                        isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
+                                        isSuperuser = session?.role == KazitaRole.SUPERUSER,
+                                        selectionMode = selectedStoreIds.isNotEmpty(),
+                                        isSelected = store.id in selectedStoreIds,
+                                        trafficLight = trafficLight,
+                                        storeNote = note,
+                                        onToggleSelect = {
+                                            selectedStoreIds = if (store.id in selectedStoreIds) {
+                                                selectedStoreIds - store.id
+                                            } else {
+                                                selectedStoreIds + store.id
+                                            }
+                                        },
+                                        onOpenHealthAndNotes = { healthAndNotesStore = store },
                                         onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
                                         onSetPrimaryOwner = { email, name, uid ->
                                             viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
@@ -793,118 +1297,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                 }
                             }
                         }
-
-                        if (paymentBlockedStores.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Bloqueadas por falta de pago (${paymentBlockedStores.size})",
-                                    color = brand.errorRed,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .testTag("blocked_stores_section_header")
-                                )
-                            }
-
-                            items(paymentBlockedStores, key = { it.id }) { store ->
-                                StoreQuotaCard(
-                                    store = store,
-                                    payments = storePaymentsByStore[store.id].orEmpty(),
-                                    ownerMembers = ownersByStore[store.id].orEmpty(),
-                                    isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
-                                    isSuperuser = session?.role == KazitaRole.SUPERUSER,
-                                    onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
-                                    onSetPrimaryOwner = { email, name, uid ->
-                                        viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
-                                    },
-                                    onRequestRemoveOwner = { email, member ->
-                                        removeOwnerCandidate = Triple(store, email, member)
-                                    },
-                                    onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
-                                    onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
-                                    onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
-                                    onRequestBlockPayment = { blockPaymentCandidateStore = store },
-                                    onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
-                                    onRequestRegisterPayment = { registerPaymentCandidateStore = store },
-                                    onRemindPayment = {
-                                        viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
-                                            openSafeExternalUrl(context, url)
-                                        }
-                                    },
-                                    onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
-                                    onRequestDeleteStore = {
-                                        deleteCandidateStore = store
-                                        viewModel.prepareDeleteStore(store)
-                                    },
-                                    onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
-                                    onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
-                                    onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
-                                    onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
-                                    onManualDate = { manualDateStore = store },
-                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
-                                    onToggleKazitaBrandHidden = { hidden ->
-                                        viewModel.setStoreKazitaBrandHidden(store.id, hidden)
-                                    }
-                                )
-                            }
-                        }
-
-                        if (archivedStores.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Tiendas Archivadas (${archivedStores.size})",
-                                    color = brand.textSecondary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .testTag("archived_stores_section_header")
-                                )
-                            }
-
-                            items(archivedStores, key = { it.id }) { store ->
-                                StoreQuotaCard(
-                                    store = store,
-                                    payments = storePaymentsByStore[store.id].orEmpty(),
-                                    ownerMembers = ownersByStore[store.id].orEmpty(),
-                                    isOwnStore = store.ownerEmail.equals(KazitaSampleData.SUPERUSER_EMAIL, ignoreCase = true),
-                                    isSuperuser = session?.role == KazitaRole.SUPERUSER,
-                                    onLoadStoreOwners = { viewModel.loadStoreOwnersForSuperuser(store.id) },
-                                    onSetPrimaryOwner = { email, name, uid ->
-                                        viewModel.setPrimaryStoreOwner(store.id, email, name, uid)
-                                    },
-                                    onRequestRemoveOwner = { email, member ->
-                                        removeOwnerCandidate = Triple(store, email, member)
-                                    },
-                                    onToggleActive = { viewModel.toggleStoreActiveBySuperuser(store.id) },
-                                    onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
-                                    onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
-                                    onRequestBlockPayment = { blockPaymentCandidateStore = store },
-                                    onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
-                                    onRequestRegisterPayment = { registerPaymentCandidateStore = store },
-                                    onRemindPayment = {
-                                        viewModel.resolvePaymentReminderWhatsappUrl(store) { url ->
-                                            openSafeExternalUrl(context, url)
-                                        }
-                                    },
-                                    onLoadPayments = { viewModel.loadPaymentsForStore(store.id) },
-                                    onRequestDeleteStore = {
-                                        deleteCandidateStore = store
-                                        viewModel.prepareDeleteStore(store)
-                                    },
-                                    onAdjustOwners = { delta -> viewModel.adjustStoreQuotas(store.id, deltaOwners = delta) },
-                                    onAdjustAdmins = { delta -> viewModel.adjustStoreQuotas(store.id, deltaAdmins = delta) },
-                                    onAdjustSellers = { delta -> viewModel.adjustStoreQuotas(store.id, deltaSellers = delta) },
-                                    onAddDays = { days -> viewModel.extendStorePlanDays(store.id, days) },
-                                    onManualDate = { manualDateStore = store },
-                                    onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
-                                    onToggleKazitaBrandHidden = { hidden ->
-                                        viewModel.setStoreKazitaBrandHidden(store.id, hidden)
-                                    }
-                                )
-                            }
-                        }
+                    }
                     }
                 }
 
@@ -1054,14 +1447,154 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         }
     }
 
-    if (showCreateStoreDialog) {
-        CreateStoreDialog(
-            onDismiss = { showCreateStoreDialog = false },
-            onCreate = { name, ownerName, ownerEmail, maxOwners, maxAdmins, maxSellers, days ->
-                if (viewModel.createStoreBySuperuser(name, ownerName, ownerEmail, maxOwners, maxAdmins, maxSellers, days)) {
-                    showCreateStoreDialog = false
-                }
+    if (showGuidedWizardDialog) {
+        GuidedCreateStoreWizardDialog(
+            plans = storePlans,
+            publicBaseUrl = publicBaseUrl,
+            messageTemplates = messageTemplates,
+            onCheckCode = { code -> viewModel.checkGuidedStoreCodeAvailable(code) },
+            onCheckEmail = { email -> viewModel.checkGuidedOwnerEmailAvailable(email) },
+            onCreateStore = { name, code, ownerName, ownerEmail, phone, maxO, maxA, maxS, days ->
+                viewModel.createStoreWithGuidedWizard(
+                    storeName = name,
+                    customCode = code,
+                    ownerName = ownerName,
+                    ownerEmail = ownerEmail,
+                    ownerPhone = phone,
+                    maxOwners = maxO,
+                    maxAdmins = maxA,
+                    maxSellers = maxS,
+                    durationDays = days
+                )
+            },
+            onSendWhatsappUrl = { url -> openSafeExternalUrl(context, url) },
+            onDismiss = { showGuidedWizardDialog = false }
+        )
+    }
+
+    if (showPlansDialog) {
+        EditablePlansDialog(
+            initialPlans = storePlans,
+            onDismiss = { showPlansDialog = false },
+            onSave = { updated ->
+                viewModel.saveStorePlans(updated)
+                showPlansDialog = false
             }
+        )
+    }
+
+    if (showTemplatesDialog) {
+        EditableMessageTemplatesDialog(
+            initialConfig = messageTemplates,
+            sampleStore = stores.firstOrNull { !it.isArchivedOnly() } ?: stores.firstOrNull(),
+            publicBaseUrl = publicBaseUrl,
+            onResetDefault = { viewModel.resetMessageTemplatesToDefault() },
+            onSave = { updated ->
+                viewModel.saveMessageTemplates(updated)
+                showTemplatesDialog = false
+            },
+            onDismiss = { showTemplatesDialog = false }
+        )
+    }
+
+    healthAndNotesStore?.let { targetStore ->
+        StoreHealthAndNotesDialog(
+            store = targetStore,
+            stats = storeStatsByStore[targetStore.id],
+            note = storeNotesByStore[targetStore.id] ?: SuperuserStoreNote(storeId = targetStore.id),
+            latestVersionCode = latestKnownAppVersionCode,
+            isRefreshing = isRefreshingStoreStats,
+            showAmounts = showHealthMonetaryAmounts,
+            isCloudSession = session?.isCloudAuthenticated == true,
+            templates = messageTemplates,
+            publicBaseUrl = publicBaseUrl,
+            onToggleShowAmounts = { viewModel.toggleShowHealthMonetaryAmounts(it) },
+            onRefreshStats = { viewModel.refreshStoreStatsSummary(targetStore.id) },
+            onSaveNote = { updatedNote -> viewModel.saveStoreNote(updatedNote) },
+            onSendWhatsappTemplate = { key ->
+                scope.launch {
+                    val url = viewModel.resolveWhatsappUrlForStore(targetStore, key)
+                    openSafeExternalUrl(context, url)
+                }
+            },
+            onDismiss = { healthAndNotesStore = null }
+        )
+    }
+
+    activeBulkAction?.let { bulkType ->
+        BulkStoreActionDialog(
+            actionType = bulkType,
+            selectedStores = selectedStoresList,
+            plans = storePlans,
+            publicBaseUrl = publicBaseUrl,
+            inFlight = bulkActionInFlight,
+            onConfirmRenew = { days, recordPay, amount, note ->
+                viewModel.bulkRenewStores(selectedStoresList, days, recordPay, amount, note)
+                activeBulkAction = null
+                selectedStoreIds = emptySet()
+            },
+            onConfirmBlock = { blockPayment, msg ->
+                viewModel.bulkSetStoresBlockedForPayment(selectedStoresList, blockPayment, msg)
+                activeBulkAction = null
+                selectedStoreIds = emptySet()
+            },
+            onConfirmArchive = { archive ->
+                viewModel.bulkArchiveStores(selectedStoresList, archive)
+                activeBulkAction = null
+                selectedStoreIds = emptySet()
+            },
+            onConfirmPlan = { maxO, maxA, maxS ->
+                viewModel.bulkUpdateStoreQuotas(selectedStoresList, maxO, maxA, maxS)
+                activeBulkAction = null
+                selectedStoreIds = emptySet()
+            },
+            onConfirmVersionNotice = { title, msg, recName, recCode, url, level, minName, minCode ->
+                viewModel.bulkSendVersionAnnouncements(
+                    targetStores = selectedStoresList,
+                    title = title,
+                    message = msg,
+                    recommendedVersionName = recName,
+                    recommendedVersionCode = recCode,
+                    downloadUrl = url,
+                    level = level,
+                    minimumVersionName = minName,
+                    minimumVersionCode = minCode
+                )
+                activeBulkAction = null
+                selectedStoreIds = emptySet()
+            },
+            onDismiss = { activeBulkAction = null }
+        )
+    }
+
+    whatsappStepperStores?.let { stepperList ->
+        if (stepperList.isNotEmpty()) {
+            BulkWhatsappStepperDialog(
+                stores = stepperList,
+                templates = messageTemplates,
+                buildPreview = { st, key, customText ->
+                    viewModel.buildRenderedWhatsappMessageForStore(st, key, customText)
+                },
+                onOpenWhatsapp = { st, key, customText ->
+                    scope.launch {
+                        val url = viewModel.resolveWhatsappUrlForStore(st, key, customText)
+                        openSafeExternalUrl(context, url)
+                    }
+                },
+                onDismiss = {
+                    whatsappStepperStores = null
+                    selectedStoreIds = emptySet()
+                }
+            )
+        } else {
+            whatsappStepperStores = null
+        }
+    }
+
+    bulkActionResult?.let { result ->
+        BulkActionResultDialog(
+            result = result,
+            onDismiss = { viewModel.clearBulkActionResult() }
         )
     }
 
@@ -1166,7 +1699,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun StoreQuotaCard(
     store: StoreSummary,
@@ -1174,6 +1707,12 @@ private fun StoreQuotaCard(
     ownerMembers: List<StoreMember> = emptyList(),
     isOwnStore: Boolean,
     isSuperuser: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    trafficLight: StoreHealthTrafficLight = StoreHealthTrafficLight.GREEN,
+    storeNote: SuperuserStoreNote? = null,
+    onToggleSelect: () -> Unit = {},
+    onOpenHealthAndNotes: () -> Unit = {},
     onLoadStoreOwners: () -> Unit = {},
     onSetPrimaryOwner: (email: String, name: String, uid: String) -> Unit = { _, _, _ -> },
     onRequestRemoveOwner: (email: String, member: StoreMember?) -> Unit = { _, _ -> },
@@ -1209,14 +1748,25 @@ private fun StoreQuotaCard(
         }
     }
 
+    val trafficColor = when (trafficLight) {
+        StoreHealthTrafficLight.GREEN -> brand.positiveGreen
+        StoreHealthTrafficLight.AMBER -> brand.warningAmber
+        StoreHealthTrafficLight.RED -> brand.errorRed
+    }
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (store.active) brand.surface else brand.surfaceVariant.copy(alpha = 0.72f)
+            containerColor = when {
+                isSelected -> brand.primary.copy(alpha = 0.08f)
+                store.active -> brand.surface
+                else -> brand.surfaceVariant.copy(alpha = 0.72f)
+            }
         ),
         border = BorderStroke(
-            width = 1.dp,
+            width = if (isSelected) 2.dp else 1.dp,
             color = when {
+                isSelected -> brand.primaryContent
                 !store.active || isExpired -> brand.errorRed.copy(alpha = 0.55f)
                 isOwnStore -> brand.primaryContent.copy(alpha = 0.55f)
                 else -> brand.border
@@ -1224,6 +1774,11 @@ private fun StoreQuotaCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .pointerInput(selectionMode, store.id) {
+                detectTapGestures(
+                    onLongPress = { onToggleSelect() }
+                )
+            }
             .testTag("store_quota_card_${store.id}")
     ) {
         Column(
@@ -1235,49 +1790,71 @@ private fun StoreQuotaCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (selectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .testTag("store_select_checkbox_${store.id}")
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectionMode) onToggleSelect() else onOpenHealthAndNotes()
+                                },
+                                onLongClick = { onToggleSelect() }
+                            )
+                            .testTag("store_quota_card_header_${store.id}")
                     ) {
-                        Text(
-                            text = store.name,
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                        if (isOwnStore) {
-                            Surface(color = brand.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
-                                Text(
-                                    text = "Propia",
-                                    color = brand.primaryContent,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = store.name,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            if (isOwnStore) {
+                                Surface(color = brand.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
+                                    Text(
+                                        text = "Propia",
+                                        color = brand.primaryContent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                    Text(
-                        text = "Dueño: ${sanitizeMemberDisplayName(store.ownerName)} • ${store.ownerEmail}",
-                        color = brand.textSecondary,
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        text = "Código tienda: ${store.effectiveStoreCode()}",
-                        color = brand.textMuted,
-                        fontSize = 11.sp
-                    )
-                    if (store.lastPaymentAtMs > 0L) {
                         Text(
-                            text = "Último pago: ${formatCurrency(store.lastPaymentAmount)} (${formatShortDate(store.lastPaymentAtMs)})",
-                            color = brand.positiveGreen,
-                            fontWeight = FontWeight.SemiBold,
+                            text = "Dueño: ${sanitizeMemberDisplayName(store.ownerName)} • ${store.ownerEmail}",
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "Código tienda: ${store.effectiveStoreCode()}",
+                            color = brand.textMuted,
                             fontSize = 11.sp
                         )
+                        if (store.lastPaymentAtMs > 0L) {
+                            Text(
+                                text = "Último pago: ${formatCurrency(store.lastPaymentAmount)} (${formatShortDate(store.lastPaymentAtMs)})",
+                                color = brand.positiveGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         val badgeColor = when {
@@ -1304,6 +1881,58 @@ private fun StoreQuotaCard(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
+                        }
+                        Surface(
+                            color = trafficColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("store_health_dot_${store.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(trafficColor)
+                                )
+                                Text(
+                                    text = "Salud: ${trafficLight.label}",
+                                    color = trafficColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (storeNote != null && storeNote.nextContactAtMs > 0L) {
+                            Surface(
+                                color = CoralVibrant.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Contacto ${formatShortDate(storeNote.nextContactAtMs)}",
+                                    color = CoralVibrant,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        storeNote?.tags?.take(3)?.forEach { tag ->
+                            Surface(
+                                color = brand.surfaceVariant,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, brand.border)
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    color = brand.textSecondary,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1854,6 +2483,27 @@ private fun StoreQuotaCard(
                             modifier = Modifier.testTag("store_hide_kazita_brand_${store.id}")
                         )
                     }
+                }
+            }
+
+            if (isSuperuser) {
+                OutlinedButton(
+                    onClick = onOpenHealthAndNotes,
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("store_health_notes_btn_${store.id}")
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.su_health_sheet_title),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
                 }
             }
 
@@ -3156,90 +3806,6 @@ private fun SuperuserAnnouncementConfigSection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CreateStoreDialog(
-    onDismiss: () -> Unit,
-    onCreate: (String, String, String, Int, Int, Int, Int) -> Unit
-) {
-    val brand = LocalKazitaBrand.current
-    val focusManager = LocalFocusManager.current
-    var storeName by rememberSaveable { mutableStateOf("") }
-    var ownerName by rememberSaveable { mutableStateOf("") }
-    var ownerEmail by rememberSaveable { mutableStateOf("") }
-    var maxOwners by rememberSaveable { mutableIntStateOf(2) }
-    var maxAdmins by rememberSaveable { mutableIntStateOf(2) }
-    var maxSellers by rememberSaveable { mutableIntStateOf(5) }
-    var usageDays by rememberSaveable { mutableIntStateOf(30) }
-
-    KazitaFormDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Habilitar Nuevo Dueño / Tienda", fontWeight = FontWeight.Bold, color = brand.textPrimary) },
-        content = {
-            OutlinedTextField(
-                value = storeName,
-                onValueChange = { storeName = it },
-                label = { Text("Nombre de la tienda") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bringIntoViewOnFocus()
-            )
-            OutlinedTextField(
-                value = ownerName,
-                onValueChange = { ownerName = it },
-                label = { Text("Nombre del dueño") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bringIntoViewOnFocus()
-            )
-            OutlinedTextField(
-                value = ownerEmail,
-                onValueChange = { ownerEmail = it },
-                label = { Text("Correo Google del dueño") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bringIntoViewOnFocus()
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
-                QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
-                QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(30, 60, 90).forEach { d ->
-                    FilterChip(
-                        selected = usageDays == d,
-                        onClick = { usageDays = d },
-                        label = { Text("$d d", fontSize = 12.sp) }
-                    )
-                }
-            }
-        },
-        buttons = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
-            }
-            Button(
-                onClick = { onCreate(storeName, ownerName, ownerEmail, maxOwners, maxAdmins, maxSellers, usageDays) },
-                enabled = storeName.trim().length >= 2 && ownerEmail.contains("@"),
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Habilitar Tienda", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            }
-        }
-    )
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -4223,6 +4789,2110 @@ private fun RemoveOwnerBySuperuserDialog(
         }
     )
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SuperuserAlertsSection(
+    alerts: List<SuperuserAlertItem>,
+    stores: List<StoreSummary>,
+    onOpenStore: (StoreSummary) -> Unit,
+    onOpenSolicitudes: () -> Unit,
+    onGoToStoresTab: () -> Unit,
+    onSendWhatsappReminder: (StoreSummary, SuperuserMessageTemplateKey) -> Unit,
+    onSnoozeAlert: (alertId: String, days: Int) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val storesById = remember(stores) { stores.associateBy { it.id } }
+    var snoozeDialogAlert by remember { mutableStateOf<SuperuserAlertItem?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("superuser_alerts_lazy_column"),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 16.dp,
+            bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = EmeraldDeep),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Notifications, contentDescription = null, tint = CoralVibrant)
+                            Text(
+                                text = stringResource(R.string.su_alerts_title),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            )
+                        }
+                        Badge(
+                            containerColor = if (alerts.isNotEmpty()) CoralVibrant else Color.White.copy(alpha = 0.22f),
+                            contentColor = Color.White,
+                            modifier = Modifier.testTag("superuser_alerts_count_badge")
+                        ) {
+                            Text(alerts.size.toString(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.su_alerts_subtitle),
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        if (alerts.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("superuser_alerts_empty_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.positiveGreen)
+                            Text(
+                                text = stringResource(R.string.su_alerts_empty_title),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.su_alerts_empty_body),
+                            color = brand.textSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            items(alerts, key = { it.id }) { alert ->
+                val matchingStore = alert.storeId.takeIf { it.isNotBlank() }?.let { storesById[it] }
+                val priorityColor = when {
+                    alert.priority >= 8 -> brand.errorRed
+                    alert.priority >= 5 -> brand.warningAmber
+                    else -> brand.primaryContent
+                }
+
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.2.dp, priorityColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("superuser_alert_card_${alert.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = priorityColor.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = alert.type.label,
+                                    color = priorityColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = alert.title,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                text = alert.subtitle,
+                                color = brand.textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    when {
+                                        alert.type == SuperuserAlertType.PENDING_SOLICITUD -> onOpenSolicitudes()
+                                        matchingStore != null -> onOpenStore(matchingStore)
+                                        else -> onGoToStoresTab()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("alert_view_${alert.id}")
+                            ) {
+                                Text(
+                                    text = if (alert.type == SuperuserAlertType.PENDING_SOLICITUD) {
+                                        stringResource(R.string.su_alerts_action_view_solicitudes)
+                                    } else {
+                                        stringResource(R.string.su_alerts_action_view_store)
+                                    },
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            if (matchingStore != null) {
+                                OutlinedButton(
+                                    onClick = { onSendWhatsappReminder(matchingStore, alert.defaultTemplateKey) },
+                                    border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("alert_whatsapp_${alert.id}")
+                                ) {
+                                    Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.su_alerts_action_whatsapp),
+                                        color = WhatsAppGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { snoozeDialogAlert = alert },
+                                border = BorderStroke(1.dp, brand.border),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("alert_snooze_${alert.id}")
+                            ) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, tint = brand.textSecondary, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.su_alerts_action_snooze),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    snoozeDialogAlert?.let { targetAlert ->
+        KazitaFormDialog(
+            onDismissRequest = { snoozeDialogAlert = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.su_alerts_action_snooze),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            buttons = {
+                TextButton(onClick = { snoozeDialogAlert = null }) {
+                    Text("Cancelar", color = brand.textMuted)
+                }
+            }
+        ) {
+            Text(
+                text = targetAlert.title,
+                color = brand.textSecondary,
+                fontSize = 13.sp
+            )
+            listOf(
+                1 to stringResource(R.string.su_alerts_snooze_1d),
+                3 to stringResource(R.string.su_alerts_snooze_3d),
+                7 to stringResource(R.string.su_alerts_snooze_7d)
+            ).forEach { (days, label) ->
+                OutlinedButton(
+                    onClick = {
+                        snoozeDialogAlert = null
+                        onSnoozeAlert(targetAlert.id, days)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("alert_snooze_${days}d_${targetAlert.id}")
+                ) {
+                    Text(
+                        text = label,
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BulkSelectionActionBar(
+    selectedCount: Int,
+    totalDisplayed: Int,
+    inFlight: Boolean,
+    onSelectAllDisplayed: () -> Unit,
+    onClearSelection: () -> Unit,
+    onActionSelected: (BulkStoreActionType) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    Surface(
+        color = EmeraldDeep.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.5.dp, EmeraldDeep.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("su_bulk_action_bar")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.su_stores_multi_selected, selectedCount),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.testTag("su_bulk_selected_count")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (selectedCount < totalDisplayed) {
+                        TextButton(
+                            onClick = onSelectAllDisplayed,
+                            enabled = !inFlight,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("su_bulk_select_all_button")
+                        ) {
+                            Text("Elegir todas ($totalDisplayed)", color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    TextButton(
+                        onClick = onClearSelection,
+                        enabled = !inFlight,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("su_bulk_clear_button")
+                    ) {
+                        Text("Limpiar", color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (inFlight) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CoralVibrant
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { onActionSelected(BulkStoreActionType.RENEW) },
+                    enabled = !inFlight,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_renew")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_renew), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onActionSelected(BulkStoreActionType.BLOCK) },
+                    enabled = !inFlight,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_block")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_block), color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onActionSelected(BulkStoreActionType.ARCHIVE) },
+                    enabled = !inFlight,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_archive")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_archive), color = brand.warningAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onActionSelected(BulkStoreActionType.CHANGE_PLAN) },
+                    enabled = !inFlight,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_plan")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_plan), color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onActionSelected(BulkStoreActionType.WHATSAPP) },
+                    enabled = !inFlight,
+                    border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_whatsapp")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_whatsapp), color = WhatsAppGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onActionSelected(BulkStoreActionType.SEND_VERSION_NOTICE) },
+                    enabled = !inFlight,
+                    border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.75f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("su_bulk_btn_version")
+                ) {
+                    Text(stringResource(R.string.su_stores_bulk_version), color = CoralVibrant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BulkStoreActionDialog(
+    actionType: BulkStoreActionType,
+    selectedStores: List<StoreSummary>,
+    plans: List<StorePlanTemplate>,
+    publicBaseUrl: String,
+    inFlight: Boolean,
+    onConfirmRenew: (days: Int, recordPay: Boolean, amount: Double, note: String) -> Unit,
+    onConfirmBlock: (blockPayment: Boolean, message: String) -> Unit,
+    onConfirmArchive: (archive: Boolean) -> Unit,
+    onConfirmPlan: (maxOwners: Int, maxAdmins: Int, maxSellers: Int) -> Unit,
+    onConfirmVersionNotice: (
+        title: String,
+        message: String,
+        recName: String,
+        recCode: Int,
+        url: String,
+        level: AnnouncementLevel,
+        minName: String,
+        minCode: Int
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var renewDays by rememberSaveable(actionType) { mutableIntStateOf(30) }
+    var recordPayment by rememberSaveable(actionType) { mutableStateOf(false) }
+    var paymentAmountText by rememberSaveable(actionType) { mutableStateOf("") }
+    var paymentNoteText by rememberSaveable(actionType) { mutableStateOf("") }
+
+    var blockMode by rememberSaveable(actionType) { mutableStateOf(true) }
+    var blockMsgText by rememberSaveable(actionType) {
+        mutableStateOf("Tu tienda quedó temporalmente pausada por falta de pago. Escribinos para reactivarla.")
+    }
+    var archiveMode by rememberSaveable(actionType) { mutableStateOf(true) }
+
+    val defaultPlan = plans.firstOrNull() ?: StorePlanTemplate(id = "default", name = "Estándar", maxOwners = 2, maxAdmins = 2, maxSellers = 5, durationDays = 30)
+    var maxOwners by rememberSaveable(actionType) { mutableIntStateOf(defaultPlan.maxOwners) }
+    var maxAdmins by rememberSaveable(actionType) { mutableIntStateOf(defaultPlan.maxAdmins) }
+    var maxSellers by rememberSaveable(actionType) { mutableIntStateOf(defaultPlan.maxSellers) }
+
+    var verTitle by rememberSaveable(actionType) { mutableStateOf("Nueva versión de Kazita") }
+    var verMsg by rememberSaveable(actionType) { mutableStateOf("Hay mejoras importantes disponibles. Actualizá desde el enlace.") }
+    var verRecName by rememberSaveable(actionType) { mutableStateOf(BuildConfig.VERSION_NAME) }
+    var verRecCode by rememberSaveable(actionType) { mutableStateOf(BuildConfig.VERSION_CODE.toString()) }
+    var verMinName by rememberSaveable(actionType) { mutableStateOf("") }
+    var verMinCode by rememberSaveable(actionType) { mutableStateOf("") }
+    var verUrl by rememberSaveable(actionType) { mutableStateOf(publicBaseUrl) }
+    var verLevelName by rememberSaveable(actionType) { mutableStateOf(AnnouncementLevel.RECOMENDADA.name) }
+    val verLevel = AnnouncementLevel.fromRaw(verLevelName)
+
+    val actionTitle = when (actionType) {
+        BulkStoreActionType.RENEW -> stringResource(R.string.su_stores_bulk_renew)
+        BulkStoreActionType.BLOCK -> if (blockMode) "Bloquear por pago" else "Desbloquear"
+        BulkStoreActionType.UNBLOCK -> "Desbloquear"
+        BulkStoreActionType.ARCHIVE -> if (archiveMode) "Archivar" else "Restaurar"
+        BulkStoreActionType.CHANGE_PLAN -> stringResource(R.string.su_stores_bulk_plan)
+        BulkStoreActionType.WHATSAPP -> stringResource(R.string.su_stores_bulk_whatsapp)
+        BulkStoreActionType.SEND_VERSION_NOTICE -> stringResource(R.string.su_stores_bulk_version)
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.su_bulk_confirm_title),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        content = {
+            Surface(
+                color = CoralVibrant.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.su_bulk_confirm_count, actionTitle, selectedStores.size),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .testTag("su_bulk_confirm_count_text")
+                )
+            }
+            Text(
+                text = selectedStores.take(6).joinToString(", ") { it.name } +
+                    if (selectedStores.size > 6) " y ${selectedStores.size - 6} más" else "",
+                color = brand.textMuted,
+                fontSize = 12.sp
+            )
+
+            when (actionType) {
+                BulkStoreActionType.RENEW -> {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(15, 30, 60, 90, 180, 365).forEach { d ->
+                            FilterChip(
+                                selected = renewDays == d,
+                                onClick = { renewDays = d },
+                                label = { Text("+$d días", fontSize = 12.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Registrar pago en cada tienda",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        Switch(
+                            checked = recordPayment,
+                            onCheckedChange = { recordPayment = it },
+                            modifier = Modifier.testTag("su_bulk_renew_record_payment_switch")
+                        )
+                    }
+                    if (recordPayment) {
+                        OutlinedTextField(
+                            value = paymentAmountText,
+                            onValueChange = { paymentAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                            label = { Text("Monto por tienda") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("su_bulk_renew_amount_input")
+                        )
+                        OutlinedTextField(
+                            value = paymentNoteText,
+                            onValueChange = { paymentNoteText = it },
+                            label = { Text("Nota de pago (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                BulkStoreActionType.BLOCK, BulkStoreActionType.UNBLOCK -> {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = blockMode,
+                            onClick = { blockMode = true },
+                            label = { Text("Bloquear por pago") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        FilterChip(
+                            selected = !blockMode,
+                            onClick = { blockMode = false },
+                            label = { Text("Desbloquear") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                    if (blockMode) {
+                        OutlinedTextField(
+                            value = blockMsgText,
+                            onValueChange = { blockMsgText = it },
+                            label = { Text("Mensaje para el dueño") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                BulkStoreActionType.ARCHIVE -> {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = archiveMode,
+                            onClick = { archiveMode = true },
+                            label = { Text("Archivar tiendas") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        FilterChip(
+                            selected = !archiveMode,
+                            onClick = { archiveMode = false },
+                            label = { Text("Restaurar tiendas") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                BulkStoreActionType.CHANGE_PLAN -> {
+                    if (plans.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            plans.forEach { plan ->
+                                FilterChip(
+                                    selected = maxOwners == plan.maxOwners && maxAdmins == plan.maxAdmins && maxSellers == plan.maxSellers,
+                                    onClick = {
+                                        maxOwners = plan.maxOwners
+                                        maxAdmins = plan.maxAdmins
+                                        maxSellers = plan.maxSellers
+                                    },
+                                    label = { Text("${plan.name} (${plan.maxOwners}/${plan.maxAdmins}/${plan.maxSellers})") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
+                        QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
+                        QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
+                    }
+                }
+
+                BulkStoreActionType.SEND_VERSION_NOTICE -> {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AnnouncementLevel.entries.forEach { lv ->
+                            FilterChip(
+                                selected = verLevel == lv,
+                                onClick = { verLevelName = lv.name },
+                                label = { Text(lv.label, fontSize = 12.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = verTitle,
+                        onValueChange = { verTitle = it },
+                        label = { Text("Título") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = verMsg,
+                        onValueChange = { verMsg = it },
+                        label = { Text("Mensaje") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = verRecName,
+                            onValueChange = { verRecName = it },
+                            label = { Text("Ver. rec.") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = verRecCode,
+                            onValueChange = { verRecCode = it.filter(Char::isDigit) },
+                            label = { Text("Code rec.") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
+                    if (verLevel == AnnouncementLevel.OBLIGATORIA) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = verMinName,
+                                onValueChange = { verMinName = it },
+                                label = { Text("Ver. mín.") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = verMinCode,
+                                onValueChange = { verMinCode = it.filter(Char::isDigit) },
+                                label = { Text("Code mín.") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(0.7f)
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = verUrl,
+                        onValueChange = { verUrl = it },
+                        label = { Text("Enlace de descarga") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                BulkStoreActionType.WHATSAPP -> Unit
+            }
+        },
+        buttons = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !inFlight,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = {
+                    when (actionType) {
+                        BulkStoreActionType.RENEW -> {
+                            val amountVal = paymentAmountText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                            onConfirmRenew(renewDays, recordPayment, amountVal, paymentNoteText)
+                        }
+                        BulkStoreActionType.BLOCK, BulkStoreActionType.UNBLOCK -> {
+                            onConfirmBlock(blockMode, blockMsgText)
+                        }
+                        BulkStoreActionType.ARCHIVE -> {
+                            onConfirmArchive(archiveMode)
+                        }
+                        BulkStoreActionType.CHANGE_PLAN -> {
+                            onConfirmPlan(maxOwners, maxAdmins, maxSellers)
+                        }
+                        BulkStoreActionType.SEND_VERSION_NOTICE -> {
+                            onConfirmVersionNotice(
+                                verTitle,
+                                verMsg,
+                                verRecName,
+                                verRecCode.toIntOrNull() ?: 0,
+                                verUrl,
+                                verLevel,
+                                verMinName,
+                                verMinCode.toIntOrNull() ?: 0
+                            )
+                        }
+                        BulkStoreActionType.WHATSAPP -> Unit
+                    }
+                },
+                enabled = !inFlight,
+                colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("su_bulk_confirm_button")
+            ) {
+                Text("Confirmar (${selectedStores.size})", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BulkWhatsappStepperDialog(
+    stores: List<StoreSummary>,
+    templates: SuperuserMessageTemplatesConfig,
+    buildPreview: (StoreSummary, SuperuserMessageTemplateKey, String?) -> String,
+    onOpenWhatsapp: (StoreSummary, SuperuserMessageTemplateKey, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var currentIndex by rememberSaveable(stores.map { it.id }) { mutableIntStateOf(0) }
+    val safeIndex = currentIndex.coerceIn(0, (stores.size - 1).coerceAtLeast(0))
+    val currentStore = stores.getOrNull(safeIndex) ?: return
+    var selectedKeyName by rememberSaveable { mutableStateOf(SuperuserMessageTemplateKey.PAYMENT_REMINDER.name) }
+    val selectedKey = SuperuserMessageTemplateKey.entries.firstOrNull { it.name == selectedKeyName }
+        ?: SuperuserMessageTemplateKey.PAYMENT_REMINDER
+    var editedMessage by remember(currentStore.id, selectedKey) {
+        mutableStateOf(buildPreview(currentStore, selectedKey, templates.textFor(selectedKey)))
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.su_bulk_whatsapp_step, safeIndex + 1, stores.size, currentStore.name),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.testTag("bulk_wa_step_title")
+            )
+        },
+        modifier = Modifier.testTag("bulk_whatsapp_stepper_dialog"),
+        content = {
+            Text(
+                text = "Dueño: ${sanitizeMemberDisplayName(currentStore.ownerName)} • ${currentStore.ownerEmail}",
+                color = brand.textSecondary,
+                fontSize = 12.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SuperuserMessageTemplateKey.entries.forEach { key ->
+                    FilterChip(
+                        selected = selectedKey == key,
+                        onClick = { selectedKeyName = key.name },
+                        label = { Text(key.label, fontSize = 11.5.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = editedMessage,
+                onValueChange = { editedMessage = it },
+                label = { Text("Mensaje para enviar") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bulk_wa_message_input")
+            )
+            Button(
+                onClick = { onOpenWhatsapp(currentStore, selectedKey, editedMessage) },
+                colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("bulk_wa_open_button")
+            ) {
+                Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.su_bulk_whatsapp_send), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted)
+            }
+            Button(
+                onClick = {
+                    if (safeIndex + 1 < stores.size) {
+                        currentIndex = safeIndex + 1
+                    } else {
+                        onDismiss()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("bulk_wa_next_button")
+            ) {
+                Text(
+                    text = if (safeIndex + 1 < stores.size) stringResource(R.string.su_bulk_whatsapp_next) else "Finalizar",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun BulkActionResultDialog(
+    result: BulkStoreActionResultSummary,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("bulk_result_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.su_bulk_result_title),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        buttons = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Entendido", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    ) {
+        Text(
+            text = "${result.actionLabel}: ${result.succeededCount} aplicadas correctamente.",
+            color = brand.positiveGreen,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.5.sp
+        )
+        if (result.failures.isNotEmpty()) {
+            Text(
+                text = "${result.failedCount} fallaron:",
+                color = brand.errorRed,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+            result.failures.forEach { fail ->
+                Surface(
+                    color = brand.errorRed.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(fail.storeName, color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(fail.errorMessage, color = brand.errorRed, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StoreHealthAndNotesDialog(
+    store: StoreSummary,
+    stats: StoreStatsSummary?,
+    note: SuperuserStoreNote,
+    latestVersionCode: Int,
+    isRefreshing: Boolean,
+    showAmounts: Boolean,
+    isCloudSession: Boolean,
+    templates: SuperuserMessageTemplatesConfig,
+    publicBaseUrl: String,
+    onToggleShowAmounts: (Boolean) -> Unit,
+    onRefreshStats: () -> Unit,
+    onSaveNote: (SuperuserStoreNote) -> Unit,
+    onSendWhatsappTemplate: (SuperuserMessageTemplateKey) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    LaunchedEffect(store.id) {
+        if (isCloudSession && stats == null) {
+            onRefreshStats()
+        }
+    }
+
+    val trafficLight = evaluateStoreHealthTrafficLight(store, stats)
+    val trafficColor = when (trafficLight) {
+        StoreHealthTrafficLight.GREEN -> brand.positiveGreen
+        StoreHealthTrafficLight.AMBER -> brand.warningAmber
+        StoreHealthTrafficLight.RED -> brand.errorRed
+    }
+
+    var notesText by remember(store.id, note.updatedAtMs) { mutableStateOf(note.notes) }
+    var contactName by remember(store.id, note.updatedAtMs) { mutableStateOf(note.contactName) }
+    var contactPhone by remember(store.id, note.updatedAtMs) { mutableStateOf(note.contactPhone) }
+    var contactEmail by remember(store.id, note.updatedAtMs) { mutableStateOf(note.contactEmail) }
+    var tagsText by remember(store.id, note.updatedAtMs) { mutableStateOf(note.tags.joinToString(", ")) }
+    var nextContactAtMs by remember(store.id, note.updatedAtMs) { mutableStateOf(note.nextContactAtMs) }
+    var nextContactNote by remember(store.id, note.updatedAtMs) { mutableStateOf(note.nextContactNote) }
+    var selectedWaKeyName by remember(store.id) { mutableStateOf(SuperuserMessageTemplateKey.PAYMENT_REMINDER.name) }
+    val selectedWaKey = SuperuserMessageTemplateKey.entries.firstOrNull { it.name == selectedWaKeyName }
+        ?: SuperuserMessageTemplateKey.PAYMENT_REMINDER
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = store.name,
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.su_health_sheet_title),
+                    color = brand.textMuted,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        modifier = Modifier.testTag("store_health_notes_dialog"),
+        content = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = trafficColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.testTag("health_traffic_light_badge")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(trafficColor)
+                        )
+                        Text(
+                            text = "Semáforo: ${trafficLight.label}",
+                            color = trafficColor,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRefreshStats,
+                    enabled = !isRefreshing,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("health_refresh_button")
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.su_health_refresh_btn), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Surface(
+                color = brand.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (stats == null) {
+                        Text(
+                            text = stringResource(R.string.su_health_no_stats),
+                            color = brand.textMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("health_no_stats_text")
+                        )
+                    } else {
+                        val (sales7dCount, sales7dAmount) = stats.salesLast7Days()
+                        val active7d = stats.activeMembersLast7DaysCount()
+                        val (upToDateCount, totalKnown) = stats.versionAdoptionCounts(latestVersionCode)
+
+                        Text(
+                            text = stringResource(R.string.su_health_sales_7d, sales7dCount),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.testTag("health_sales_7d_count")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.su_health_show_amounts),
+                                color = brand.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Switch(
+                                checked = showAmounts,
+                                onCheckedChange = onToggleShowAmounts,
+                                modifier = Modifier.testTag("health_show_amounts_switch")
+                            )
+                        }
+                        if (showAmounts) {
+                            Text(
+                                text = "Monto ventas (7 días): ${formatCurrency(sales7dAmount)}",
+                                color = brand.positiveGreen,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                modifier = Modifier.testTag("health_sales_7d_amount")
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.su_health_active_members_7d, active7d),
+                            color = brand.textSecondary,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.testTag("health_active_members_7d")
+                        )
+                        Text(
+                            text = stringResource(R.string.su_health_version_adoption, upToDateCount, totalKnown),
+                            color = if (totalKnown > 0 && upToDateCount < totalKnown) brand.warningAmber else brand.positiveGreen,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.testTag("health_version_adoption_text")
+                        )
+                        if (stats.effectiveActivityMs() > 0L) {
+                            Text(
+                                text = "Última actividad: ${formatDateTimeShort(stats.effectiveActivityMs())}",
+                                color = brand.textMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (stats.members.isNotEmpty()) {
+                            HorizontalDivider(color = brand.border.copy(alpha = 0.6f))
+                            Text(
+                                text = "Versiones por miembro:",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            stats.members.entries.sortedByDescending { it.value.seen }.forEach { (key, tel) ->
+                                val isLatest = tel.v >= latestVersionCode && tel.v > 0
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = key.take(18),
+                                        color = brand.textSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Text(
+                                        text = "v${tel.vn.ifBlank { "-" }} (${tel.v}) · ${if (isLatest) "Al día" else "Vieja"}",
+                                        color = if (isLatest) brand.positiveGreen else brand.warningAmber,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = brand.border)
+
+            Text(
+                text = stringResource(R.string.su_notes_section_title),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
+            OutlinedTextField(
+                value = contactName,
+                onValueChange = { contactName = it },
+                label = { Text("Nombre de contacto") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("store_note_contact_name_input")
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = contactPhone,
+                    onValueChange = { contactPhone = it },
+                    label = { Text("Teléfono WhatsApp") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("store_note_contact_phone_input")
+                )
+                OutlinedTextField(
+                    value = contactEmail,
+                    onValueChange = { contactEmail = it },
+                    label = { Text("Correo") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("store_note_contact_email_input")
+                )
+            }
+            OutlinedTextField(
+                value = tagsText,
+                onValueChange = { tagsText = it },
+                label = { Text("Etiquetas (separadas por coma)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("store_note_tags_input")
+            )
+            OutlinedTextField(
+                value = notesText,
+                onValueChange = { notesText = it },
+                label = { Text("Notas internas de seguimiento") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("store_note_text_input")
+            )
+
+            Text(
+                text = "Próximo contacto: ${if (nextContactAtMs > 0L) formatShortDate(nextContactAtMs) else "Sin agendar"}",
+                color = brand.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = nextContactAtMs == 0L,
+                    onClick = { nextContactAtMs = 0L },
+                    label = { Text("Sin fecha", fontSize = 11.sp) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+                listOf(3, 7, 15, 30).forEach { d ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { nextContactAtMs = System.currentTimeMillis() + d.toLong() * 86_400_000L },
+                        label = { Text("En $d días", fontSize = 11.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = nextContactNote,
+                onValueChange = { nextContactNote = it },
+                label = { Text("Motivo del próximo contacto (opcional)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("store_note_next_contact_input")
+            )
+            Button(
+                onClick = {
+                    val parsedTags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                    onSaveNote(
+                        note.copy(
+                            storeId = store.id,
+                            notes = notesText,
+                            contactName = contactName,
+                            contactPhone = contactPhone,
+                            contactEmail = contactEmail,
+                            nextContactAtMs = nextContactAtMs,
+                            nextContactNote = nextContactNote,
+                            tags = parsedTags
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("store_note_save_button")
+            ) {
+                Text(stringResource(R.string.su_notes_save_btn), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+
+            HorizontalDivider(color = brand.border)
+
+            Text(
+                text = "Enviar mensaje rápido por WhatsApp:",
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SuperuserMessageTemplateKey.entries.forEach { key ->
+                    FilterChip(
+                        selected = selectedWaKey == key,
+                        onClick = { selectedWaKeyName = key.name },
+                        label = { Text(key.label, fontSize = 11.5.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            val liveMsg = remember(store, selectedWaKey, templates, contactName, publicBaseUrl) {
+                val rawOwner = contactName.ifBlank { store.ownerName.ifBlank { store.ownerEmail.substringBefore("@") } }
+                renderSuperuserMessageTemplate(
+                    templateText = templates.textFor(selectedWaKey),
+                    dueno = rawOwner.substringBefore(" "),
+                    tienda = store.name,
+                    fecha = if (store.expiresAtMs > 0L) formatShortDate(store.expiresAtMs) else "pronto",
+                    monto = if (store.lastPaymentAmount > 0.0) formatCurrency(store.lastPaymentAmount) else "a confirmar",
+                    enlace = publicBaseUrl,
+                    codigo = store.effectiveStoreCode()
+                )
+            }
+            Text(
+                text = liveMsg,
+                color = brand.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+            OutlinedButton(
+                onClick = { onSendWhatsappTemplate(selectedWaKey) },
+                border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.75f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("store_health_send_whatsapp_button")
+            ) {
+                Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Enviar por WhatsApp", color = WhatsAppGreen, fontWeight = FontWeight.Bold)
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GuidedCreateStoreWizardDialog(
+    plans: List<StorePlanTemplate>,
+    publicBaseUrl: String,
+    messageTemplates: SuperuserMessageTemplatesConfig,
+    onCheckCode: suspend (String) -> Pair<Boolean, String>,
+    onCheckEmail: suspend (String) -> Triple<Boolean, AccessSolicitud?, String>,
+    onCreateStore: suspend (
+        name: String,
+        code: String,
+        ownerName: String,
+        ownerEmail: String,
+        phone: String,
+        maxOwners: Int,
+        maxAdmins: Int,
+        maxSellers: Int,
+        durationDays: Int
+    ) -> KazitaViewModel.GuidedStoreWizardResult,
+    onSendWhatsappUrl: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val scope = rememberCoroutineScope()
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    var storeName by rememberSaveable { mutableStateOf("") }
+    var storeCode by rememberSaveable { mutableStateOf("") }
+    var codeStatusMsg by rememberSaveable { mutableStateOf("") }
+    var codeCheckOk by rememberSaveable { mutableStateOf<Boolean?>(null) }
+
+    var ownerName by rememberSaveable { mutableStateOf("") }
+    var ownerEmail by rememberSaveable { mutableStateOf("") }
+    var ownerPhone by rememberSaveable { mutableStateOf("") }
+    var emailErrorMsg by rememberSaveable { mutableStateOf("") }
+    var matchingSolicitud by remember { mutableStateOf<AccessSolicitud?>(null) }
+
+    val initialPlan = plans.firstOrNull() ?: StorePlanTemplate("basico", "Básico", 1, 1, 3, 30)
+    var selectedPlanId by rememberSaveable { mutableStateOf(initialPlan.id) }
+    var maxOwners by rememberSaveable { mutableIntStateOf(initialPlan.maxOwners) }
+    var maxAdmins by rememberSaveable { mutableIntStateOf(initialPlan.maxAdmins) }
+    var maxSellers by rememberSaveable { mutableIntStateOf(initialPlan.maxSellers) }
+    var usageDays by rememberSaveable { mutableIntStateOf(initialPlan.durationDays) }
+
+    var isBusy by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
+    var createdResult by remember { mutableStateOf<KazitaViewModel.GuidedStoreWizardResult?>(null) }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (createdResult != null) stringResource(R.string.su_wizard_done_title)
+                    else stringResource(R.string.su_wizard_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (createdResult == null) {
+                    Text(
+                        text = stringResource(R.string.su_wizard_step_label, step),
+                        color = brand.primaryContent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("wizard_step_indicator")
+                    )
+                }
+            }
+        },
+        modifier = Modifier.testTag("guided_create_store_dialog"),
+        content = {
+            val done = createdResult
+            if (done != null && done.store != null) {
+                val st = done.store
+                Surface(
+                    color = brand.positiveGreen.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, brand.positiveGreen.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${st.name} (${st.effectiveStoreCode()})",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = "Dueño: ${st.ownerName} • ${st.ownerEmail}",
+                            color = brand.textSecondary,
+                            fontSize = 12.5.sp
+                        )
+                        if (done.solicitudAutoApproved) {
+                            Text(
+                                text = "La solicitud pendiente del dueño quedó aprobada automáticamente.",
+                                color = brand.positiveGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (!done.warningMessage.isNullOrBlank()) {
+                            Text(
+                                text = done.warningMessage,
+                                color = brand.warningAmber,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+                Button(
+                    onClick = {
+                        val msg = renderSuperuserMessageTemplate(
+                            templateText = messageTemplates.textFor(SuperuserMessageTemplateKey.WELCOME),
+                            dueno = st.ownerName.substringBefore(" "),
+                            tienda = st.name,
+                            fecha = formatShortDate(st.expiresAtMs),
+                            monto = "",
+                            enlace = publicBaseUrl,
+                            codigo = st.effectiveStoreCode()
+                        )
+                        onSendWhatsappUrl(buildWhatsappUrlForMessage(done.whatsappPhone, msg))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_send_welcome_wa_button")
+                ) {
+                    Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.su_wizard_send_welcome_wa), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                when (step) {
+                    1 -> {
+                        OutlinedTextField(
+                            value = storeName,
+                            onValueChange = { storeName = it },
+                            label = { Text("Nombre de la tienda") },
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_store_name_input")
+                        )
+                        OutlinedTextField(
+                            value = storeCode,
+                            onValueChange = {
+                                storeCode = it.uppercase()
+                                codeCheckOk = null
+                                codeStatusMsg = ""
+                            },
+                            label = { Text("Código de tienda (ej. KAZ123, o vacío = automático)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_store_code_input")
+                        )
+                        val codeAvailableLabel = stringResource(R.string.su_wizard_code_available)
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    val (ok, info) = onCheckCode(storeCode)
+                                    codeCheckOk = ok
+                                    codeStatusMsg = if (ok) {
+                                        storeCode = info
+                                        "$codeAvailableLabel: $info"
+                                    } else {
+                                        info
+                                    }
+                                    isBusy = false
+                                }
+                            },
+                            enabled = storeCode.trim().isNotBlank() && !isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("wizard_check_code_button")
+                        ) {
+                            Text(stringResource(R.string.su_wizard_check_code), fontWeight = FontWeight.Bold)
+                        }
+                        if (codeStatusMsg.isNotBlank()) {
+                            Text(
+                                text = codeStatusMsg,
+                                color = if (codeCheckOk == true) brand.positiveGreen else brand.errorRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("wizard_code_status_text")
+                            )
+                        }
+                    }
+
+                    2 -> {
+                        OutlinedTextField(
+                            value = ownerName,
+                            onValueChange = { ownerName = it },
+                            label = { Text("Nombre del dueño") },
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_owner_name_input")
+                        )
+                        OutlinedTextField(
+                            value = ownerEmail,
+                            onValueChange = {
+                                ownerEmail = it
+                                emailErrorMsg = ""
+                                matchingSolicitud = null
+                            },
+                            label = { Text("Correo Google del dueño") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_owner_email_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    val (ok, sol, err) = onCheckEmail(ownerEmail)
+                                    matchingSolicitud = sol
+                                    emailErrorMsg = if (ok) "" else err
+                                    if (ok && ownerName.isBlank() && sol != null && sol.nombre.isNotBlank()) {
+                                        ownerName = sol.nombre
+                                    }
+                                    isBusy = false
+                                }
+                            },
+                            enabled = ownerEmail.contains("@") && !isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("wizard_check_email_button")
+                        ) {
+                            Text("Verificar correo y solicitudes", fontWeight = FontWeight.Bold)
+                        }
+                        if (emailErrorMsg.isNotBlank()) {
+                            Text(
+                                text = emailErrorMsg,
+                                color = brand.errorRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("wizard_email_error_text")
+                            )
+                        }
+                        matchingSolicitud?.let { sol ->
+                            Surface(
+                                color = brand.positiveGreen.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, brand.positiveGreen.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wizard_matching_solicitud_banner")
+                            ) {
+                                Text(
+                                    text = "${stringResource(R.string.su_wizard_matching_solicitud)} (${sol.correo})",
+                                    color = brand.textPrimary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = ownerPhone,
+                            onValueChange = { ownerPhone = it },
+                            label = { Text("WhatsApp del dueño (ej. +54911..., opcional)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_owner_phone_input")
+                        )
+                    }
+
+                    3 -> {
+                        if (plans.isNotEmpty()) {
+                            Text("Elegí un plan base:", color = brand.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                plans.forEach { plan ->
+                                    FilterChip(
+                                        selected = selectedPlanId == plan.id,
+                                        onClick = {
+                                            selectedPlanId = plan.id
+                                            maxOwners = plan.maxOwners
+                                            maxAdmins = plan.maxAdmins
+                                            maxSellers = plan.maxSellers
+                                            usageDays = plan.durationDays
+                                        },
+                                        label = { Text("${plan.name} (${plan.durationDays}d)", fontSize = 12.sp) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("wizard_plan_${plan.id}")
+                                    )
+                                }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            QuotaStepperBox("Dueños", maxOwners, maxOwners, { if (maxOwners > 1) maxOwners-- }, { if (maxOwners < 20) maxOwners++ }, Modifier.weight(1f))
+                            QuotaStepperBox("Admins", maxAdmins, maxAdmins, { if (maxAdmins > 0) maxAdmins-- }, { if (maxAdmins < 50) maxAdmins++ }, Modifier.weight(1f))
+                            QuotaStepperBox("Vend.", maxSellers, maxSellers, { if (maxSellers > 0) maxSellers-- }, { if (maxSellers < 150) maxSellers++ }, Modifier.weight(1f))
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(15, 30, 60, 90, 180, 365).forEach { d ->
+                                FilterChip(
+                                    selected = usageDays == d,
+                                    onClick = { usageDays = d },
+                                    label = { Text("$d d", fontSize = 12.sp) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Tienda: ${storeName.trim()}", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("Código: ${storeCode.ifBlank { "Se generará automático" }}", color = brand.textSecondary, fontSize = 12.5.sp)
+                                Text("Dueño: ${ownerName.ifBlank { ownerEmail.substringBefore("@") }} ($ownerEmail)", color = brand.textSecondary, fontSize = 12.5.sp)
+                                if (ownerPhone.isNotBlank()) {
+                                    Text("WhatsApp: $ownerPhone", color = brand.textSecondary, fontSize = 12.5.sp)
+                                }
+                                Text("Cupos: $maxOwners dueños · $maxAdmins admins · $maxSellers vendedores", color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                Text("Vigencia inicial: $usageDays días", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+                if (!submitError.isNullOrBlank()) {
+                    Text(
+                        text = submitError.orEmpty(),
+                        color = brand.errorRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        buttons = {
+            if (createdResult != null) {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                if (step > 1) {
+                    TextButton(
+                        onClick = { step--; submitError = null },
+                        enabled = !isBusy,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(stringResource(R.string.su_wizard_back), color = brand.textMuted)
+                    }
+                } else {
+                    TextButton(onClick = onDismiss, enabled = !isBusy, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Cancelar", color = brand.textMuted)
+                    }
+                }
+
+                if (step < 4) {
+                    Button(
+                        onClick = {
+                            submitError = null
+                            if (step == 2) {
+                                scope.launch {
+                                    isBusy = true
+                                    val (ok, sol, err) = onCheckEmail(ownerEmail)
+                                    matchingSolicitud = sol
+                                    emailErrorMsg = if (ok) "" else err
+                                    if (ok) {
+                                        if (ownerName.isBlank() && sol != null && sol.nombre.isNotBlank()) {
+                                            ownerName = sol.nombre
+                                        }
+                                        step = 3
+                                    }
+                                    isBusy = false
+                                }
+                            } else {
+                                step++
+                            }
+                        },
+                        enabled = !isBusy && when (step) {
+                            1 -> storeName.trim().length >= 2
+                            2 -> ownerEmail.trim().contains("@")
+                            else -> true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wizard_next_button")
+                    ) {
+                        Text(stringResource(R.string.su_wizard_next), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                isBusy = true
+                                submitError = null
+                                val res = onCreateStore(
+                                    storeName,
+                                    storeCode,
+                                    ownerName,
+                                    ownerEmail,
+                                    ownerPhone,
+                                    maxOwners,
+                                    maxAdmins,
+                                    maxSellers,
+                                    usageDays
+                                )
+                                if (res.errorMessage != null) {
+                                    submitError = res.errorMessage
+                                } else {
+                                    createdResult = res
+                                }
+                                isBusy = false
+                            }
+                        },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = CoralVibrant),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wizard_confirm_create_button")
+                    ) {
+                        Text(stringResource(R.string.su_wizard_create_btn), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditablePlansDialog(
+    initialPlans: List<StorePlanTemplate>,
+    onDismiss: () -> Unit,
+    onSave: (List<StorePlanTemplate>) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var editablePlans by remember(initialPlans) { mutableStateOf(initialPlans) }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.su_plans_dialog_title), color = brand.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        modifier = Modifier.testTag("editable_plans_dialog"),
+        content = {
+            editablePlans.forEachIndexed { idx, plan ->
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = plan.name,
+                                onValueChange = { nextName ->
+                                    editablePlans = editablePlans.mapIndexed { i, p ->
+                                        if (i == idx) p.copy(name = nextName) else p
+                                    }
+                                },
+                                label = { Text("Nombre del plan") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("plan_name_input_$idx")
+                            )
+                            if (editablePlans.size > 1) {
+                                IconButton(
+                                    onClick = { editablePlans = editablePlans.filterIndexed { i, _ -> i != idx } },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar plan", tint = brand.errorRed)
+                                }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            QuotaStepperBox(
+                                title = "Dueños",
+                                current = plan.maxOwners,
+                                max = plan.maxOwners,
+                                onMinus = {
+                                    if (plan.maxOwners > 1) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxOwners = p.maxOwners - 1) else p
+                                        }
+                                    }
+                                },
+                                onPlus = {
+                                    if (plan.maxOwners < 20) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxOwners = p.maxOwners + 1) else p
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            QuotaStepperBox(
+                                title = "Admins",
+                                current = plan.maxAdmins,
+                                max = plan.maxAdmins,
+                                onMinus = {
+                                    if (plan.maxAdmins > 0) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxAdmins = p.maxAdmins - 1) else p
+                                        }
+                                    }
+                                },
+                                onPlus = {
+                                    if (plan.maxAdmins < 50) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxAdmins = p.maxAdmins + 1) else p
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            QuotaStepperBox(
+                                title = "Vend.",
+                                current = plan.maxSellers,
+                                max = plan.maxSellers,
+                                onMinus = {
+                                    if (plan.maxSellers > 0) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxSellers = p.maxSellers - 1) else p
+                                        }
+                                    }
+                                },
+                                onPlus = {
+                                    if (plan.maxSellers < 150) {
+                                        editablePlans = editablePlans.mapIndexed { i, p ->
+                                            if (i == idx) p.copy(maxSellers = p.maxSellers + 1) else p
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = plan.durationDays.toString(),
+                            onValueChange = { raw ->
+                                val parsed = raw.filter(Char::isDigit).toIntOrNull() ?: 30
+                                editablePlans = editablePlans.mapIndexed { i, p ->
+                                    if (i == idx) p.copy(durationDays = parsed.coerceIn(1, 3650)) else p
+                                }
+                            },
+                            label = { Text("Días de duración") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            if (editablePlans.size < 8) {
+                OutlinedButton(
+                    onClick = {
+                        val nextIdx = editablePlans.size + 1
+                        editablePlans = editablePlans + StorePlanTemplate(
+                            id = "plan_$nextIdx",
+                            name = "Plan $nextIdx",
+                            maxOwners = 1,
+                            maxAdmins = 1,
+                            maxSellers = 5,
+                            durationDays = 30
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Agregar otro plan", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = { onSave(editablePlans) },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_plans_button")
+            ) {
+                Text(stringResource(R.string.su_plans_save), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditableMessageTemplatesDialog(
+    initialConfig: SuperuserMessageTemplatesConfig,
+    sampleStore: StoreSummary?,
+    publicBaseUrl: String,
+    onResetDefault: () -> Unit,
+    onSave: (SuperuserMessageTemplatesConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var draftConfig by remember(initialConfig) { mutableStateOf(initialConfig) }
+    var selectedKeyName by rememberSaveable { mutableStateOf(SuperuserMessageTemplateKey.WELCOME.name) }
+    val selectedKey = SuperuserMessageTemplateKey.entries.firstOrNull { it.name == selectedKeyName }
+        ?: SuperuserMessageTemplateKey.WELCOME
+
+    val currentTemplateText = draftConfig.textFor(selectedKey)
+    val previewText = remember(currentTemplateText, sampleStore, publicBaseUrl) {
+        renderSuperuserMessageTemplate(
+            templateText = currentTemplateText,
+            dueno = sampleStore?.ownerName?.substringBefore(" ")?.takeIf { it.isNotBlank() } ?: "Sofía",
+            tienda = sampleStore?.name ?: "Kazita Moda",
+            fecha = sampleStore?.expiresAtMs?.takeIf { it > 0L }?.let { formatShortDate(it) } ?: "25/04/2026",
+            monto = sampleStore?.lastPaymentAmount?.takeIf { it > 0.0 }?.let { formatCurrency(it) } ?: "$ 15.000",
+            enlace = publicBaseUrl,
+            codigo = sampleStore?.effectiveStoreCode()?.ifBlank { "KAZ123" } ?: "KAZ123"
+        )
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.su_templates_dialog_title), color = brand.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        modifier = Modifier.testTag("editable_templates_dialog"),
+        content = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SuperuserMessageTemplateKey.entries.forEach { key ->
+                    FilterChip(
+                        selected = selectedKey == key,
+                        onClick = { selectedKeyName = key.name },
+                        label = { Text(key.label, fontSize = 11.5.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("template_key_chip_${key.fieldKey}")
+                    )
+                }
+            }
+            Text(
+                text = "Tocá una variable para insertarla:",
+                color = brand.textSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("{dueno}", "{tienda}", "{fecha}", "{monto}", "{enlace}", "{codigo}").forEach { token ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            val sep = if (currentTemplateText.isEmpty() || currentTemplateText.endsWith(" ")) "" else " "
+                            draftConfig = draftConfig.withUpdated(selectedKey, currentTemplateText + sep + token)
+                        },
+                        label = { Text(token, fontSize = 11.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = currentTemplateText,
+                onValueChange = { draftConfig = draftConfig.withUpdated(selectedKey, it) },
+                label = { Text("Texto de la plantilla (${selectedKey.label})") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("template_editor_input")
+            )
+            Surface(
+                color = brand.surfaceVariant,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.su_templates_preview_label),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = previewText,
+                        color = brand.textPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.testTag("template_live_preview")
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    draftConfig = SuperuserMessageTemplatesConfig.defaults()
+                    onResetDefault()
+                },
+                border = BorderStroke(1.dp, CoralVibrant.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("templates_reset_button")
+            ) {
+                Text(stringResource(R.string.su_templates_reset_default), color = CoralVibrant, fontWeight = FontWeight.Bold)
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = { onSave(draftConfig) },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("templates_save_button")
+            ) {
+                Text("Guardar plantillas", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
 
 
 

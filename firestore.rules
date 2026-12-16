@@ -1764,6 +1764,127 @@ service cloud.firestore {
                          request.resource.data.closedAtMs > 0;
         allow delete: if isValidId(sessionId) && isSuper();
       }
+
+      // ==================== C. SALUD DE TIENDA (stats/summary) ====================
+      function isValidDayStatsEntry(entry) {
+        return entry is map &&
+               entry.keys().hasAll(['count', 'total']) &&
+               entry.keys().hasOnly(['count', 'total']) &&
+               entry.count is int && entry.count >= 0 && entry.count <= 1000000 &&
+               entry.total is number && entry.total >= 0 && entry.total <= 1000000000;
+      }
+
+      function isValidDayStatsTransition(nextDay, prevDays, dayKey) {
+        let prevCount = (dayKey in prevDays && prevDays[dayKey] is map && 'count' in prevDays[dayKey] && prevDays[dayKey].count is int)
+          ? prevDays[dayKey].count : 0;
+        let prevTotal = (dayKey in prevDays && prevDays[dayKey] is map && 'total' in prevDays[dayKey] && prevDays[dayKey].total is number)
+          ? prevDays[dayKey].total : 0;
+        return isValidDayStatsEntry(nextDay) &&
+               nextDay.count >= prevCount + 1 &&
+               nextDay.count <= prevCount + 50 &&
+               nextDay.total >= prevTotal &&
+               nextDay.total <= prevTotal + 10000000;
+      }
+
+      function isValidStatsMemberEntry(entry) {
+        return entry is map &&
+               entry.keys().hasAll(['v', 'vn', 'seen']) &&
+               entry.keys().hasOnly(['v', 'vn', 'seen']) &&
+               entry.v is int && entry.v >= 1 && entry.v <= 1000000 &&
+               entry.vn is string && entry.vn.size() >= 1 && entry.vn.size() <= 40 &&
+               entry.seen is int && entry.seen >= 0 && entry.seen <= request.time.toMillis() + 300000;
+      }
+
+      function isValidStatsSummaryCreate(next) {
+        return next.keys().hasAll(['lastActivityAtMs', 'updatedAtMs', 'updatedAt']) &&
+               next.keys().hasOnly(['lastActivityAtMs', 'lastSaleAtMs', 'lastDayKey', 'days', 'members', 'updatedAtMs', 'updatedAt']) &&
+               next.lastActivityAtMs is int && next.lastActivityAtMs >= 0 && next.lastActivityAtMs <= request.time.toMillis() + 300000 &&
+               (!('lastSaleAtMs' in next) || (next.lastSaleAtMs is int && next.lastSaleAtMs >= 0 && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
+               (!('lastDayKey' in next) || (next.lastDayKey is string && next.lastDayKey.matches('^[0-9]{8}$'))) &&
+               next.updatedAtMs is int && next.updatedAtMs >= 0 && next.updatedAtMs <= request.time.toMillis() + 300000 &&
+               next.updatedAt is timestamp && next.updatedAt <= request.time &&
+               (!('members' in next) || (
+                 next.members is map &&
+                 next.members.size() <= 250 &&
+                 (isSuper() ||
+                  (next.members.keys().hasOnly([request.auth.uid]) &&
+                   isValidStatsMemberEntry(next.members[request.auth.uid])))
+               )) &&
+               (!('days' in next) || (
+                 next.days is map &&
+                 next.days.size() <= 35 &&
+                 (isSuper() ||
+                  next.days.size() == 0 ||
+                  (next.days.size() == 1 &&
+                   ('lastDayKey' in next) &&
+                   next.days.keys().hasOnly([next.lastDayKey]) &&
+                   isValidDayStatsEntry(next.days[next.lastDayKey]) &&
+                   next.days[next.lastDayKey].count <= 50 &&
+                   next.days[next.lastDayKey].total <= 10000000))
+               ));
+      }
+
+      function canUpdateStatsMembers(next, prev, changedTop) {
+        let prevMembers = ('members' in prev && prev.members is map) ? prev.members : {};
+        let mDiff = next.members.diff(prevMembers);
+        return !('members' in changedTop) || (
+          next.members is map &&
+          next.members.size() <= 250 &&
+          mDiff.removedKeys().size() == 0 &&
+          (isSuper() ||
+           (mDiff.affectedKeys().hasOnly([request.auth.uid]) &&
+            isValidStatsMemberEntry(next.members[request.auth.uid])))
+        );
+      }
+
+      function canUpdateStatsDays(storeId, next, prev, changedTop) {
+        let prevDays = ('days' in prev && prev.days is map) ? prev.days : {};
+        let dDiff = next.days.diff(prevDays);
+        let upKeys = dDiff.addedKeys().union(dDiff.changedKeys());
+        return !('days' in changedTop) || (
+          next.days is map &&
+          next.days.size() <= 35 &&
+          (dDiff.removedKeys().size() == 0 || isSuper() || isActiveStoreManager(storeId)) &&
+          (upKeys.size() == 0 ||
+           isSuper() ||
+           (upKeys.size() == 1 &&
+            ('lastDayKey' in next) &&
+            next.lastDayKey is string &&
+            next.lastDayKey.matches('^[0-9]{8}$') &&
+            upKeys.hasOnly([next.lastDayKey]) &&
+            isValidDayStatsTransition(next.days[next.lastDayKey], prevDays, next.lastDayKey)))
+        );
+      }
+
+      function isValidStatsSummaryUpdate(storeId, next, prev) {
+        let changedTop = next.diff(prev).affectedKeys();
+        return changedTop.size() > 0 &&
+               changedTop.hasOnly(['lastActivityAtMs', 'lastSaleAtMs', 'lastDayKey', 'days', 'members', 'updatedAtMs', 'updatedAt']) &&
+               (!('lastActivityAtMs' in changedTop) || (next.lastActivityAtMs is int && next.lastActivityAtMs >= 0 && next.lastActivityAtMs <= request.time.toMillis() + 300000)) &&
+               (!('lastSaleAtMs' in changedTop) || (next.lastSaleAtMs is int && next.lastSaleAtMs >= 0 && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
+               (!('lastDayKey' in changedTop) || (next.lastDayKey is string && next.lastDayKey.matches('^[0-9]{8}$'))) &&
+               'updatedAt' in changedTop &&
+               next.updatedAt is timestamp &&
+               next.updatedAt <= request.time &&
+               (!('updatedAtMs' in changedTop) || (next.updatedAtMs is int && next.updatedAtMs >= 0 && next.updatedAtMs <= request.time.toMillis() + 300000)) &&
+               canUpdateStatsMembers(next, prev, changedTop) &&
+               canUpdateStatsDays(storeId, next, prev, changedTop);
+      }
+
+      match /stats/{statId} {
+        allow get, list: if isValidId(storeId) &&
+                            statId == 'summary' &&
+                            (isSuper() || isActiveStoreManager(storeId));
+        allow create: if isValidId(storeId) &&
+                         statId == 'summary' &&
+                         (isSuper() || isActiveStoreTeamMember(storeId)) &&
+                         isValidStatsSummaryCreate(request.resource.data);
+        allow update: if isValidId(storeId) &&
+                         statId == 'summary' &&
+                         (isSuper() || isActiveStoreTeamMember(storeId)) &&
+                         isValidStatsSummaryUpdate(storeId, request.resource.data, resource.data);
+        allow delete: if isValidId(storeId) && statId == 'summary' && isSuper();
+      }
     }
 
     // ==================== PLATFORM AUDIT LOGS ====================
@@ -2031,7 +2152,55 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
-    // ==================== CONFIGURACIÓN GLOBAL (enlace público y contacto superusuario) ====================
+    function isValidAppPlansConfig(data) {
+      return data.keys().hasAll(['plans', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['plans', 'updatedAtMs', 'updatedAt']) &&
+             data.plans is list &&
+             data.plans.size() >= 1 &&
+             data.plans.size() <= 10 &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMessageTemplatesConfig(data) {
+      return data.keys().hasAll(['welcome', 'paymentReminder', 'expiringSoon', 'newVersion', 'paymentBlocked', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['welcome', 'paymentReminder', 'expiringSoon', 'newVersion', 'paymentBlocked', 'updatedAtMs', 'updatedAt']) &&
+             data.welcome is string && data.welcome.size() >= 1 && data.welcome.size() <= 1000 &&
+             data.paymentReminder is string && data.paymentReminder.size() >= 1 && data.paymentReminder.size() <= 1000 &&
+             data.expiringSoon is string && data.expiringSoon.size() >= 1 && data.expiringSoon.size() <= 1000 &&
+             data.newVersion is string && data.newVersion.size() >= 1 && data.newVersion.size() <= 1000 &&
+             data.paymentBlocked is string && data.paymentBlocked.size() >= 1 && data.paymentBlocked.size() <= 1000 &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPlatformStoreNote(data) {
+      return data.keys().hasAll(['notes', 'contactName', 'contactPhone', 'contactEmail', 'nextContactAtMs', 'nextContactNote', 'tags', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['notes', 'contactName', 'contactPhone', 'contactEmail', 'nextContactAtMs', 'nextContactNote', 'tags', 'updatedAtMs', 'updatedAt']) &&
+             data.notes is string && data.notes.size() <= 2000 &&
+             data.contactName is string && data.contactName.size() <= 80 &&
+             data.contactPhone is string && data.contactPhone.size() <= 25 &&
+             data.contactEmail is string && data.contactEmail.size() <= 120 &&
+             data.nextContactAtMs is int && data.nextContactAtMs >= 0 &&
+             data.nextContactNote is string && data.nextContactNote.size() <= 240 &&
+             data.tags is list && data.tags.size() <= 15 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // ==================== NOTAS INTERNAS DE SUPERUSUARIO POR TIENDA ====================
+    match /platform_store_notes/{storeId} {
+      allow get, list, delete: if isValidId(storeId) && isSuper();
+      allow create, update: if isValidId(storeId) &&
+                               isSuper() &&
+                               isValidPlatformStoreNote(request.resource.data);
+    }
+
+    // ==================== CONFIGURACIÓN GLOBAL (enlace público, contacto, planes y plantillas) ====================
     match /app_config/{configId} {
       allow get: if configId == 'kazita' ||
                     (configId == 'contact' && isSignedIn()) ||
@@ -2051,7 +2220,11 @@ service cloud.firestore {
                                   request.resource.data.updatedAt is timestamp &&
                                   request.resource.data.updatedAt <= request.time) ||
                                  (configId == 'contact' &&
-                                  isValidAppContactConfig(request.resource.data))
+                                  isValidAppContactConfig(request.resource.data)) ||
+                                 (configId == 'plans' &&
+                                  isValidAppPlansConfig(request.resource.data)) ||
+                                 (configId == 'message_templates' &&
+                                  isValidMessageTemplatesConfig(request.resource.data))
                                );
       allow delete: if isSuper();
     }

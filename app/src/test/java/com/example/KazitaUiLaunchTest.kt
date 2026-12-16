@@ -1,10 +1,12 @@
 package com.example
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -12,8 +14,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.ExpenseCategory
@@ -450,6 +454,8 @@ class KazitaUiLaunchTest {
             vm.enterPrototypeRole(KazitaRole.SUPERUSER)
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("superuser_panel_pending_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
             .performScrollToNode(hasTestTag("superuser_pending_requests_card"))
@@ -499,6 +505,8 @@ class KazitaUiLaunchTest {
             vm.enterPrototypeRole(KazitaRole.SUPERUSER)
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
             .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
         composeRule.onNodeWithTag("store_options_menu_$modaId").performClick()
@@ -535,6 +543,8 @@ class KazitaUiLaunchTest {
         composeRule.runOnUiThread {
             vm.enterPrototypeRole(KazitaRole.SUPERUSER)
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
             .performScrollToNode(hasTestTag("store_options_menu_$modaId"))
@@ -651,8 +661,10 @@ class KazitaUiLaunchTest {
             vm.setStoreExpirationMs(modaId, System.currentTimeMillis() + 3L * 86_400_000L)
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
+        composeRule.waitForIdle()
 
-        // Superuser lands directly on SuperuserMasterScreen; verify 7d card and filter chips
+        // Superuser lands on SuperuserMasterScreen; verify 7d card and filter chips on Tiendas tab
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
             .performScrollToNode(hasTestTag("expiring_7d_section"))
         composeRule.onNodeWithTag("expiring_7d_section").assertIsDisplayed()
@@ -707,6 +719,8 @@ class KazitaUiLaunchTest {
             vm.clearFeedback()
             vm.enterPrototypeRole(KazitaRole.SUPERUSER)
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
@@ -915,6 +929,8 @@ class KazitaUiLaunchTest {
         composeRule.runOnUiThread {
             vm.enterPrototypeRole(KazitaRole.SUPERUSER)
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("superuser_stores_lazy_column")
             .performScrollToNode(hasTestTag("store_owners_section_$modaId"))
@@ -1400,6 +1416,173 @@ class KazitaUiLaunchTest {
 
         composeRule.onNodeWithTag("import_done_button").performClick()
         composeRule.waitForIdle()
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun superuserPro_alertsSnoozeFiltersHealthPrivacyBulkAndWizardUiFlow() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        // 1) Make Moda Sur expire in 2 days so Alertas tab definitely has an actionable alert, then enter Superuser
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+            vm.setStoreExpirationMs(modaId, System.currentTimeMillis() + 2L * 86_400_000L)
+        }
+        composeRule.waitForIdle()
+
+        // Default landing tab is Alertas with live count badge and actionable card
+        composeRule.onNodeWithTag("superuser_alerts_lazy_column").assertIsDisplayed()
+        composeRule.onNodeWithTag("superuser_tab_badge_alerts", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("superuser_alert_card_alert_exp3_$modaId").assertIsDisplayed()
+
+        // Snooze alert by 3 days -> disappears immediately from Centro de alertas
+        composeRule.onNodeWithTag("superuser_alerts_lazy_column")
+            .performScrollToNode(hasTestTag("alert_snooze_alert_exp3_$modaId"))
+        composeRule.onNodeWithTag("alert_snooze_alert_exp3_$modaId")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("alert_snooze_3d_alert_exp3_$modaId").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_alert_card_alert_exp3_$modaId").assertDoesNotExist()
+
+        // 2) Switch to Tiendas tab -> verify search, 9 filter chips, 4 sort chips
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
+        composeRule.waitForIdle()
+        listOf(
+            "filter_chip_all",
+            "filter_chip_active",
+            "filter_chip_expiring",
+            "filter_chip_expired",
+            "filter_chip_blocked",
+            "filter_chip_archived",
+            "filter_chip_quota_full",
+            "filter_chip_inactive",
+            "filter_chip_old_version",
+            "su_sort_name",
+            "su_sort_expiration",
+            "su_sort_activity",
+            "su_sort_created_at"
+        ).forEach { tag ->
+            composeRule.onNodeWithTag("superuser_stores_lazy_column").performScrollToNode(hasTestTag(tag))
+            composeRule.onNodeWithTag(tag).assertIsDisplayed()
+        }
+
+        // Search filters down to Moda Sur
+        composeRule.onNodeWithTag("superuser_stores_lazy_column").performScrollToNode(hasTestTag("su_stores_search_input"))
+        composeRule.onNodeWithTag("su_stores_search_input").performTextInput("Moda Sur")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column").performScrollToNode(hasTestTag("store_health_notes_btn_$modaId"))
+        composeRule.onNodeWithTag("store_health_notes_btn_$modaId")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // 3) StoreHealthAndNotesDialog: monetary total is hidden by default with ZERO "••••" placeholder dots
+        composeRule.onNodeWithTag("store_health_notes_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("health_traffic_light_badge").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("health_sales_7d_amount").assertDoesNotExist()
+
+        // Turn ON "Mostrar montos" if stats exist (seed sample stats locally first to assert toggle behavior)
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
+            val p = vm.activeStoreProducts.value.first { it.stock > 0 }
+            vm.completeSale(listOf(com.example.data.model.CartLineItem(p, 1)), com.example.data.model.GENERAL_POOL_SELLER_ID, SalePaymentMethod.EFECTIVO)
+            vm.enterPrototypeRole(KazitaRole.SUPERUSER)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_tab_stores").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("superuser_stores_lazy_column").performScrollToNode(hasTestTag("store_health_notes_btn_$modaId"))
+        composeRule.onNodeWithTag("store_health_notes_btn_$modaId")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("health_sales_7d_count").assertIsDisplayed()
+        composeRule.onNodeWithTag("health_sales_7d_amount").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("health_show_amounts_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("health_sales_7d_amount").assertIsDisplayed()
+        composeRule.onNodeWithTag("health_show_amounts_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("health_sales_7d_amount").assertDoesNotExist()
+        assertTrue(composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("store_note_contact_phone_input").performScrollTo().performTextInput("+5491155551234")
+        composeRule.onNodeWithTag("store_note_save_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
+
+        // 4) Long-press store card to enter multi-select -> renew 1 store via bulk confirmation dialog
+        composeRule.onNodeWithTag("superuser_stores_lazy_column").performScrollToNode(hasTestTag("store_quota_card_header_$modaId"))
+        composeRule.onNodeWithTag("store_quota_card_header_$modaId").performScrollTo().performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("su_bulk_action_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("su_bulk_btn_renew").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("su_bulk_confirm_count_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("su_bulk_confirm_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bulk_result_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Entendido").performClick()
+        composeRule.waitForIdle()
+
+        // 5) Open editable templates, plans, and guided create wizard
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("su_open_templates_button"))
+        composeRule.onNodeWithTag("su_open_templates_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editable_templates_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("template_live_preview").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("su_open_plans_button"))
+        composeRule.onNodeWithTag("su_open_plans_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editable_plans_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("superuser_stores_lazy_column")
+            .performScrollToNode(hasTestTag("open_create_store_button"))
+        composeRule.onNodeWithTag("open_create_store_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("guided_create_store_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("wizard_store_name_input").performScrollTo().performTextInput("Tienda Wizard UI")
+        composeRule.onNodeWithTag("wizard_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_owner_name_input").performScrollTo().performTextInput("Lucía")
+        composeRule.onNodeWithTag("wizard_owner_email_input").performScrollTo().performTextInput("lucia.wizard@gmail.com")
+        composeRule.onNodeWithTag("wizard_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_confirm_create_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("wizard_send_welcome_wa_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
+
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
 }

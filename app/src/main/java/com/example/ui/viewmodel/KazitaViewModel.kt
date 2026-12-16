@@ -77,20 +77,32 @@ import com.example.data.model.SalePaymentStatus
 import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SellerCommission
 import com.example.data.model.SocialPostPreferences
+import com.example.data.model.BulkStoreActionResultSummary
+import com.example.data.model.BulkStoreFailureItem
+import com.example.data.model.MILLIS_PER_DAY
+import com.example.data.model.STORE_STATS_RETENTION_DAYS
 import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
 import com.example.data.model.StartScreenOption
 import com.example.data.model.StoreClient
+import com.example.data.model.StoreDayStats
 import com.example.data.model.StoreDeletionImpact
 import com.example.data.model.StoreDeletionStageException
 import com.example.data.model.StoreDeletionState
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreMemberRole
+import com.example.data.model.StoreMemberTelemetry
 import com.example.data.model.StoreExpiryWarning
 import com.example.data.model.StorePayment
+import com.example.data.model.StorePlanTemplate
+import com.example.data.model.StoreStatsSummary
 import com.example.data.model.StoreSummary
+import com.example.data.model.SuperuserAlertItem
 import com.example.data.model.SuperuserInboxNotice
+import com.example.data.model.SuperuserMessageTemplateKey
+import com.example.data.model.SuperuserMessageTemplatesConfig
+import com.example.data.model.SuperuserStoreNote
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.WhatsNewParser
@@ -105,6 +117,7 @@ import com.example.data.model.buildPendingReviewWhatsappMessage
 import com.example.data.model.buildPendingReviewWhatsappUrl
 import com.example.data.model.buildProductImportChunks
 import com.example.data.model.buildWhatsNewPreviewPresentation
+import com.example.data.model.buildWhatsappUrlForMessage
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.closingPeriodRangeMs
 import com.example.data.model.closingPreviousPeriodRangeMs
@@ -113,6 +126,7 @@ import com.example.data.model.computeCashRegisterBreakdown
 import com.example.data.model.computeDailyClosingSummary
 import com.example.data.model.computeGettingStartedChecklist
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.computeSuperuserAlerts
 import com.example.data.model.countUnpublishedCatalogChanges
 import com.example.data.model.evaluateDiscountCodeForCart
 import com.example.data.model.evaluateProductImportPreview
@@ -121,6 +135,8 @@ import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.filterWhatsNewHistoryForRole
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
+import com.example.data.model.formatDayKey
+import com.example.data.model.formatShortDate
 import com.example.data.model.generateRandomCode
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.isValidDiscountCodeFormat
@@ -131,6 +147,8 @@ import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.normalizeProductLookupKey
 import com.example.data.model.parseProductImportBytes
+import com.example.data.model.renderSuperuserMessageTemplate
+import com.example.data.model.resolveLatestKnownAppVersionCode
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.data.repository.CloudSignInResult
@@ -303,8 +321,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
 
-    private val _clockTickMs = MutableStateFlow(System.currentTimeMillis())
-
     private val _productImportState = MutableStateFlow<ProductImportSessionState>(ProductImportSessionState.Idle)
     val productImportState: StateFlow<ProductImportSessionState> = _productImportState.asStateFlow()
 
@@ -327,6 +343,66 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _solicitudStepInFlight = MutableStateFlow(false)
     val solicitudStepInFlight: StateFlow<Boolean> = _solicitudStepInFlight.asStateFlow()
+
+    // ---- Superusuario Pro (Partes A-E) ----
+    private val _snoozedAlertsUntilMs = MutableStateFlow(localStore.loadSuperuserAlertSnoozes())
+
+    private val _storeStatsByStore = MutableStateFlow(localStore.loadSuperuserStoreStatsMap())
+    val storeStatsByStore: StateFlow<Map<String, StoreStatsSummary>> = _storeStatsByStore.asStateFlow()
+
+    private val _storeNotesByStore = MutableStateFlow(localStore.loadSuperuserStoreNotesMap())
+    val storeNotesByStore: StateFlow<Map<String, SuperuserStoreNote>> = _storeNotesByStore.asStateFlow()
+
+    private val _storePlans = MutableStateFlow(localStore.loadSuperuserPlans())
+    val storePlans: StateFlow<List<StorePlanTemplate>> = _storePlans.asStateFlow()
+
+    private val _messageTemplates = MutableStateFlow(localStore.loadSuperuserMessageTemplates())
+    val messageTemplates: StateFlow<SuperuserMessageTemplatesConfig> = _messageTemplates.asStateFlow()
+
+    private val _isRefreshingStoreStats = MutableStateFlow(false)
+    val isRefreshingStoreStats: StateFlow<Boolean> = _isRefreshingStoreStats.asStateFlow()
+
+    private val _showHealthMonetaryAmounts = MutableStateFlow(false)
+    val showHealthMonetaryAmounts: StateFlow<Boolean> = _showHealthMonetaryAmounts.asStateFlow()
+
+    private val _bulkActionInFlight = MutableStateFlow(false)
+    val bulkActionInFlight: StateFlow<Boolean> = _bulkActionInFlight.asStateFlow()
+
+    private val _bulkActionResult = MutableStateFlow<BulkStoreActionResultSummary?>(null)
+    val bulkActionResult: StateFlow<BulkStoreActionResultSummary?> = _bulkActionResult.asStateFlow()
+
+    val latestKnownAppVersionCode: StateFlow<Int> =
+        combine(_announcements, _storeStatsByStore) { anns, statsMap ->
+            val currentVCode = installedVersionOverrideForTesting?.first ?: BuildConfig.VERSION_CODE
+            resolveLatestKnownAppVersionCode(anns, statsMap, currentVCode)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, BuildConfig.VERSION_CODE)
+
+    private data class SuperuserAlertSourceQuad(
+        val stores: List<StoreSummary>,
+        val solicitudes: List<AccessSolicitud>,
+        val stats: Map<String, StoreStatsSummary>,
+        val notes: Map<String, SuperuserStoreNote>
+    )
+
+    val superuserAlerts: StateFlow<List<SuperuserAlertItem>> =
+        combine(
+            combine(_stores, _solicitudes, _storeStatsByStore, _storeNotesByStore) { s, sol, st, n ->
+                SuperuserAlertSourceQuad(s, sol, st, n)
+            },
+            _snoozedAlertsUntilMs,
+            latestKnownAppVersionCode,
+            _clockTickMs
+        ) { quad, snoozed, latestV, nowMs ->
+            computeSuperuserAlerts(
+                stores = quad.stores,
+                solicitudes = quad.solicitudes,
+                statsByStore = quad.stats,
+                notesByStore = quad.notes,
+                snoozedUntilById = snoozed,
+                latestVersionCode = latestV,
+                nowMs = nowMs
+            )
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     internal interface SolicitudWorkflowGateway {
         suspend fun createStoreStep1(store: StoreSummary, initialOwner: StoreMember): SolicitudStepActionResult
@@ -2056,6 +2132,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 launch {
                     cloudRepo.cleanupLegacyStoreFieldsAsSuperuser()
                 }
+                // Cargas puntuales (1 lectura c/u, sin listeners) para Superusuario Pro: notas, planes y plantillas
+                launch {
+                    cloudRepo.fetchAllPlatformStoreNotesOnce().onSuccess { notesMap ->
+                        _storeNotesByStore.value = notesMap
+                        localStore.saveSuperuserStoreNotesMap(notesMap)
+                    }
+                }
+                launch {
+                    cloudRepo.fetchAppPlans().onSuccess { loadedPlans ->
+                        _storePlans.value = loadedPlans
+                        localStore.saveSuperuserPlans(loadedPlans)
+                    }
+                }
+                launch {
+                    cloudRepo.fetchMessageTemplates().onSuccess { loadedTemplates ->
+                        _messageTemplates.value = loadedTemplates
+                        localStore.saveSuperuserMessageTemplates(loadedTemplates)
+                    }
+                }
             } else {
                 // Non-superuser observes their own solicitud so approval unlocks immediately
                 launch {
@@ -2219,6 +2314,38 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 val res = cloudRepo.fetchPublicCatalogSnapshot(storeId)
                 if (res.isSuccess) {
                     _publishedCatalogSnapshot.value = res.getOrNull()
+                }
+            }
+            launch {
+                val currentUser = _sessionUser.value ?: return@launch
+                if (currentUser.isCloudAuthenticated && currentUser.uid.isNotBlank()) {
+                    val todayKey = formatDayKey()
+                    if (userPrefsStore.shouldRecordDailyTelemetry(currentUser.uid, storeId, todayKey)) {
+                        val (vCode, vName) = installedVersionOverrideForTesting
+                            ?: (BuildConfig.VERSION_CODE to BuildConfig.VERSION_NAME)
+                        val hbRes = cloudRepo.recordMemberDailyHeartbeat(storeId, currentUser.uid, vCode, vName)
+                        if (hbRes.isSuccess) {
+                            userPrefsStore.markDailyTelemetryRecorded(currentUser.uid, storeId, todayKey)
+                        }
+                    }
+                    if (!isSellerOnly && (currentUser.role == KazitaRole.OWNER || currentUser.role == KazitaRole.ADMIN || currentUser.role == KazitaRole.SUPERUSER)) {
+                        val cachedStats = _storeStatsByStore.value[storeId]
+                        val stats = cachedStats ?: cloudRepo.fetchStoreStatsSummary(storeId).getOrNull()?.also { fetched ->
+                            val nextMap = _storeStatsByStore.value + (storeId to fetched)
+                            _storeStatsByStore.value = nextMap
+                            localStore.saveSuperuserStoreStatsMap(nextMap)
+                        }
+                        val staleKeys = stats?.staleDayKeys(STORE_STATS_RETENTION_DAYS).orEmpty()
+                        if (staleKeys.isNotEmpty()) {
+                            val pruneRes = cloudRepo.pruneStaleStoreStatsDays(storeId, staleKeys)
+                            if (pruneRes.isSuccess && stats != null) {
+                                val pruned = stats.copy(days = stats.days - staleKeys.toSet())
+                                val nextMap = _storeStatsByStore.value + (storeId to pruned)
+                                _storeStatsByStore.value = nextMap
+                                localStore.saveSuperuserStoreStatsMap(nextMap)
+                            }
+                        }
+                    }
                 }
             }
             launch {
@@ -2576,7 +2703,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return
         if (user.role != KazitaRole.SUPERUSER) return
         _showSuperuserMasterPanel.value = true
-        _requestedSuperuserTabIndex.value = 1
+        _requestedSuperuserTabIndex.value = 2
+    }
+
+    fun requestSuperuserTab(tabIndex: Int) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER) return
+        _showSuperuserMasterPanel.value = true
+        _requestedSuperuserTabIndex.value = tabIndex
     }
 
     fun consumeRequestedSuperuserTab() {
@@ -6102,6 +6236,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         _sales.value = listOf(sale) + _sales.value
         _lastCompletedSale.value = sale
+        val dayKey = formatDayKey(now)
+        val curStats = _storeStatsByStore.value[store.id] ?: StoreStatsSummary(storeId = store.id)
+        val curDay = curStats.days[dayKey] ?: StoreDayStats()
+        val nextDays = curStats.days.toMutableMap().apply {
+            put(dayKey, StoreDayStats(count = curDay.count + 1, total = curDay.total + total))
+        }
+        val nextStats = curStats.copy(
+            storeId = store.id,
+            lastActivityAtMs = maxOf(curStats.lastActivityAtMs, now),
+            lastSaleAtMs = maxOf(curStats.lastSaleAtMs, now),
+            lastDayKey = dayKey,
+            days = nextDays,
+            updatedAtMs = now
+        )
+        val nextStatsMap = _storeStatsByStore.value + (store.id to nextStats)
+        _storeStatsByStore.value = nextStatsMap
+        localStore.saveSuperuserStoreStatsMap(nextStatsMap)
         persistLocal()
 
         val lowAlertNames = if (user.role.isStoreManager) {
@@ -8758,6 +8909,706 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         return true
+    }
+
+    // ==================== SUPERUSUARIO PRO (PARTES A-E) ====================
+
+    fun snoozeSuperuserAlert(alertId: String, days: Int) {
+        val safeDays = days.coerceIn(1, 30)
+        val untilMs = System.currentTimeMillis() + safeDays.toLong() * MILLIS_PER_DAY
+        _snoozedAlertsUntilMs.value = localStore.saveSuperuserAlertSnooze(alertId, untilMs)
+        _actionFeedback.value = "Alerta pospuesta por $safeDays ${if (safeDays == 1) "día" else "días"}."
+    }
+
+    fun toggleShowHealthMonetaryAmounts(show: Boolean) {
+        _showHealthMonetaryAmounts.value = show
+    }
+
+    fun refreshStoreStatsSummary(storeId: String) {
+        if (storeId.isBlank()) return
+        val user = _sessionUser.value ?: return
+        if (!user.isCloudAuthenticated) {
+            _actionFeedback.value = "Salud actualizada (modo local)."
+            return
+        }
+        viewModelScope.launch {
+            _isRefreshingStoreStats.value = true
+            try {
+                val res = cloudRepo.fetchStoreStatsSummary(storeId)
+                if (res.isSuccess) {
+                    val fetched = res.getOrNull() ?: StoreStatsSummary(
+                        storeId = storeId,
+                        fetchedAtMs = System.currentTimeMillis()
+                    )
+                    val nextMap = _storeStatsByStore.value + (storeId to fetched)
+                    _storeStatsByStore.value = nextMap
+                    localStore.saveSuperuserStoreStatsMap(nextMap)
+                    val staleKeys = fetched.staleDayKeys(STORE_STATS_RETENTION_DAYS)
+                    if (staleKeys.isNotEmpty() && (user.role == KazitaRole.SUPERUSER || user.role.isStoreManager)) {
+                        val pruneRes = cloudRepo.pruneStaleStoreStatsDays(storeId, staleKeys)
+                        if (pruneRes.isSuccess) {
+                            val pruned = fetched.copy(days = fetched.days - staleKeys.toSet())
+                            val cleanedMap = _storeStatsByStore.value + (storeId to pruned)
+                            _storeStatsByStore.value = cleanedMap
+                            localStore.saveSuperuserStoreStatsMap(cleanedMap)
+                        }
+                    }
+                } else {
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo consultar la salud de la tienda."
+                }
+            } finally {
+                _isRefreshingStoreStats.value = false
+            }
+        }
+    }
+
+    fun refreshAllStoreStatsSummaries(targetStoreIds: List<String>? = null) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER) return
+        val ids = (targetStoreIds ?: _stores.value.filter { it.active }.map { it.id })
+            .distinct()
+            .take(50)
+        if (ids.isEmpty()) return
+        if (!user.isCloudAuthenticated) {
+            _actionFeedback.value = "Métricas actualizadas en modo local."
+            return
+        }
+        viewModelScope.launch {
+            _isRefreshingStoreStats.value = true
+            try {
+                val updatedMap = _storeStatsByStore.value.toMutableMap()
+                var loadedCount = 0
+                for (id in ids) {
+                    val res = cloudRepo.fetchStoreStatsSummary(id)
+                    if (res.isSuccess) {
+                        val stats = res.getOrNull() ?: StoreStatsSummary(
+                            storeId = id,
+                            fetchedAtMs = System.currentTimeMillis()
+                        )
+                        updatedMap[id] = stats
+                        loadedCount++
+                    }
+                }
+                _storeStatsByStore.value = updatedMap
+                localStore.saveSuperuserStoreStatsMap(updatedMap)
+                _actionFeedback.value = "Salud actualizada en $loadedCount de ${ids.size} tiendas."
+            } finally {
+                _isRefreshingStoreStats.value = false
+            }
+        }
+    }
+
+    fun saveStoreNote(note: SuperuserStoreNote) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el superusuario puede guardar notas internas."
+            return
+        }
+        if (note.storeId.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val clean = note.copy(
+            notes = note.notes.trim().take(2000),
+            contactName = note.contactName.trim().take(80),
+            contactPhone = note.contactPhone.trim().take(25),
+            contactEmail = note.contactEmail.trim().lowercase().take(120),
+            nextContactAtMs = note.nextContactAtMs.coerceAtLeast(0L),
+            nextContactNote = note.nextContactNote.trim().take(240),
+            tags = note.tags.map { it.trim().take(30) }.filter { it.isNotBlank() }.distinct().take(15),
+            updatedAtMs = nowMs
+        )
+        val prevMap = _storeNotesByStore.value
+        val nextMap = prevMap + (clean.storeId to clean)
+        _storeNotesByStore.value = nextMap
+        localStore.saveSuperuserStoreNotesMap(nextMap)
+        _actionFeedback.value = "Nota de tienda guardada."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePlatformStoreNote(clean)
+                if (res.isFailure) {
+                    _storeNotesByStore.value = prevMap
+                    localStore.saveSuperuserStoreNotesMap(prevMap)
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "Error al guardar nota en Firestore."
+                }
+            }
+        }
+    }
+
+    fun saveStorePlans(plans: List<StorePlanTemplate>) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) return
+        val sanitized = plans.take(10).mapIndexed { idx, p ->
+            p.copy(
+                id = p.id.trim().ifBlank { "plan_${idx + 1}" }.take(40),
+                name = p.name.trim().ifBlank { "Plan ${idx + 1}" }.take(40),
+                maxOwners = p.maxOwners.coerceIn(1, 20),
+                maxAdmins = p.maxAdmins.coerceIn(0, 50),
+                maxSellers = p.maxSellers.coerceIn(0, 150),
+                durationDays = p.durationDays.coerceIn(1, 3650)
+            )
+        }
+        val prev = _storePlans.value
+        _storePlans.value = sanitized
+        localStore.saveSuperuserPlans(sanitized)
+        emitPlatformAudit("PLANS_UPDATED", "plans", "Planes actualizados (${sanitized.size}).")
+        _actionFeedback.value = "Planes guardados."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveAppPlans(sanitized)
+                if (res.isFailure) {
+                    _storePlans.value = prev
+                    localStore.saveSuperuserPlans(prev)
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando app_config/plans."
+                }
+            }
+        }
+    }
+
+    fun saveMessageTemplates(config: SuperuserMessageTemplatesConfig) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) return
+        val prev = _messageTemplates.value
+        val clean = config.copy(updatedAtMs = System.currentTimeMillis())
+        _messageTemplates.value = clean
+        localStore.saveSuperuserMessageTemplates(clean)
+        emitPlatformAudit("MESSAGE_TEMPLATES_UPDATED", "message_templates", "Plantillas de WhatsApp actualizadas.")
+        _actionFeedback.value = "Plantillas de mensajes guardadas."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveMessageTemplates(clean)
+                if (res.isFailure) {
+                    _messageTemplates.value = prev
+                    localStore.saveSuperuserMessageTemplates(prev)
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando app_config/message_templates."
+                }
+            }
+        }
+    }
+
+    fun resetMessageTemplatesToDefault() {
+        saveMessageTemplates(SuperuserMessageTemplatesConfig.defaults())
+    }
+
+    fun buildRenderedWhatsappMessageForStore(
+        store: StoreSummary,
+        templateKey: SuperuserMessageTemplateKey,
+        customTemplateText: String? = null,
+        customFecha: String = "",
+        customMonto: String = ""
+    ): String {
+        val note = _storeNotesByStore.value[store.id]
+        val templateText = customTemplateText ?: _messageTemplates.value.textFor(templateKey)
+        val rawOwner = note?.contactName?.takeIf { it.isNotBlank() }
+            ?: store.ownerName.takeIf { it.isNotBlank() }
+            ?: store.ownerEmail.substringBefore("@")
+        val firstName = extractAttendantFirstName(rawOwner, fallback = "equipo")
+        val fechaStr = customFecha.trim().ifBlank {
+            if (store.expiresAtMs > 0L) formatShortDate(store.expiresAtMs) else "pronto"
+        }
+        val montoStr = customMonto.trim().ifBlank {
+            if (store.lastPaymentAmount > 0.0) formatCurrency(store.lastPaymentAmount) else "a confirmar"
+        }
+        return renderSuperuserMessageTemplate(
+            templateText = templateText,
+            dueno = firstName,
+            tienda = store.name,
+            fecha = fechaStr,
+            monto = montoStr,
+            enlace = KazitaSampleData.effectiveHostingBaseUrl(),
+            codigo = store.effectiveStoreCode()
+        )
+    }
+
+    suspend fun resolveWhatsappPhoneForStore(store: StoreSummary): String {
+        val fromNote = sanitizeWhatsappNumber(_storeNotesByStore.value[store.id]?.contactPhone.orEmpty())
+        if (hasValidWhatsappNumber(fromNote)) return fromNote
+        val fromLocalMember = _members.value
+            .firstOrNull { it.storeId == store.id && it.role == StoreMemberRole.OWNER && hasValidWhatsappNumber(it.whatsappPhone) }
+            ?.whatsappPhone.orEmpty()
+        if (hasValidWhatsappNumber(fromLocalMember)) return sanitizeWhatsappNumber(fromLocalMember)
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            return cloudRepo.fetchStoreOwnerWhatsapp(store.id, store.ownerEmail)
+        }
+        return ""
+    }
+
+    suspend fun resolveWhatsappUrlForStore(
+        store: StoreSummary,
+        templateKey: SuperuserMessageTemplateKey,
+        customTemplateText: String? = null
+    ): String {
+        val phone = resolveWhatsappPhoneForStore(store)
+        val message = buildRenderedWhatsappMessageForStore(store, templateKey, customTemplateText)
+        return buildWhatsappUrlForMessage(phone, message)
+    }
+
+    fun clearBulkActionResult() {
+        _bulkActionResult.value = null
+    }
+
+    fun bulkRenewStores(
+        targetStores: List<StoreSummary>,
+        addDays: Int,
+        recordPayment: Boolean,
+        amountPerStore: Double,
+        note: String
+    ) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || targetStores.isEmpty()) return
+        val safeDays = addDays.coerceIn(1, 3650)
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val updatedById = targetStores.associate { s ->
+                val newExp = calculateRenewalExpiresAtMs(s.expiresAtMs, safeDays, nowMs)
+                s.id to s.copy(
+                    active = true,
+                    blockedReason = "",
+                    blockedAtMs = 0L,
+                    blockMessage = "",
+                    expiresAtMs = newExp,
+                    lastPaymentAtMs = if (recordPayment) nowMs else s.lastPaymentAtMs,
+                    lastPaymentAmount = if (recordPayment) amountPerStore.coerceAtLeast(0.0) else s.lastPaymentAmount,
+                    expiryNotice5dSentForMs = 0L,
+                    expiryNotice3dSentForMs = 0L,
+                    updatedAtMs = nowMs
+                )
+            }
+            _stores.value = _stores.value.map { updatedById[it.id] ?: it }
+            emitPlatformAudit("BULK_STORES_RENEWED", "BULK_${targetStores.size}", "Renovación masiva (+${safeDays}d) en ${targetStores.size} tiendas")
+            persistLocal()
+            _bulkActionResult.value = BulkStoreActionResultSummary("Renovar (+${safeDays} días)", targetStores.size, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _bulkActionInFlight.value = true
+            try {
+                val res = cloudRepo.executeBulkRenewStores(
+                    stores = targetStores,
+                    addDays = safeDays,
+                    recordPayment = recordPayment,
+                    paymentAmountPerStore = amountPerStore,
+                    note = note
+                ) { renewedPairs ->
+                    val map = renewedPairs.associate { (s, exp) ->
+                        s.id to s.copy(
+                            active = true,
+                            blockedReason = "",
+                            blockedAtMs = 0L,
+                            blockMessage = "",
+                            expiresAtMs = exp,
+                            lastPaymentAtMs = if (recordPayment) System.currentTimeMillis() else s.lastPaymentAtMs,
+                            lastPaymentAmount = if (recordPayment) amountPerStore.coerceAtLeast(0.0) else s.lastPaymentAmount,
+                            expiryNotice5dSentForMs = 0L,
+                            expiryNotice3dSentForMs = 0L,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    _stores.value = _stores.value.map { map[it.id] ?: it }
+                    persistLocal()
+                }
+                _bulkActionResult.value = res
+            } finally {
+                _bulkActionInFlight.value = false
+            }
+        }
+    }
+
+    fun bulkSetStoresBlockedForPayment(
+        targetStores: List<StoreSummary>,
+        blockPayment: Boolean,
+        blockMessage: String = ""
+    ) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || targetStores.isEmpty()) return
+        val label = if (blockPayment) "Bloquear por pago" else "Desbloquear"
+        val auditType = if (blockPayment) "BULK_STORES_BLOCKED" else "BULK_STORES_UNBLOCKED"
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val ids = targetStores.map { it.id }.toSet()
+            _stores.value = _stores.value.map { s ->
+                if (s.id !in ids) s
+                else if (blockPayment) s.copy(
+                    active = false,
+                    blockedReason = BLOCKED_REASON_PAYMENT,
+                    blockedAtMs = nowMs,
+                    blockMessage = blockMessage.trim().take(300),
+                    updatedAtMs = nowMs
+                ) else s.copy(
+                    active = true,
+                    blockedReason = "",
+                    blockedAtMs = 0L,
+                    blockMessage = "",
+                    updatedAtMs = nowMs
+                )
+            }
+            emitPlatformAudit(auditType, "BULK_${targetStores.size}", "$label en ${targetStores.size} tiendas")
+            persistLocal()
+            _bulkActionResult.value = BulkStoreActionResultSummary(label, targetStores.size, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _bulkActionInFlight.value = true
+            try {
+                val res = cloudRepo.executeBulkStoreStateChange(
+                    stores = targetStores,
+                    actionLabel = label,
+                    auditActionType = auditType,
+                    blockPayment = blockPayment,
+                    blockMessage = blockMessage
+                ) { updatedList ->
+                    val map = updatedList.associateBy { it.id }
+                    _stores.value = _stores.value.map { map[it.id] ?: it }
+                    persistLocal()
+                }
+                _bulkActionResult.value = res
+            } finally {
+                _bulkActionInFlight.value = false
+            }
+        }
+    }
+
+    fun bulkArchiveStores(targetStores: List<StoreSummary>, archive: Boolean) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || targetStores.isEmpty()) return
+        val label = if (archive) "Archivar" else "Restaurar"
+        val auditType = if (archive) "BULK_STORES_ARCHIVED" else "BULK_STORES_RESTORED"
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val ids = targetStores.map { it.id }.toSet()
+            _stores.value = _stores.value.map { s ->
+                if (s.id !in ids) s else s.copy(active = !archive, blockedReason = "", blockedAtMs = 0L, blockMessage = "", updatedAtMs = nowMs)
+            }
+            emitPlatformAudit(auditType, "BULK_${targetStores.size}", "$label en ${targetStores.size} tiendas")
+            persistLocal()
+            _bulkActionResult.value = BulkStoreActionResultSummary(label, targetStores.size, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _bulkActionInFlight.value = true
+            try {
+                val res = cloudRepo.executeBulkStoreStateChange(
+                    stores = targetStores,
+                    actionLabel = label,
+                    auditActionType = auditType,
+                    archiveStore = archive
+                ) { updatedList ->
+                    val map = updatedList.associateBy { it.id }
+                    _stores.value = _stores.value.map { map[it.id] ?: it }
+                    persistLocal()
+                }
+                _bulkActionResult.value = res
+            } finally {
+                _bulkActionInFlight.value = false
+            }
+        }
+    }
+
+    fun bulkUpdateStoreQuotas(
+        targetStores: List<StoreSummary>,
+        maxOwners: Int,
+        maxAdmins: Int,
+        maxSellers: Int
+    ) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || targetStores.isEmpty()) return
+        val label = "Cambiar plan / cupos"
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val ids = targetStores.map { it.id }.toSet()
+            _stores.value = _stores.value.map { s ->
+                if (s.id !in ids) s
+                else s.copy(
+                    maxOwners = maxOf(s.currentOwnersCount, maxOwners.coerceIn(1, 20)),
+                    maxAdmins = maxOf(s.currentAdminsCount, maxAdmins.coerceIn(0, 50)),
+                    maxSellers = maxOf(s.currentSellersCount, maxSellers.coerceIn(0, 150)),
+                    updatedAtMs = nowMs
+                )
+            }
+            emitPlatformAudit("BULK_STORES_QUOTA_UPDATED", "BULK_${targetStores.size}", "Cupos actualizados en ${targetStores.size} tiendas")
+            persistLocal()
+            _bulkActionResult.value = BulkStoreActionResultSummary(label, targetStores.size, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _bulkActionInFlight.value = true
+            try {
+                val res = cloudRepo.executeBulkStoreStateChange(
+                    stores = targetStores,
+                    actionLabel = label,
+                    auditActionType = "BULK_STORES_QUOTA_UPDATED",
+                    maxOwners = maxOwners,
+                    maxAdmins = maxAdmins,
+                    maxSellers = maxSellers
+                ) { updatedList ->
+                    val map = updatedList.associateBy { it.id }
+                    _stores.value = _stores.value.map { map[it.id] ?: it }
+                    persistLocal()
+                }
+                _bulkActionResult.value = res
+            } finally {
+                _bulkActionInFlight.value = false
+            }
+        }
+    }
+
+    fun bulkSendVersionAnnouncements(
+        targetStores: List<StoreSummary>,
+        title: String,
+        message: String,
+        recommendedVersionName: String,
+        recommendedVersionCode: Int,
+        downloadUrl: String,
+        level: AnnouncementLevel = AnnouncementLevel.RECOMENDADA,
+        minimumVersionName: String = "",
+        minimumVersionCode: Int = 0
+    ) {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || targetStores.isEmpty()) return
+        if (!user.isCloudAuthenticated) {
+            val nowMs = System.currentTimeMillis()
+            val created = targetStores.map { store ->
+                AppAnnouncementConfig(
+                    id = "ann_${nowMs}_${store.id.take(12)}",
+                    active = true,
+                    levelRaw = level.name,
+                    targetScope = AnnouncementScope.STORE.name,
+                    targetStoreId = store.id,
+                    recommendedVersionName = recommendedVersionName.trim(),
+                    recommendedVersionCode = recommendedVersionCode.coerceAtLeast(0),
+                    minimumVersionName = minimumVersionName.trim(),
+                    minimumVersionCode = minimumVersionCode.coerceAtLeast(0),
+                    title = title.trim().ifBlank { "Nueva versión disponible" },
+                    message = message.trim().ifBlank { "Hay una nueva actualización de Kazita." },
+                    downloadUrl = downloadUrl.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() },
+                    publishedAtMs = nowMs
+                )
+            }
+            _announcements.value = (created + _announcements.value).sortedByDescending { it.publishedAtMs }
+            emitPlatformAudit("BULK_VERSION_NOTICE_SENT", "BULK_${targetStores.size}", "Aviso enviado a ${targetStores.size} tiendas")
+            persistLocal()
+            _bulkActionResult.value = BulkStoreActionResultSummary("Enviar aviso de versión", targetStores.size, emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _bulkActionInFlight.value = true
+            try {
+                val res = cloudRepo.executeBulkSendVersionAnnouncements(
+                    stores = targetStores,
+                    title = title,
+                    message = message,
+                    recommendedVersionName = recommendedVersionName,
+                    recommendedVersionCode = recommendedVersionCode,
+                    downloadUrl = downloadUrl,
+                    level = level,
+                    minimumVersionName = minimumVersionName,
+                    minimumVersionCode = minimumVersionCode
+                ) { createdAnns ->
+                    _announcements.value = (createdAnns + _announcements.value).sortedByDescending { it.publishedAtMs }
+                    persistLocal()
+                }
+                _bulkActionResult.value = res
+            } finally {
+                _bulkActionInFlight.value = false
+            }
+        }
+    }
+
+    suspend fun checkGuidedStoreCodeAvailable(rawCode: String): Pair<Boolean, String> {
+        val clean = rawCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (clean.length !in 4..12) {
+            return false to "El código debe tener entre 4 y 12 caracteres (letras o números)."
+        }
+        val localConflict = _stores.value.any { it.effectiveStoreCode().equals(clean, ignoreCase = true) }
+        if (localConflict) {
+            return false to "Ese código ya pertenece a otra tienda."
+        }
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            val res = cloudRepo.checkStoreCodeAvailable(clean)
+            if (res.isFailure) {
+                return false to (res.exceptionOrNull()?.message ?: "No se pudo verificar el código.")
+            }
+            if (res.getOrDefault(false).not()) {
+                return false to "Ese código ya está registrado en la plataforma."
+            }
+        }
+        return true to clean
+    }
+
+    suspend fun checkGuidedOwnerEmailAvailable(rawEmail: String): Triple<Boolean, AccessSolicitud?, String> {
+        val clean = normalizeGoogleEmail(rawEmail)
+        if (!isValidGoogleEmail(clean)) {
+            return Triple(false, null, "Ingresá un correo Google válido.")
+        }
+        val localOwned = emailOwnsAnotherStoreLocally(clean)
+        if (localOwned) {
+            return Triple(false, null, "$clean ya es dueño de otra tienda.")
+        }
+        if (_sessionUser.value?.isCloudAuthenticated == true) {
+            val claimRes = cloudRepo.checkOwnerEmailAvailable(clean)
+            if (claimRes.isSuccess && !claimRes.getOrDefault(true)) {
+                return Triple(false, null, "$clean ya tiene otra tienda asignada.")
+            }
+        }
+        val matchingSol = _solicitudes.value.firstOrNull {
+            it.status == SolicitudStatus.PENDIENTE && normalizeGoogleEmail(it.correo) == clean
+        }
+        return Triple(true, matchingSol, "")
+    }
+
+    data class GuidedStoreWizardResult(
+        val store: StoreSummary? = null,
+        val whatsappPhone: String = "",
+        val solicitudAutoApproved: Boolean = false,
+        val errorMessage: String? = null,
+        val warningMessage: String? = null
+    )
+
+    suspend fun createStoreWithGuidedWizard(
+        storeName: String,
+        customCode: String,
+        ownerName: String,
+        ownerEmail: String,
+        ownerPhone: String,
+        maxOwners: Int,
+        maxAdmins: Int,
+        maxSellers: Int,
+        durationDays: Int
+    ): GuidedStoreWizardResult {
+        val user = _sessionUser.value
+            ?: return GuidedStoreWizardResult(errorMessage = "Iniciá sesión primero.")
+        if (user.role != KazitaRole.SUPERUSER) {
+            return GuidedStoreWizardResult(errorMessage = "Solo el Superusuario puede crear tiendas.")
+        }
+        val cleanName = storeName.trim()
+        if (cleanName.length !in 2..60) {
+            return GuidedStoreWizardResult(errorMessage = "El nombre debe tener entre 2 y 60 caracteres.")
+        }
+        val cleanCode = customCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+            .ifBlank { generateRandomCode(6) }
+        val (codeOk, codeMsg) = checkGuidedStoreCodeAvailable(cleanCode)
+        if (!codeOk) {
+            return GuidedStoreWizardResult(errorMessage = codeMsg)
+        }
+        val cleanEmail = normalizeGoogleEmail(ownerEmail)
+        val (emailOk, matchingSol, emailErr) = checkGuidedOwnerEmailAvailable(cleanEmail)
+        if (!emailOk) {
+            return GuidedStoreWizardResult(errorMessage = emailErr)
+        }
+
+        val normPhone = normalizeAndValidateWhatsappPhone(ownerPhone)
+        val cleanPhone = when (normPhone) {
+            is WhatsappNormalizationResult.Valid -> normPhone.digits
+            is WhatsappNormalizationResult.MissingCountryCode ->
+                return GuidedStoreWizardResult(errorMessage = normPhone.message)
+            is WhatsappNormalizationResult.Invalid ->
+                return GuidedStoreWizardResult(errorMessage = normPhone.message)
+        }
+
+        val cleanOwnerName = sanitizeMemberDisplayName(ownerName, fallback = cleanEmail.substringBefore("@")).take(60)
+        val safeDays = durationDays.coerceIn(1, 3650)
+        val nowMs = System.currentTimeMillis()
+        val storeId = "store_${UUID.randomUUID().toString().take(8)}"
+        val expiresAt = nowMs + safeDays.toLong() * MILLIS_PER_DAY
+        val newStore = StoreSummary(
+            id = storeId,
+            name = cleanName,
+            storeCode = cleanCode,
+            ownerEmail = cleanEmail,
+            ownerName = cleanOwnerName.ifBlank { cleanEmail.substringBefore("@") },
+            ownerUid = "",
+            active = true,
+            publicCatalogEnabled = true,
+            maxOwners = maxOwners.coerceIn(1, 20),
+            maxAdmins = maxAdmins.coerceIn(0, 50),
+            maxSellers = maxSellers.coerceIn(0, 150),
+            currentOwnersCount = 1,
+            currentAdminsCount = 0,
+            currentSellersCount = 0,
+            ownerEmails = listOf(cleanEmail),
+            adminEmails = emptyList(),
+            sellerEmails = emptyList(),
+            memberEmails = listOf(cleanEmail),
+            expiresAtMs = expiresAt,
+            createdAtMs = 0L,
+            updatedAtMs = 0L
+        )
+
+        val warnings = mutableListOf<String>()
+        var solicitudApproved = false
+
+        if (user.isCloudAuthenticated) {
+            val createRes = cloudRepo.createStoreWithClaim(newStore)
+            if (createRes.isFailure) {
+                return GuidedStoreWizardResult(
+                    errorMessage = createRes.exceptionOrNull()?.message ?: "Error creando tienda en Firestore."
+                )
+            }
+            _stores.value = listOf(newStore.copy(createdAtMs = nowMs, updatedAtMs = nowMs)) + _stores.value
+            emitPlatformAudit("STORE_CREATED", storeId, "Alta guiada '$cleanName' ($cleanCode) para $cleanEmail.")
+            persistLocal()
+
+            if (matchingSol != null) {
+                val step2Res = cloudRepo.markSolicitudApprovedStep2(matchingSol.id, storeId)
+                if (step2Res is SolicitudStepActionResult.Success) {
+                    solicitudApproved = true
+                    applyApprovedSolicitudLocally(matchingSol.id, storeId, cleanName, cleanCode, cleanEmail)
+                    cloudRepo.notifySolicitudApprovedBestEffortStep3(cleanEmail, cleanName, cleanCode)
+                } else if (step2Res is SolicitudStepActionResult.StepFailed) {
+                    warnings += "La tienda se creó, pero falló aprobar la solicitud (${step2Res.detail}). Podés reintentar desde Solicitudes."
+                }
+            }
+
+            if (cleanPhone.isNotBlank()) {
+                val note = SuperuserStoreNote(
+                    storeId = storeId,
+                    contactName = cleanOwnerName,
+                    contactPhone = cleanPhone,
+                    contactEmail = cleanEmail,
+                    updatedAtMs = nowMs
+                )
+                val noteRes = cloudRepo.savePlatformStoreNote(note)
+                if (noteRes.isSuccess) {
+                    val savedNote = noteRes.getOrDefault(note)
+                    val nextNotes = _storeNotesByStore.value + (storeId to savedNote)
+                    _storeNotesByStore.value = nextNotes
+                    localStore.saveSuperuserStoreNotesMap(nextNotes)
+                } else {
+                    warnings += "La tienda se creó, pero no se pudo guardar el teléfono de contacto."
+                }
+            }
+        } else {
+            _stores.value = listOf(newStore.copy(createdAtMs = nowMs, updatedAtMs = nowMs)) + _stores.value
+            if (matchingSol != null) {
+                solicitudApproved = true
+                applyApprovedSolicitudLocally(matchingSol.id, storeId, cleanName, cleanCode, cleanEmail)
+            }
+            if (cleanPhone.isNotBlank()) {
+                val note = SuperuserStoreNote(
+                    storeId = storeId,
+                    contactName = cleanOwnerName,
+                    contactPhone = cleanPhone,
+                    contactEmail = cleanEmail,
+                    updatedAtMs = nowMs
+                )
+                val nextNotes = _storeNotesByStore.value + (storeId to note)
+                _storeNotesByStore.value = nextNotes
+                localStore.saveSuperuserStoreNotesMap(nextNotes)
+            }
+            emitPlatformAudit("STORE_CREATED", storeId, "Alta guiada '$cleanName' ($cleanCode) para $cleanEmail.")
+            persistLocal()
+        }
+
+        _actionFeedback.value = "Tienda '$cleanName' ($cleanCode) creada."
+        return GuidedStoreWizardResult(
+            store = newStore.copy(createdAtMs = nowMs, updatedAtMs = nowMs),
+            whatsappPhone = cleanPhone,
+            solicitudAutoApproved = solicitudApproved,
+            warningMessage = warnings.joinToString("\n").takeIf { it.isNotBlank() }
+        )
     }
 }
 

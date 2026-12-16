@@ -802,6 +802,70 @@
         "maxUses", "usedCount", "minPurchase", "scopeRaw", "productIds",
         "allowStacking", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"
       ]
+    },
+    "StoreStatsSummary": {
+      "title": "StoreStatsSummary",
+      "description": "Lightweight per-store health summary doc (stores/{storeId}/stats/summary) maintained via Spark-compatible sale increments and daily member heartbeats.",
+      "type": "object",
+      "properties": {
+        "lastActivityAtMs": { "type": "integer" },
+        "lastSaleAtMs": { "type": "integer" },
+        "lastDayKey": { "type": "string" },
+        "days": { "type": "object" },
+        "members": { "type": "object" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lastActivityAtMs", "updatedAtMs", "updatedAt"]
+    },
+    "PlatformStoreNote": {
+      "title": "PlatformStoreNote",
+      "description": "Superuser-only CRM notes, contact info, scheduled follow-ups, and tags for a store.",
+      "type": "object",
+      "properties": {
+        "notes": { "type": "string" },
+        "contactName": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "nextContactAtMs": { "type": "integer" },
+        "nextContactNote": { "type": "string" },
+        "tags": { "type": "array" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "notes", "contactName", "contactPhone", "contactEmail",
+        "nextContactAtMs", "nextContactNote", "tags", "updatedAtMs", "updatedAt"
+      ]
+    },
+    "AppPlansConfig": {
+      "title": "AppPlansConfig",
+      "description": "Superuser-editable store plan templates stored in app_config/plans.",
+      "type": "object",
+      "properties": {
+        "plans": { "type": "array" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["plans", "updatedAtMs", "updatedAt"]
+    },
+    "MessageTemplatesConfig": {
+      "title": "MessageTemplatesConfig",
+      "description": "Superuser-editable WhatsApp message templates stored in app_config/message_templates.",
+      "type": "object",
+      "properties": {
+        "welcome": { "type": "string" },
+        "paymentReminder": { "type": "string" },
+        "expiringSoon": { "type": "string" },
+        "newVersion": { "type": "string" },
+        "paymentBlocked": { "type": "string" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "welcome", "paymentReminder", "expiringSoon", "newVersion",
+        "paymentBlocked", "updatedAtMs", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -816,6 +880,10 @@
     "/stores/{storeId}/private/{docId}": {
       "schema": { "$ref": "#/entities/StorePrivateData" },
       "description": "Private store settings (pinCode) accessible ONLY by Superuser, Owner, and Admin"
+    },
+    "/stores/{storeId}/stats/{statId}": {
+      "schema": { "$ref": "#/entities/StoreStatsSummary" },
+      "description": "Per-store health summary doc (statId == 'summary') readable by Superuser/Managers and updated on sales and member heartbeats"
     },
     "/store_codes/{code}": {
       "schema": { "$ref": "#/entities/StoreCodeLookup" },
@@ -881,6 +949,10 @@
       "schema": { "$ref": "#/entities/StorePayment" },
       "description": "Store renewal payment history readable and writable ONLY by Superuser"
     },
+    "/platform_store_notes/{storeId}": {
+      "schema": { "$ref": "#/entities/PlatformStoreNote" },
+      "description": "Top-level Superuser-only notes, contacts, follow-up reminders, and tags per store"
+    },
     "/platform_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },
       "description": "Immutable Superuser platform audit trail"
@@ -903,7 +975,7 @@
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
-      "description": "Global config docs (kazita publicBaseUrl public-read, contact superuserWhatsapp signed-in-read), writable only by Superuser"
+      "description": "Global config docs (kazita publicBaseUrl, contact, plans, message_templates), writable only by Superuser"
     },
     "/superusers/{uid}": {
       "schema": { "$ref": "#/entities/Superuser" },

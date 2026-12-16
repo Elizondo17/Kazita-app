@@ -536,4 +536,67 @@
     <string name="import_badge_valid">Correcta</string>
     <string name="import_badge_warning">Aviso</string>
     <string name="import_badge_error">Error</string>
+
+    <!-- Superusuario Pro (Partes A-E) -->
+    <string name="su_tab_alerts">Alertas</string>
+    <string name="su_alerts_title">Centro de alertas</string>
+    <string name="su_alerts_subtitle">Se calculan con lo que ya tenés cargado, sin lecturas extra.</string>
+    <string name="su_alerts_empty_title">¡Todo en orden!</string>
+    <string name="su_alerts_empty_body">No tenés tiendas por vencer, bloqueadas, sin actividad ni solicitudes pendientes.</string>
+    <string name="su_alerts_action_view_store">Ver tienda</string>
+    <string name="su_alerts_action_view_solicitudes">Ver solicitudes</string>
+    <string name="su_alerts_action_whatsapp">Recordar por WhatsApp</string>
+    <string name="su_alerts_action_snooze">Posponer</string>
+    <string name="su_alerts_snooze_1d">1 día</string>
+    <string name="su_alerts_snooze_3d">3 días</string>
+    <string name="su_alerts_snooze_7d">7 días</string>
+
+    <string name="su_stores_search_placeholder">Buscar por tienda, código, mail o teléfono…</string>
+    <string name="su_stores_sort_label">Ordenar por</string>
+    <string name="su_stores_refresh_health">Actualizar salud</string>
+    <string name="su_stores_plans_btn">Planes</string>
+    <string name="su_stores_templates_btn">Plantillas</string>
+    <string name="su_stores_new_store_btn">Nueva tienda</string>
+    <string name="su_stores_multi_selected">%1$d elegidas</string>
+    <string name="su_stores_bulk_renew">Renovar</string>
+    <string name="su_stores_bulk_block">Bloquear / Activar</string>
+    <string name="su_stores_bulk_archive">Archivar</string>
+    <string name="su_stores_bulk_plan">Plan / Cupos</string>
+    <string name="su_stores_bulk_whatsapp">Avisar por WhatsApp</string>
+    <string name="su_stores_bulk_version">Aviso de versión</string>
+    <string name="su_bulk_confirm_title">Confirmar acción masiva</string>
+    <string name="su_bulk_confirm_count">Vas a aplicar \"%1$s\" sobre %2$d tiendas.</string>
+    <string name="su_bulk_whatsapp_step">Tienda %1$d de %2$d: %3$s</string>
+    <string name="su_bulk_whatsapp_next">Siguiente</string>
+    <string name="su_bulk_whatsapp_send">Abrir WhatsApp</string>
+    <string name="su_bulk_result_title">Resultado de acción masiva</string>
+
+    <string name="su_health_sheet_title">Salud y notas de tienda</string>
+    <string name="su_health_refresh_btn">Actualizar</string>
+    <string name="su_health_show_amounts">Mostrar montos</string>
+    <string name="su_health_sales_7d">Ventas últimos 7 días: %1$d</string>
+    <string name="su_health_active_members_7d">Miembros activos (7 días): %1$d</string>
+    <string name="su_health_version_adoption">%1$d de %2$d con la última</string>
+    <string name="su_health_no_stats">Todavía no hay métricas cargadas para esta tienda. Tocá Actualizar para consultarlas.</string>
+
+    <string name="su_wizard_title">Alta guiada de tienda</string>
+    <string name="su_wizard_step_label">Paso %1$d de 4</string>
+    <string name="su_wizard_check_code">Comprobar código</string>
+    <string name="su_wizard_code_available">Código disponible</string>
+    <string name="su_wizard_code_taken">Ese código ya está en uso</string>
+    <string name="su_wizard_owner_has_store">Este correo ya tiene otra tienda asignada.</string>
+    <string name="su_wizard_matching_solicitud">Encontramos una solicitud pendiente de este correo. Se va a aprobar automáticamente al crear la tienda.</string>
+    <string name="su_wizard_next">Siguiente</string>
+    <string name="su_wizard_back">Atrás</string>
+    <string name="su_wizard_create_btn">Crear tienda</string>
+    <string name="su_wizard_done_title">¡Tienda creada!</string>
+    <string name="su_wizard_send_welcome_wa">Enviar bienvenida por WhatsApp</string>
+
+    <string name="su_plans_dialog_title">Planes editables</string>
+    <string name="su_plans_save">Guardar planes</string>
+    <string name="su_templates_dialog_title">Plantillas de WhatsApp</string>
+    <string name="su_templates_reset_default">Restablecer por defecto</string>
+    <string name="su_templates_preview_label">Vista previa</string>
+    <string name="su_notes_section_title">Notas y contacto del superusuario</string>
+    <string name="su_notes_save_btn">Guardar nota</string>
 </resources>
