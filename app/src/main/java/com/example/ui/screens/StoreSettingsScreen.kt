@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -72,6 +73,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -124,10 +126,17 @@ import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.LogoColorExtractor
 
+enum class SettingsInitialFocus {
+    DEFAULT,
+    ADD_SELLER
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StoreSettingsScreen(
-    viewModel: KazitaViewModel
+    viewModel: KazitaViewModel,
+    initialFocus: SettingsInitialFocus = SettingsInitialFocus.DEFAULT,
+    onConsumeInitialFocus: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -215,6 +224,47 @@ fun StoreSettingsScreen(
     val previewPrimaryReadable = if (brand.isDark) lerp(previewPrimary, Color(0xFF6EE7B7), 0.55f) else previewPrimary
     val previewAccent = Color(accentHex)
 
+    val listState = rememberLazyListState()
+    val hasSolicitudesRetryBanner = canManageOwnersAndAdmins &&
+        solicitudRetryState is SolicitudActionRetryState.RejectionStep1Failed &&
+        (solicitudRetryState as SolicitudActionRetryState.RejectionStep1Failed).storeIdForOwnerScope == currentStore.id
+    val hasPendingSolicitudesSection = canManageOwnersAndAdmins && pendingStoreSolicitudes.isNotEmpty()
+    val teamSectionIndex = remember(
+        session != null,
+        myMemberProfile != null,
+        isSuperuser,
+        isAdmin,
+        hasSolicitudesRetryBanner,
+        hasPendingSolicitudesSection,
+        pendingStoreSolicitudes.size
+    ) {
+        var idx = 2 // SettingsSectionLabel("Apariencia y pantalla") + Apariencia card
+        if (session != null) idx += 1 // Nombre en el Equipo
+        if (myMemberProfile != null) idx += 1 // Mi WhatsApp
+        if (isSuperuser) idx += 2 // Superuser WhatsApp + Battery optimization card
+        if (isAdmin) idx += 1 // ShareKazitaStoreCard
+        if (hasSolicitudesRetryBanner) idx += 1 // SolicitudRetryBannerCard
+        if (hasPendingSolicitudesSection) idx += 1 + pendingStoreSolicitudes.size
+        if (isAdmin) idx += 3 // Nombre de Tienda + Logo + Paleta
+        idx += 1 // Tamaño de Letra
+        if (session != null) idx += 1 // Pantalla de inicio
+        if (isAdmin) idx += 1 // Plan y Vencimiento
+        idx
+    }
+
+    LaunchedEffect(initialFocus, currentStore.id) {
+        if (initialFocus == SettingsInitialFocus.ADD_SELLER) {
+            listState.animateScrollToItem(teamSectionIndex)
+            val sellersCount = members.count { it.active && it.role == StoreMemberRole.SELLER }
+            if (isAdmin && sellersCount < currentStore.maxSellers) {
+                editingMember = null
+                dialogDefaultRole = StoreMemberRole.SELLER
+                showMemberDialog = true
+            }
+            onConsumeInitialFocus()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -223,6 +273,7 @@ fun StoreSettingsScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(max = 760.dp)
@@ -1388,7 +1439,7 @@ fun StoreSettingsScreen(
             }
         }
 
-        item {
+        item(key = "settings_team_section_header") {
             SettingsSectionLabel(title = "Equipo y cupos")
         }
         item {

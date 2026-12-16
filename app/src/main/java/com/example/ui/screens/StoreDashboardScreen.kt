@@ -113,6 +113,7 @@ fun StoreDashboardScreen(
     onNavigateStock: () -> Unit,
     onNavigatePreOrders: () -> Unit,
     onNavigateSettings: () -> Unit = {},
+    onNavigateAddSeller: () -> Unit = onNavigateSettings,
     onNavigateAccountsReceivable: () -> Unit = {},
     onNavigateSocialPost: () -> Unit = {}
 ) {
@@ -799,8 +800,8 @@ fun StoreDashboardScreen(
                     state = checklist!!,
                     onStepClick = { stepId ->
                         when (stepId) {
-                            GettingStartedStepId.SAVE_PHONE,
-                            GettingStartedStepId.ADD_SELLER -> onNavigateSettings()
+                            GettingStartedStepId.SAVE_PHONE -> onNavigateSettings()
+                            GettingStartedStepId.ADD_SELLER -> onNavigateAddSeller()
                             GettingStartedStepId.ADD_PRODUCT -> onNavigateStock()
                             GettingStartedStepId.PUBLISH_CATALOG,
                             GettingStartedStepId.SHARE_CATALOG -> onNavigateLiveCatalog()

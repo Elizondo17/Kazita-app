@@ -141,6 +141,7 @@ import com.example.ui.screens.PendingReviewScreen
 import com.example.ui.screens.PlanBlockedScreen
 import com.example.ui.screens.PreOrderSectionTab
 import com.example.ui.screens.PreOrdersScreen
+import com.example.ui.screens.SettingsInitialFocus
 import com.example.ui.screens.SocialPostScreen
 import com.example.ui.screens.StockManagementScreen
 import com.example.ui.screens.StoreDashboardScreen
@@ -343,6 +344,7 @@ private fun KazitaAppContentShell(
     var userHasManuallyNavigated by rememberSaveable { mutableStateOf(false) }
 
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var settingsInitialFocus by rememberSaveable { mutableStateOf(SettingsInitialFocus.DEFAULT) }
     var showHelpScreen by rememberSaveable { mutableStateOf(false) }
     var showWhatsNewHistoryScreen by rememberSaveable { mutableStateOf(false) }
     var showDailyClosingScreen by rememberSaveable { mutableStateOf(false) }
@@ -356,6 +358,7 @@ private fun KazitaAppContentShell(
 
     fun clearSubScreens() {
         showSettingsScreen = false
+        settingsInitialFocus = SettingsInitialFocus.DEFAULT
         showHelpScreen = false
         showWhatsNewHistoryScreen = false
         showDailyClosingScreen = false
@@ -676,7 +679,10 @@ private fun KazitaAppContentShell(
             }
             showDiscountCodesScreen -> showDiscountCodesScreen = false
             showHelpScreen -> showHelpScreen = false
-            showSettingsScreen -> showSettingsScreen = false
+            showSettingsScreen -> {
+                showSettingsScreen = false
+                settingsInitialFocus = SettingsInitialFocus.DEFAULT
+            }
             showDailyClosingScreen -> showDailyClosingScreen = false
             showAccountsReceivableScreen -> showAccountsReceivableScreen = false
             showClientReactivationScreen -> showClientReactivationScreen = false
@@ -1229,7 +1235,10 @@ private fun KazitaAppContentShell(
                 }
                 showDiscountCodesScreen -> showDiscountCodesScreen = false
                 showHelpScreen -> showHelpScreen = false
-                showSettingsScreen -> showSettingsScreen = false
+                showSettingsScreen -> {
+                    showSettingsScreen = false
+                    settingsInitialFocus = SettingsInitialFocus.DEFAULT
+                }
                 showDailyClosingScreen -> showDailyClosingScreen = false
                 showAccountsReceivableScreen -> showAccountsReceivableScreen = false
                 showClientReactivationScreen -> showClientReactivationScreen = false
@@ -1404,7 +1413,11 @@ private fun KazitaAppContentShell(
                             onBack = { showExpensesCashScreen = false }
                         )
                     } else if (showSettingsScreen) {
-                        StoreSettingsScreen(viewModel = viewModel)
+                        StoreSettingsScreen(
+                            viewModel = viewModel,
+                            initialFocus = settingsInitialFocus,
+                            onConsumeInitialFocus = { settingsInitialFocus = SettingsInitialFocus.DEFAULT }
+                        )
                     } else {
                         when (currentTab) {
                             KazitaNavTab.DASHBOARD -> StoreDashboardScreen(
@@ -1430,6 +1443,12 @@ private fun KazitaAppContentShell(
                                 onNavigateSettings = {
                                     userHasManuallyNavigated = true
                                     clearSubScreens()
+                                    showSettingsScreen = true
+                                },
+                                onNavigateAddSeller = {
+                                    userHasManuallyNavigated = true
+                                    clearSubScreens()
+                                    settingsInitialFocus = SettingsInitialFocus.ADD_SELLER
                                     showSettingsScreen = true
                                 },
                                 onNavigateAccountsReceivable = {

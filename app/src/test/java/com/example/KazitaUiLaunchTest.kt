@@ -4,6 +4,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -1582,6 +1584,78 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("wizard_send_welcome_wa_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Cerrar").performClick()
         composeRule.waitForIdle()
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun gettingStartedChecklist_addSellerStepScrollsToTeamAndOpensSellerDialog_andRespectsQuotaAndOtherSteps() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+            vm.activeStoreMembers.value
+                .filter { it.role == com.example.data.model.StoreMemberRole.SELLER }
+                .forEach { vm.removeStoreMember(it.id) }
+        }
+        composeRule.waitForIdle()
+
+        // 1) Tapping ADD_SELLER in Primeros pasos opens Settings scrolled to Equipo y cupos and opens Nuevo Integrante (Vendedor)
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("getting_started_step_add_seller"))
+        composeRule.onNodeWithTag("getting_started_step_add_seller")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("team_quota_summary_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_member_dialog_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("member_role_chip_seller").assertIsSelected()
+
+        // Cancel dialog and navigate back to Dashboard
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitForIdle()
+
+        // 2) Tapping SAVE_PHONE still opens Settings at the top without opening the seller dialog
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("getting_started_step_save_phone"))
+        composeRule.onNodeWithTag("getting_started_step_save_phone")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("theme_light_chip").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("save_member_dialog_button").fetchSemanticsNodes().size)
+
+        // Return to Dashboard and exhaust seller quota (maxSellers = currentSellers = 0)
+        composeRule.runOnUiThread {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+            vm.adjustStoreQuotas(
+                KazitaSampleData.MODA_SUR_STORE_ID,
+                deltaOwners = -10,
+                deltaAdmins = -10,
+                deltaSellers = -10
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 3) When seller quota is full, tapping ADD_SELLER scrolls to Equipo y cupos showing the quota warning without opening the dialog
+        composeRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("getting_started_step_add_seller"))
+        composeRule.onNodeWithTag("getting_started_step_add_seller")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("team_quota_summary_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("team_quota_full_message").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("save_member_dialog_button").fetchSemanticsNodes().size)
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
