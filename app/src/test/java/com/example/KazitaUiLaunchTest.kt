@@ -1648,5 +1648,66 @@ class KazitaResponsiveWideUiTest {
             vm.resetPrototypeSampleData()
         }
     }
+
+    @Test
+    fun whatsappOrder_pasteButtonsAndReviewDialogResolveOverstockAndTransferToSale() {
+        composeRule.waitForIdle()
+        val ctx = composeRule.activity
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        }
+        composeRule.waitForIdle()
+
+        val firstStockProd = vm.activeStoreProducts.value.first { it.active && it.stock in 1..20 }
+        val overQty = firstStockProd.stock + 2
+        val waMessage = """
+            ¡Hola Equipo! Soy Mariana López 😊 Te escribo desde el catálogo para pedir:
+
+            • $overQty × ${firstStockProd.name} — $150000
+            • 1 × Artículo Desconocido ZZZ
+
+            Tel: +5491155551122
+            *Total estimado: $150000*
+        """.trimIndent()
+
+        // 1) Verify Encargos has "Pegar pedido"
+        composeRule.onNodeWithTag("nav_tab_pre_orders").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preorders_paste_whatsapp_order_button").assertIsDisplayed()
+
+        // 2) Navigate to Vender, put message on clipboard, and tap "Pegar pedido"
+        composeRule.onNodeWithTag("nav_tab_new_sale").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_paste_whatsapp_order_button").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("pedido", waMessage))
+        }
+        composeRule.onNodeWithTag("sale_paste_whatsapp_order_button").performClick()
+        composeRule.waitForIdle()
+
+        // Overstock conflict blocks "Crear venta" until resolved
+        composeRule.onNodeWithTag("whatsapp_overstock_txt_0").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("whatsapp_review_create_sale_button").assertIsNotEnabled()
+
+        // Adjust stock to available & remove unrecognized line
+        composeRule.onNodeWithTag("whatsapp_adjust_stock_txt_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("whatsapp_remove_unrecognized_txt_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("whatsapp_review_create_sale_button").assertIsEnabled()
+        composeRule.onNodeWithTag("whatsapp_review_create_sale_button").performClick()
+        composeRule.waitForIdle()
+
+        // Transferred into Vender with active cart in counter mode
+        composeRule.onNodeWithTag("sale_counter_mode_pane").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_sale_button").performScrollTo().assertIsDisplayed().assertIsEnabled()
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
 }
 

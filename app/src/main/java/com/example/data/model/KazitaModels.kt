@@ -12,6 +12,7 @@ import java.math.RoundingMode
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.Normalizer
 import java.text.NumberFormat
@@ -685,6 +686,8 @@ data class KazitaSale(
     val sellerProfitEarned: Double = 0.0,
     val discountCode: String = "",
     val discountAmount: Double = 0.0,
+    val source: String = "",
+    val sourceRef: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -767,6 +770,8 @@ data class KazitaPreOrder(
     val sellerWhatsapp: String = "",
     val statusRaw: String = PreOrderStatus.PENDIENTE_SENA.name,
     val sourceRaw: String = "APP",
+    val source: String = "",
+    val sourceRef: String = "",
     val reassignedBy: String = "",
     val reassignedAtMs: Long = 0L,
     val notes: String = "",
@@ -1930,6 +1935,8 @@ data class PendingOfflineSaleRecord(
     val sellerProfitEarned: Double = 0.0,
     val discountCode: String = "",
     val discountAmount: Double = 0.0,
+    val source: String = "",
+    val sourceRef: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
     val errorMessage: String = "",
     val retryCount: Int = 0
@@ -5483,6 +5490,601 @@ data class BulkStoreActionResultSummary(
 ) {
     val failedCount: Int get() = failures.size
 }
+
+const val MAX_WHATSAPP_ORDER_LINES = 50
+const val ORDER_SOURCE_WHATSAPP = "WHATSAPP"
+
+enum class WhatsappLineMatchStatus {
+    CONFIDENT,
+    DOUBTFUL,
+    UNRECOGNIZED
+}
+
+enum class WhatsappLineDestination {
+    SALE,
+    PRE_ORDER
+}
+
+data class WhatsappParsedOrderLine(
+    val localKey: String,
+    val rawLine: String,
+    val parsedName: String,
+    val parsedQty: Int,
+    val catalogLineSubtotal: Double? = null,
+    val catalogUnitPrice: Double? = null,
+    val matchedProductId: String? = null,
+    val matchStatus: WhatsappLineMatchStatus = WhatsappLineMatchStatus.UNRECOGNIZED,
+    val suggestionProductIds: List<String> = emptyList(),
+    val destination: WhatsappLineDestination = WhatsappLineDestination.SALE
+)
+
+data class WhatsappParsedOrder(
+    val rawText: String,
+    val hasRefLine: Boolean,
+    val refStoreCode: String = "",
+    val storeCodeMismatch: Boolean = false,
+    val sourceRef: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val matchedClientId: String? = null,
+    val discountCodeInput: String = "",
+    val note: String = "",
+    val statedTotal: Double? = null,
+    val lines: List<WhatsappParsedOrderLine> = emptyList(),
+    val truncatedToMaxLines: Boolean = false
+)
+
+data class WhatsappDuplicateMatch(
+    val isPreOrder: Boolean,
+    val recordId: String,
+    val summaryLabel: String,
+    val createdAtMs: Long
+)
+
+private val WA_REF_REGEX = Regex("""(?i)(?:^|\s)Ref:\s*K1[·|]([^\r\n]+)""")
+private val WA_REF_ITEM_REGEX = Regex("""^(.+?)[×xX*](\d+)$""")
+private val WA_LEADING_BULLET_REGEX = Regex("""^(?:[•\-–—*·▪▸✅👉]+|\d{1,2}[.)])\s*""")
+private val WA_TRAILING_PRICE_REGEX = Regex("""(?i)\s*(?:[—\-–|]+\s*)?(?:\$\s*|ARS\s*)([0-9][0-9.,]*)\)?\s*$""")
+private val WA_LEADING_QTY_WITH_X_REGEX = Regex("""(?i)^(\d{1,3})\s*(?:[×xX*]|unidades?|unids?\.?|u\.?)\s+(.+)$""")
+private val WA_LEADING_QTY_SPACE_REGEX = Regex("""^(\d{1,3})\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ].+)$""")
+private val WA_TRAILING_QTY_REGEX = Regex("""(?i)^(.+?)\s*(?:[×xX*]\s*(\d{1,3})|\(\s*(\d{1,3})\s*(?:u\.?|unid\.?)?\s*\))$""")
+private val WA_INTRO_BUYER_REGEX = Regex("""(?i)\bSoy\s+([^\n!¡,😊*]+?)(?:\s+(?:Te|te)\s+escribo|\s*[!¡,😊]|$)""")
+private val WA_PHONE_LINE_REGEX = Regex("""(?i)^(?:Tel[eé]?fono|Tel|Cel(?:ular)?|WhatsApp|WA)\s*[:\-]\s*(.+)$""")
+private val WA_CLIENT_LINE_REGEX = Regex("""(?i)^(?:Cliente|Nombre)\s*[:\-]\s*(.+)$""")
+private val WA_CODE_LINE_REGEX = Regex("""(?i)^(?:C[oó]digo(?:\s+de\s+descuento)?|Cup[oó]n|Descuento)\s*[:\-]\s*([A-Za-z0-9_-]{3,20})""")
+private val WA_NOTE_LINE_REGEX = Regex("""(?i)^(?:Nota|Notas|Aclaraci[oó]n(?:es)?)\s*[:\-]\s*(.+)$""")
+private val WA_TOTAL_LINE_REGEX = Regex("""(?i)^[*_\s]*Total(?:\s+estimado)?\s*:\s*(?:\$\s*|ARS\s*)?([0-9][0-9.,]*)[*_\s]*$""")
+private val WA_IGNORE_CHAT_PREFIXES = listOf(
+    "hola", "buen dia", "buenos dias", "buenas", "muchas gracias", "gracias",
+    "te escribo", "confirmamos", "queria saber", "me pasas", "podras", "dale",
+    "genial", "perfecto", "saludos", "ok", "okay", "si ", "no "
+)
+
+private fun parseWhatsappMoneyValue(raw: String): Double? {
+    val clean = raw.trim().replace(CURRENCY_STRIP_REGEX, "")
+    if (clean.isBlank()) return null
+    val normalized = when {
+        THOUSANDS_DOT_ONLY_REGEX.matches(clean) -> clean.replace(".", "")
+        THOUSANDS_COMMA_ONLY_REGEX.matches(clean) -> clean.replace(",", "")
+        clean.contains(",") && clean.contains(".") -> {
+            if (clean.lastIndexOf(',') > clean.lastIndexOf('.')) {
+                clean.replace(".", "").replace(",", ".")
+            } else {
+                clean.replace(",", "")
+            }
+        }
+        clean.contains(",") -> {
+            val parts = clean.split(",")
+            if (parts.size == 2 && parts[1].length <= 2) {
+                clean.replace(",", ".")
+            } else {
+                clean.replace(",", "")
+            }
+        }
+        else -> clean
+    }
+    return normalized.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+}
+
+private fun stripEmojisAndDecorations(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val cp = raw.codePointAt(i)
+        val charCount = Character.charCount(cp)
+        val type = Character.getType(cp)
+        val isAllowedSymbol = cp == '×'.code || cp == '$'.code || cp == '.'.code || cp == ','.code ||
+            cp == '-'.code || cp == '/'.code || cp == '('.code || cp == ')'.code ||
+            cp == '%'.code || cp == '+'.code || cp == '*'.code || cp == '—'.code || cp == '–'.code
+        if (Character.isLetterOrDigit(cp) || Character.isWhitespace(cp) || isAllowedSymbol) {
+            sb.appendCodePoint(cp)
+        } else if (type != Character.OTHER_SYMBOL.toInt() && type != Character.SURROGATE.toInt()) {
+            sb.append(' ')
+        }
+        i += charCount
+    }
+    return MULTI_SPACE_REGEX.replace(sb.toString(), " ").trim()
+}
+
+private fun singularizeSpanishToken(token: String): String = when {
+    token.length > 4 && token.endsWith("es") -> token.dropLast(2)
+    token.length > 3 && token.endsWith("s") -> token.dropLast(1)
+    else -> token
+}
+
+private fun levenshteinDistance(a: String, b: String): Int {
+    if (a == b) return 0
+    if (a.isEmpty()) return b.length
+    if (b.isEmpty()) return a.length
+    val prev = IntArray(b.length + 1) { it }
+    val curr = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+        curr[0] = i
+        for (j in 1..b.length) {
+            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+            curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+        }
+        curr.copyInto(prev)
+    }
+    return prev[b.length]
+}
+
+private fun tokenSimilarity(qToken: String, pToken: String): Double {
+    if (qToken == pToken) return 1.0
+    val qSing = singularizeSpanishToken(qToken)
+    val pSing = singularizeSpanishToken(pToken)
+    if (qSing == pSing) return 0.96
+    if (qSing.length >= 3 && pSing.length >= 3 && (pSing.startsWith(qSing) || qSing.startsWith(pSing))) {
+        val ratio = minOf(qSing.length, pSing.length).toDouble() / maxOf(qSing.length, pSing.length).toDouble()
+        return 0.80 + 0.15 * ratio
+    }
+    val maxLen = maxOf(qSing.length, pSing.length)
+    if (maxLen >= 4) {
+        val dist = levenshteinDistance(qSing, pSing)
+        val sim = 1.0 - dist.toDouble() / maxLen.toDouble()
+        if (sim >= 0.72) return sim * 0.92
+    }
+    return 0.0
+}
+
+private fun scoreWhatsappProductNameMatch(queryRaw: String, productName: String): Double {
+    val qNorm = normalizeProductLookupKey(queryRaw)
+    val pNorm = normalizeProductLookupKey(productName)
+    if (qNorm.isBlank() || pNorm.isBlank()) return 0.0
+    if (qNorm == pNorm) return 1.0
+    if (qNorm.split(" ").joinToString(" ") { singularizeSpanishToken(it) } ==
+        pNorm.split(" ").joinToString(" ") { singularizeSpanishToken(it) }
+    ) {
+        return 0.97
+    }
+
+    val qTokens = qNorm.split(" ").filter { it.length >= 2 }.ifEmpty { listOf(qNorm) }
+    val pTokens = pNorm.split(" ").filter { it.length >= 2 }.ifEmpty { listOf(pNorm) }
+
+    var qMatchedSum = 0.0
+    for (qt in qTokens) {
+        var best = 0.0
+        for (pt in pTokens) {
+            val s = tokenSimilarity(qt, pt)
+            if (s > best) best = s
+        }
+        qMatchedSum += best
+    }
+    val qCoverage = qMatchedSum / qTokens.size.toDouble()
+
+    var pMatchedSum = 0.0
+    for (pt in pTokens) {
+        var best = 0.0
+        for (qt in qTokens) {
+            val s = tokenSimilarity(qt, pt)
+            if (s > best) best = s
+        }
+        pMatchedSum += best
+    }
+    val pCoverage = pMatchedSum / pTokens.size.toDouble()
+    var combined = (qCoverage * 0.62) + (pCoverage * 0.38)
+
+    if (qNorm.length >= 4 && (pNorm.startsWith(qNorm) || qNorm.startsWith(pNorm))) {
+        val ratio = minOf(qNorm.length, pNorm.length).toDouble() / maxOf(qNorm.length, pNorm.length).toDouble()
+        combined = maxOf(combined, 0.76 + 0.18 * ratio)
+    } else if (qNorm.length >= 4 && (pNorm.contains(qNorm) || qNorm.contains(pNorm))) {
+        val ratio = minOf(qNorm.length, pNorm.length).toDouble() / maxOf(qNorm.length, pNorm.length).toDouble()
+        combined = maxOf(combined, 0.64 + 0.20 * ratio)
+    }
+    return combined.coerceIn(0.0, 1.0)
+}
+
+fun matchWhatsappProductByName(
+    queryName: String,
+    products: List<KazitaProduct>
+): Triple<String?, WhatsappLineMatchStatus, List<String>> {
+    val active = products.filter { it.active }
+    val cleanQuery = normalizeProductLookupKey(queryName)
+    if (cleanQuery.isBlank() || active.isEmpty()) {
+        return Triple(null, WhatsappLineMatchStatus.UNRECOGNIZED, emptyList())
+    }
+    val exactMatches = active.filter { normalizeProductLookupKey(it.name) == cleanQuery }
+    if (exactMatches.size == 1) {
+        return Triple(exactMatches.first().id, WhatsappLineMatchStatus.CONFIDENT, listOf(exactMatches.first().id))
+    }
+    if (exactMatches.size > 1) {
+        val ids = exactMatches.take(3).map { it.id }
+        return Triple(ids.first(), WhatsappLineMatchStatus.DOUBTFUL, ids)
+    }
+
+    val scored = active.map { prod ->
+        prod.id to scoreWhatsappProductNameMatch(cleanQuery, prod.name)
+    }.sortedByDescending { it.second }
+
+    val best = scored.firstOrNull() ?: return Triple(null, WhatsappLineMatchStatus.UNRECOGNIZED, emptyList())
+    val secondScore = scored.getOrNull(1)?.second ?: 0.0
+    val suggestions = scored.filter { it.second >= 0.32 }.take(3).map { it.first }
+
+    return when {
+        best.second >= 0.80 && (best.second - secondScore >= 0.12 || scored.size == 1) -> {
+            Triple(best.first, WhatsappLineMatchStatus.CONFIDENT, suggestions)
+        }
+        best.second >= 0.42 -> {
+            Triple(best.first, WhatsappLineMatchStatus.DOUBTFUL, suggestions)
+        }
+        else -> {
+            Triple(null, WhatsappLineMatchStatus.UNRECOGNIZED, suggestions)
+        }
+    }
+}
+
+fun matchClientForWhatsappOrder(
+    customerName: String,
+    customerPhone: String,
+    clients: List<StoreClient>
+): StoreClient? {
+    val phoneDigits = sanitizeWhatsappNumber(customerPhone)
+    if (phoneDigits.length >= 6) {
+        val tail = phoneDigits.takeLast(8)
+        val phoneMatch = clients.firstOrNull { cli ->
+            val cliDigits = sanitizeWhatsappNumber(cli.contact)
+            cliDigits.length >= 6 && (cliDigits == phoneDigits || cliDigits.endsWith(tail) || phoneDigits.endsWith(cliDigits.takeLast(8)))
+        }
+        if (phoneMatch != null) return phoneMatch
+    }
+    val cleanName = normalizeProductLookupKey(customerName)
+    if (cleanName.length >= 2) {
+        return clients.firstOrNull { normalizeProductLookupKey(it.name) == cleanName }
+            ?: clients.firstOrNull {
+                val cliNorm = normalizeProductLookupKey(it.name)
+                cliNorm.length >= 3 && (cliNorm.startsWith(cleanName) || cleanName.startsWith(cliNorm))
+            }
+    }
+    return null
+}
+
+fun computeWhatsappOrderSourceRef(
+    rawText: String,
+    refLinePayload: String = "",
+    customerIdentity: String = ""
+): String {
+    val canonical = if (refLinePayload.isNotBlank()) {
+        val cleanRef = MULTI_SPACE_REGEX.replace(refLinePayload.trim().uppercase(Locale.ROOT), "")
+        val cleanIdentity = normalizeProductLookupKey(customerIdentity)
+        if (cleanIdentity.isNotBlank()) "ref|$cleanRef|$cleanIdentity" else "ref|$cleanRef"
+    } else {
+        rawText.replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split("\n")
+            .take(MAX_WHATSAPP_ORDER_LINES)
+            .map { normalizeProductLookupKey(it) }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
+    val bytes = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+    val hex = bytes.joinToString("") { b -> "%02x".format(Locale.US, b) }
+    return "wa_${hex.take(32)}"
+}
+
+private data class ParsedItemFragment(
+    val rawLine: String,
+    val name: String,
+    val qty: Int,
+    val subtotal: Double?
+)
+
+private fun parseWhatsappCandidateLine(rawLine: String): ParsedItemFragment? {
+    val withoutBullet = WA_LEADING_BULLET_REGEX.replace(rawLine.trim(), "").trim()
+    val cleaned = stripEmojisAndDecorations(withoutBullet)
+    if (cleaned.isBlank()) return null
+
+    var working = cleaned
+    var parsedSubtotal: Double? = null
+    val priceMatch = WA_TRAILING_PRICE_REGEX.find(working)
+    if (priceMatch != null) {
+        parsedSubtotal = parseWhatsappMoneyValue(priceMatch.groupValues[1])
+        working = working.substring(0, priceMatch.range.first).trim()
+    }
+    working = working.trimEnd('-', '–', '—', '|', '*', ' ').trim()
+    if (working.isBlank()) return null
+
+    var qty = 1
+    var namePart = working
+    val leadWithX = WA_LEADING_QTY_WITH_X_REGEX.find(working)
+    val leadSpace = if (leadWithX == null) WA_LEADING_QTY_SPACE_REGEX.find(working) else null
+    val trailQty = if (leadWithX == null && leadSpace == null) WA_TRAILING_QTY_REGEX.find(working) else null
+
+    when {
+        leadWithX != null -> {
+            qty = leadWithX.groupValues[1].toIntOrNull()?.coerceIn(1, 9999) ?: 1
+            namePart = leadWithX.groupValues[2].trim()
+        }
+        leadSpace != null -> {
+            qty = leadSpace.groupValues[1].toIntOrNull()?.coerceIn(1, 9999) ?: 1
+            namePart = leadSpace.groupValues[2].trim()
+        }
+        trailQty != null -> {
+            namePart = trailQty.groupValues[1].trim()
+            val numStr = trailQty.groupValues[2].ifBlank { trailQty.groupValues[3] }
+            qty = numStr.toIntOrNull()?.coerceIn(1, 9999) ?: 1
+        }
+    }
+    val cleanName = MULTI_SPACE_REGEX.replace(namePart.replace("*", ""), " ").trim()
+    if (cleanName.length < 2) return null
+    return ParsedItemFragment(
+        rawLine = rawLine.trim(),
+        name = cleanName,
+        qty = qty,
+        subtotal = parsedSubtotal
+    )
+}
+
+fun parseWhatsappCatalogOrder(
+    rawText: String,
+    products: List<KazitaProduct>,
+    clients: List<StoreClient>,
+    discountCodes: List<DiscountCode>,
+    currentStoreCode: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): WhatsappParsedOrder {
+    val allLines = rawText.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    val truncated = allLines.size > MAX_WHATSAPP_ORDER_LINES
+    val boundedLines = allLines.take(MAX_WHATSAPP_ORDER_LINES)
+    val activeProducts = products.filter { it.active }
+
+    var refPayload = ""
+    var refStoreCode = ""
+    var refDiscountCode = ""
+    val refPairs = mutableListOf<Pair<String, Int>>()
+
+    var customerName = ""
+    var customerPhone = ""
+    var textDiscountCode = ""
+    var note = ""
+    var statedTotal: Double? = null
+    val parsedFragments = mutableListOf<ParsedItemFragment>()
+
+    for (line in boundedLines) {
+        val trimmed = line.trim()
+        if (trimmed.isBlank()) continue
+
+        val refMatch = WA_REF_REGEX.find(trimmed)
+        if (refMatch != null) {
+            refPayload = refMatch.groupValues[1].trim()
+            val parts = refPayload.split('·', '|').map { it.trim() }.filter { it.isNotBlank() }
+            parts.forEachIndexed { idx, token ->
+                when {
+                    idx == 0 -> {
+                        if (token != "-") refStoreCode = token.uppercase(Locale.ROOT)
+                    }
+                    token.startsWith("D:", ignoreCase = true) -> {
+                        refDiscountCode = normalizeDiscountCode(token.substring(2))
+                    }
+                    else -> {
+                        val itemMatch = WA_REF_ITEM_REGEX.find(token)
+                        if (itemMatch != null) {
+                            val pid = itemMatch.groupValues[1].trim()
+                            val qty = itemMatch.groupValues[2].toIntOrNull()?.coerceIn(1, 9999) ?: 1
+                            if (pid.isNotBlank()) {
+                                refPairs += pid to qty
+                            }
+                        }
+                    }
+                }
+            }
+            continue
+        }
+
+        if (customerName.isBlank()) {
+            WA_INTRO_BUYER_REGEX.find(trimmed)?.let { introMatch ->
+                customerName = stripEmojisAndDecorations(introMatch.groupValues[1]).trim()
+            }
+        }
+        val cleanNoBullet = WA_LEADING_BULLET_REGEX.replace(trimmed, "").trim()
+        val hasExplicitBullet = cleanNoBullet.length < trimmed.length
+
+        val totalMatch = WA_TOTAL_LINE_REGEX.find(trimmed)
+        if (totalMatch != null) {
+            statedTotal = parseWhatsappMoneyValue(totalMatch.groupValues[1]) ?: statedTotal
+            continue
+        }
+        val phoneMatch = WA_PHONE_LINE_REGEX.find(cleanNoBullet)
+        if (phoneMatch != null) {
+            if (customerPhone.isBlank()) {
+                customerPhone = phoneMatch.groupValues[1].trim().take(40)
+            }
+            continue
+        }
+        val clientMatch = WA_CLIENT_LINE_REGEX.find(cleanNoBullet)
+        if (clientMatch != null) {
+            if (customerName.isBlank()) {
+                customerName = stripEmojisAndDecorations(clientMatch.groupValues[1]).trim().take(80)
+            }
+            continue
+        }
+        val codeMatch = WA_CODE_LINE_REGEX.find(cleanNoBullet)
+        if (codeMatch != null) {
+            if (textDiscountCode.isBlank()) {
+                textDiscountCode = normalizeDiscountCode(codeMatch.groupValues[1])
+            }
+            continue
+        }
+        val noteMatch = WA_NOTE_LINE_REGEX.find(cleanNoBullet)
+        if (noteMatch != null) {
+            val n = noteMatch.groupValues[1].trim()
+            note = if (note.isBlank()) n else "$note; $n"
+            continue
+        }
+
+        val lowerClean = normalizeProductLookupKey(cleanNoBullet)
+        val isGreetingOrQuestion = !hasExplicitBullet && (
+            trimmed.endsWith("?") ||
+                WA_IGNORE_CHAT_PREFIXES.any { lowerClean.startsWith(it) } ||
+                lowerClean.contains("te escribo desde el catalogo")
+            )
+        if (isGreetingOrQuestion) continue
+
+        val fragment = parseWhatsappCandidateLine(trimmed) ?: continue
+        val hasExplicitQty = WA_LEADING_QTY_WITH_X_REGEX.containsMatchIn(stripEmojisAndDecorations(cleanNoBullet)) ||
+            WA_LEADING_QTY_SPACE_REGEX.containsMatchIn(stripEmojisAndDecorations(cleanNoBullet)) ||
+            WA_TRAILING_QTY_REGEX.containsMatchIn(stripEmojisAndDecorations(cleanNoBullet))
+        if (hasExplicitBullet || hasExplicitQty) {
+            parsedFragments += fragment
+        } else {
+            val probe = matchWhatsappProductByName(fragment.name, activeProducts)
+            val wordCount = fragment.name.split(" ").count { it.isNotBlank() }
+            if (probe.second != WhatsappLineMatchStatus.UNRECOGNIZED || (wordCount in 1..4 && fragment.name.length <= 40)) {
+                parsedFragments += fragment
+            }
+        }
+    }
+
+    val effectiveDiscount = refDiscountCode.ifBlank { textDiscountCode }
+    val validDiscountInput = if (effectiveDiscount.isNotBlank()) {
+        discountCodes.firstOrNull { normalizeDiscountCode(it.code) == effectiveDiscount }?.code
+            ?: effectiveDiscount
+    } else ""
+
+    val resultingLines = if (refPairs.isNotEmpty()) {
+        val usedFragmentIndices = mutableSetOf<Int>()
+        refPairs.mapIndexed { idx, (pid, qty) ->
+            val matchedById = activeProducts.firstOrNull { it.id == pid }
+            val matchedFragmentIdx = if (matchedById != null) {
+                val targetNorm = normalizeProductLookupKey(matchedById.name)
+                parsedFragments.indices.firstOrNull { fIdx ->
+                    fIdx !in usedFragmentIndices &&
+                        normalizeProductLookupKey(parsedFragments[fIdx].name) == targetNorm
+                } ?: if (idx in parsedFragments.indices && idx !in usedFragmentIndices && parsedFragments.size == refPairs.size) idx else null
+            } else {
+                if (idx in parsedFragments.indices && idx !in usedFragmentIndices && parsedFragments.size == refPairs.size) idx else null
+            }
+            val fragment = matchedFragmentIdx?.let {
+                usedFragmentIndices.add(it)
+                parsedFragments[it]
+            }
+            val catalogUnit = fragment?.subtotal?.let { sub ->
+                if (qty > 0) (kotlin.math.round((sub / qty) * 100.0) / 100.0) else null
+            }
+            if (matchedById != null) {
+                WhatsappParsedOrderLine(
+                    localKey = "ref_${idx}_${matchedById.id}",
+                    rawLine = fragment?.rawLine ?: "$qty × ${matchedById.name}",
+                    parsedName = fragment?.name ?: matchedById.name,
+                    parsedQty = qty,
+                    catalogLineSubtotal = fragment?.subtotal,
+                    catalogUnitPrice = catalogUnit,
+                    matchedProductId = matchedById.id,
+                    matchStatus = WhatsappLineMatchStatus.CONFIDENT,
+                    suggestionProductIds = listOf(matchedById.id),
+                    destination = if (matchedById.stock <= 0 && matchedById.allowPreOrderWithoutStock) {
+                        WhatsappLineDestination.PRE_ORDER
+                    } else {
+                        WhatsappLineDestination.SALE
+                    }
+                )
+            } else {
+                val fallbackMatch = fragment?.let { matchWhatsappProductByName(it.name, activeProducts) }
+                    ?: Triple(null, WhatsappLineMatchStatus.UNRECOGNIZED, emptyList())
+                val fallbackProd = fallbackMatch.first?.let { fId -> activeProducts.firstOrNull { it.id == fId } }
+                WhatsappParsedOrderLine(
+                    localKey = "ref_missing_${idx}_$pid",
+                    rawLine = fragment?.rawLine ?: "$qty × $pid",
+                    parsedName = fragment?.name ?: pid,
+                    parsedQty = qty,
+                    catalogLineSubtotal = fragment?.subtotal,
+                    catalogUnitPrice = catalogUnit,
+                    matchedProductId = fallbackMatch.first,
+                    matchStatus = if (fallbackMatch.first != null) WhatsappLineMatchStatus.DOUBTFUL else WhatsappLineMatchStatus.UNRECOGNIZED,
+                    suggestionProductIds = fallbackMatch.third,
+                    destination = if (fallbackProd != null && fallbackProd.stock <= 0 && fallbackProd.allowPreOrderWithoutStock) {
+                        WhatsappLineDestination.PRE_ORDER
+                    } else {
+                        WhatsappLineDestination.SALE
+                    }
+                )
+            }
+        }
+    } else {
+        parsedFragments.mapIndexed { idx, frag ->
+            val (matchedId, status, suggestions) = matchWhatsappProductByName(frag.name, activeProducts)
+            val matchedProd = matchedId?.let { mid -> activeProducts.firstOrNull { it.id == mid } }
+            val catalogUnit = frag.subtotal?.let { sub ->
+                if (frag.qty > 0) (kotlin.math.round((sub / frag.qty) * 100.0) / 100.0) else null
+            }
+            WhatsappParsedOrderLine(
+                localKey = "txt_$idx",
+                rawLine = frag.rawLine,
+                parsedName = frag.name,
+                parsedQty = frag.qty,
+                catalogLineSubtotal = frag.subtotal,
+                catalogUnitPrice = catalogUnit,
+                matchedProductId = matchedId,
+                matchStatus = status,
+                suggestionProductIds = suggestions,
+                destination = if (matchedProd != null && matchedProd.stock <= 0 && matchedProd.allowPreOrderWithoutStock && status == WhatsappLineMatchStatus.CONFIDENT) {
+                    WhatsappLineDestination.PRE_ORDER
+                } else {
+                    WhatsappLineDestination.SALE
+                }
+            )
+        }
+    }
+
+    val matchedClient = matchClientForWhatsappOrder(customerName, customerPhone, clients)
+    val resolvedName = customerName.ifBlank { matchedClient?.name.orEmpty() }
+    val resolvedPhone = customerPhone.ifBlank { matchedClient?.contact.orEmpty() }
+    val cleanCurrentCode = currentStoreCode.trim().uppercase(Locale.ROOT)
+    val mismatch = refStoreCode.isNotBlank() && cleanCurrentCode.isNotBlank() && refStoreCode != cleanCurrentCode
+    val identityForHash = sanitizeWhatsappNumber(resolvedPhone).ifBlank { resolvedName }
+    val sourceRef = computeWhatsappOrderSourceRef(
+        rawText = rawText,
+        refLinePayload = if (refPairs.isNotEmpty()) refPayload else "",
+        customerIdentity = identityForHash
+    )
+
+    return WhatsappParsedOrder(
+        rawText = rawText,
+        hasRefLine = refPairs.isNotEmpty(),
+        refStoreCode = refStoreCode,
+        storeCodeMismatch = mismatch,
+        sourceRef = sourceRef,
+        customerName = resolvedName,
+        customerPhone = resolvedPhone,
+        matchedClientId = matchedClient?.id,
+        discountCodeInput = validDiscountInput,
+        note = note,
+        statedTotal = statedTotal,
+        lines = resultingLines,
+        truncatedToMaxLines = truncated
+    )
+}
+
+fun buildWhatsappOrderReplyMessage(
+    customerName: String,
+    itemsListText: String,
+    totalFormatted: String
+): String {
+    val cleanClient = customerName.trim()
+    val cleanItems = itemsListText.trim().ifBlank { "productos seleccionados" }
+    val greeting = if (cleanClient.isNotBlank()) "¡Perfecto $cleanClient!" else "¡Perfecto!"
+    return "$greeting Tu pedido: $cleanItems. Total $totalFormatted. ¿Te lo preparo? Te paso el alias para la seña."
+}
+
 
 
 

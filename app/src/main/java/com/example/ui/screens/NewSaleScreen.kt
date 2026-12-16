@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
@@ -73,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -103,6 +106,7 @@ import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.readClipboardOrderText
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.rememberPhoneContactPickerLauncher
 import com.example.ui.theme.LocalKazitaBrand
@@ -138,6 +142,7 @@ fun NewSaleScreen(
     isExpandedCounterMode: Boolean = false,
     onCartActiveChanged: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val store by viewModel.activeStore.collectAsState()
@@ -175,8 +180,13 @@ fun NewSaleScreen(
         cartQtyEncoded = encodeCartQtyMap(next)
     }
 
+    var pendingSaleSource by rememberSaveable { mutableStateOf("") }
+    var pendingSaleSourceRef by rememberSaveable { mutableStateOf("") }
+
     fun clearCart() {
         cartQtyEncoded = ""
+        pendingSaleSource = ""
+        pendingSaleSourceRef = ""
     }
 
     var selectedPaymentMethod by rememberSaveable { mutableStateOf(SalePaymentMethod.EFECTIVO) }
@@ -235,6 +245,8 @@ fun NewSaleScreen(
         selectedClientId = consumed.clientId.takeIf { it.isNotBlank() }
         discountInputText = consumed.discountCode
         appliedDiscountCodeStr = consumed.discountCode
+        pendingSaleSource = consumed.source
+        pendingSaleSourceRef = consumed.sourceRef
         discountFeedbackError = null
         if (restored.isNotEmpty() && !isExpandedCounterMode) {
             showCheckoutSheet = true
@@ -305,7 +317,9 @@ fun NewSaleScreen(
                 paymentStatus = selectedPaymentStatus,
                 amountPaidInput = paidInput,
                 clientId = selectedClient?.id,
-                discountCodeInput = codeToApply
+                discountCodeInput = codeToApply,
+                source = pendingSaleSource,
+                sourceRef = pendingSaleSourceRef
             )
         ) {
             clearCart()
@@ -564,6 +578,43 @@ fun NewSaleScreen(
                             }
                         }
                     }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = {
+                        val clip = runCatching { readClipboardOrderText(context) }.getOrNull()
+                        if (clip.isNullOrBlank()) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.whatsapp_order_empty_clipboard),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            viewModel.openWhatsappOrderReview(clip)
+                        }
+                    },
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("sale_paste_whatsapp_order_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentPaste,
+                        contentDescription = null,
+                        tint = brand.primaryContent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.whatsapp_order_paste_button),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
             }
 

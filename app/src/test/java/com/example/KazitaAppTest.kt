@@ -4468,6 +4468,198 @@ class KazitaAppTest {
         val nextSalesCount = viewModel.storeStatsByStore.value[moda.id]?.salesLast7Days()?.first ?: 0
         assertEquals(prevSalesCount + 1, nextSalesCount)
     }
+
+    @Test
+    fun whatsappOrderParser_handlesRefBulletsDiscountsOverstockDuplicatesAndSellerAttribution() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val viewModel = KazitaViewModel(ctx as Application)
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.MODA_SUR_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        val store = viewModel.activeStore.value!!
+        val products = viewModel.activeStoreProducts.value.filter { it.active }
+        val p1 = products[0]
+        val p2 = products[1]
+
+        // Create discount code
+        assertTrue(
+            viewModel.saveDiscountCode(
+                com.example.data.model.DiscountCode(
+                    code = "PROMO10",
+                    storeId = store.id,
+                    typeRaw = com.example.data.model.DiscountCodeType.PERCENT.name,
+                    value = 10.0,
+                    active = true
+                ),
+                isNew = true
+            )
+        )
+        ShadowLooper.idleMainLooper()
+
+        // 1) Message WITH Ref line + price change in catalog bullet + discount code + phone
+        val staleUnitPrice = p1.effectiveSalePrice() + 2500.0
+        val staleSubtotal = staleUnitPrice * 2
+        val withRefMsg = """
+            ¡Hola Sofía! Soy Lucía Fernández 😊 Te escribo desde el catálogo de *${store.name}* para pedir:
+
+            • 2 × ${p1.name} — ${'$'}${staleSubtotal.toInt()}
+            • 1 × ${p2.name} — ${'$'}${p2.effectiveSalePrice().toInt()}
+
+            Tel: +54 9 11 5555-9876
+            Código: PROMO10
+            Nota: Paso a las 18 hs
+
+            *Total estimado: ${'$'}99999*
+            ¿Confirmamos disponibilidad?
+            Ref: K1·${store.effectiveStoreCode()}·${p1.id}×2·${p2.id}×1·D:PROMO10
+        """.trimIndent()
+
+        val parsedRef = com.example.data.model.parseWhatsappCatalogOrder(
+            rawText = withRefMsg,
+            products = products,
+            clients = viewModel.activeStoreClients.value,
+            discountCodes = viewModel.activeStoreDiscountCodes.value,
+            currentStoreCode = store.effectiveStoreCode()
+        )
+        assertTrue(parsedRef.hasRefLine)
+        assertFalse(parsedRef.storeCodeMismatch)
+        assertEquals(store.effectiveStoreCode(), parsedRef.refStoreCode)
+        assertEquals("PROMO10", parsedRef.discountCodeInput)
+        assertEquals("Lucía Fernández", parsedRef.customerName)
+        assertEquals("+54 9 11 5555-9876", parsedRef.customerPhone)
+        assertEquals(2, parsedRef.lines.size)
+        assertEquals(p1.id, parsedRef.lines[0].matchedProductId)
+        assertEquals(2, parsedRef.lines[0].parsedQty)
+        assertEquals(staleUnitPrice, parsedRef.lines[0].catalogUnitPrice!!, 0.5)
+        assertTrue(kotlin.math.abs(parsedRef.lines[0].catalogUnitPrice!! - p1.effectiveSalePrice()) > 100.0)
+        assertEquals(com.example.data.model.WhatsappLineMatchStatus.CONFIDENT, parsedRef.lines[0].matchStatus)
+
+        // 2) Store code mismatch warning
+        val mismatchMsg = withRefMsg.replace("K1·${store.effectiveStoreCode()}·", "K1·OTRA99·")
+        val parsedMismatch = com.example.data.model.parseWhatsappCatalogOrder(
+            rawText = mismatchMsg,
+            products = products,
+            clients = viewModel.activeStoreClients.value,
+            discountCodes = viewModel.activeStoreDiscountCodes.value,
+            currentStoreCode = store.effectiveStoreCode()
+        )
+        assertTrue(parsedMismatch.storeCodeMismatch)
+
+        // 3) Free text WITHOUT Ref line, with accents omitted, uppercase, emojis, chatter, and unrecognized item
+        val p1NoAccentsUpper = java.text.Normalizer.normalize(p1.name, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .uppercase()
+        val p2PartialWord = p2.name.split(" ").firstOrNull().orEmpty().lowercase()
+        val freeTextMsg = """
+            Hola!! Quería saber si tenés esto para hoy 🙏
+            • 3x $p1NoAccentsUpper 🔥
+            - $p2PartialWord x2
+            - Producto Inexistente Azul
+            Tel: 1166667777
+            Muchas gracias! ¿Confirmamos?
+        """.trimIndent()
+
+        val parsedFree = com.example.data.model.parseWhatsappCatalogOrder(
+            rawText = freeTextMsg,
+            products = products,
+            clients = emptyList(),
+            discountCodes = viewModel.activeStoreDiscountCodes.value,
+            currentStoreCode = store.effectiveStoreCode()
+        )
+        assertFalse(parsedFree.hasRefLine)
+        assertEquals(3, parsedFree.lines.size)
+        assertEquals(p1.id, parsedFree.lines[0].matchedProductId)
+        assertEquals(3, parsedFree.lines[0].parsedQty)
+        assertEquals(com.example.data.model.WhatsappLineMatchStatus.CONFIDENT, parsedFree.lines[0].matchStatus)
+        assertTrue(parsedFree.lines[1].parsedQty == 2)
+        assertTrue(parsedFree.lines[1].matchedProductId != null || parsedFree.lines[1].suggestionProductIds.isNotEmpty())
+        assertEquals(com.example.data.model.WhatsappLineMatchStatus.UNRECOGNIZED, parsedFree.lines[2].matchStatus)
+
+        // 4) Max 50 lines cap
+        val longMsg = (1..65).joinToString("\n") { "• 1x Item número $it" }
+        val parsedLong = com.example.data.model.parseWhatsappCatalogOrder(
+            rawText = longMsg,
+            products = products,
+            clients = emptyList(),
+            discountCodes = emptyList(),
+            currentStoreCode = store.effectiveStoreCode()
+        )
+        assertTrue(parsedLong.truncatedToMaxLines)
+        assertEquals(50, parsedLong.lines.size)
+
+        // 5) Reply template format
+        val replyText = com.example.data.model.buildWhatsappOrderReplyMessage(
+            customerName = "Lucía",
+            itemsListText = "2x ${p1.name}",
+            totalFormatted = "$16.000"
+        )
+        assertEquals(
+            "¡Perfecto Lucía! Tu pedido: 2x ${p1.name}. Total $16.000. ¿Te lo preparo? Te paso el alias para la seña.",
+            replyText
+        )
+
+        // 6) Prepare sale + complete sale + anti-duplicate + SELLER attribution
+        val sellerMember = viewModel.activeStoreMembers.value.first { it.role == StoreMemberRole.SELLER }
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, store.id)
+        ShadowLooper.idleMainLooper()
+
+        val saleProd = viewModel.activeStoreProducts.value.first { it.stock >= 2 }
+        assertTrue(
+            viewModel.prepareSaleFromWhatsappOrder(
+                saleLines = listOf(CartLineItem(saleProd, 1)),
+                clientId = null,
+                discountCodeInput = "PROMO10",
+                sellerId = GENERAL_POOL_SELLER_ID, // Must still stay attributed to active SELLER
+                sourceRef = parsedRef.sourceRef
+            )
+        )
+        val pendingDraft = viewModel.consumePendingEditSaleCart()
+        assertNotNull(pendingDraft)
+        assertEquals(com.example.data.model.ORDER_SOURCE_WHATSAPP, pendingDraft!!.source)
+        assertEquals(parsedRef.sourceRef, pendingDraft.sourceRef)
+        assertEquals(sellerMember.id, pendingDraft.sellerId)
+
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(saleProd, 1)),
+                sellerId = GENERAL_POOL_SELLER_ID,
+                paymentMethod = SalePaymentMethod.TRANSFERENCIA,
+                discountCodeInput = "PROMO10",
+                source = pendingDraft.source,
+                sourceRef = pendingDraft.sourceRef
+            )
+        )
+        val lastSale = viewModel.lastCompletedSale.value!!
+        assertEquals(sellerMember.email.lowercase(), lastSale.sellerEmail.lowercase())
+        assertEquals(com.example.data.model.ORDER_SOURCE_WHATSAPP, lastSale.source)
+        assertEquals(parsedRef.sourceRef, lastSale.sourceRef)
+
+        // Duplicate detection hits already-loaded sales without extra Firestore calls
+        val dupHit = viewModel.findDuplicateWhatsappOrder(parsedRef.sourceRef)
+        assertNotNull(dupHit)
+        assertFalse(dupHit!!.isPreOrder)
+        assertEquals(lastSale.id, dupHit.recordId)
+
+        // Create pre-order as SELLER preserves WHATSAPP source/sourceRef and seller attribution
+        val secondRef = "wa_preorder_ref_check"
+        val createdPos = viewModel.createPreOrdersFromWhatsappOrder(
+            preOrderItems = listOf(p2 to 1),
+            customerName = "Carla Gómez",
+            customerPhone = "+5491155558899",
+            depositTotal = 2000.0,
+            sellerId = GENERAL_POOL_SELLER_ID,
+            notes = "Talle M",
+            sourceRef = secondRef
+        )
+        assertEquals(1, createdPos.size)
+        assertEquals("WHATSAPP", createdPos.first().sourceRaw)
+        assertEquals(com.example.data.model.ORDER_SOURCE_WHATSAPP, createdPos.first().source)
+        assertEquals(secondRef, createdPos.first().sourceRef)
+        assertEquals(sellerMember.email.lowercase(), createdPos.first().sellerEmail.lowercase())
+        val poDupHit = viewModel.findDuplicateWhatsappOrder(secondRef)
+        assertNotNull(poDupHit)
+        assertTrue(poDupHit!!.isPreOrder)
+    }
 }
 
 

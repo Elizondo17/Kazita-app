@@ -329,6 +329,8 @@ class KazitaLocalSandboxStore(context: Context) {
             put("sellerProfitEarned", rec.sellerProfitEarned)
             put("discountCode", rec.discountCode)
             put("discountAmount", rec.discountAmount)
+            put("source", rec.source)
+            put("sourceRef", rec.sourceRef)
             put("createdAtMs", rec.createdAtMs)
             put("errorMessage", rec.errorMessage)
             put("retryCount", rec.retryCount)
@@ -376,6 +378,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
                 discountCode = o.optString("discountCode", ""),
                 discountAmount = o.optDouble("discountAmount", 0.0),
+                source = o.optString("source", ""),
+                sourceRef = o.optString("sourceRef", ""),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 errorMessage = o.optString("errorMessage", ""),
                 retryCount = o.optInt("retryCount", 0)
@@ -515,6 +519,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("sellerProfitEarned", sa.sellerProfitEarned)
                     put("discountCode", sa.discountCode)
                     put("discountAmount", sa.discountAmount)
+                    put("source", sa.source)
+                    put("sourceRef", sa.sourceRef)
                     put("createdAtMs", sa.createdAtMs)
                     put("updatedAtMs", sa.updatedAtMs)
                 })
@@ -542,6 +548,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("sellerWhatsapp", po.sellerWhatsapp)
                     put("statusRaw", po.statusRaw)
                     put("sourceRaw", po.sourceRaw)
+                    put("source", po.source)
+                    put("sourceRef", po.sourceRef)
                     put("reassignedBy", po.reassignedBy)
                     put("reassignedAtMs", po.reassignedAtMs)
                     put("notes", po.notes)
@@ -922,6 +930,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
                 discountCode = o.optString("discountCode", ""),
                 discountAmount = o.optDouble("discountAmount", 0.0),
+                source = o.optString("source", ""),
+                sourceRef = o.optString("sourceRef", ""),
                 createdAtMs = createdMs,
                 updatedAtMs = o.optLong("updatedAtMs", createdMs)
             )
@@ -950,6 +960,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerWhatsapp = o.optString("sellerWhatsapp", ""),
                 statusRaw = o.optString("statusRaw", "PENDIENTE_SENA"),
                 sourceRaw = o.optString("sourceRaw", "APP"),
+                source = o.optString("source", ""),
+                sourceRef = o.optString("sourceRef", ""),
                 reassignedBy = o.optString("reassignedBy", ""),
                 reassignedAtMs = o.optLong("reassignedAtMs", 0L),
                 notes = o.optString("notes", ""),

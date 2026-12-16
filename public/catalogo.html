@@ -835,13 +835,14 @@
         });
       }
 
-      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName) {
+      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName, storeCode) {
         var attendantName = extractAttendantFirstName(seller);
         var cleanBuyer = String(buyerName || "").trim();
         var cleanPhone = String(buyerPhone || "").trim();
         var cleanCode = String(promoCode || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
         var cleanNote = String(note || "").trim();
         var cleanStore = String(storeName || "Kazita").trim() || "Kazita";
+        var cleanStoreCode = String(storeCode || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
 
         var intro = cleanBuyer
           ? "¡Hola " + attendantName + "! Soy " + cleanBuyer + " 😊 Te escribo desde el catálogo de *" + cleanStore + "* para pedir:"
@@ -854,7 +855,22 @@
         if (cleanCode) extras.push("Código: " + cleanCode);
         if (cleanNote) extras.push("Nota: " + cleanNote);
         var extraBlock = extras.length > 0 ? "\n\n" + extras.join("\n") : "";
-        return intro + "\n\n" + bullets + extraBlock + "\n\n*Total estimado: " + formatMoney(total) + "*\n¿Confirmamos disponibilidad?";
+        var refParts = [];
+        (orderLines || []).forEach(function (entry) {
+          var pid = String(entry && entry.id || "").trim().replace(/[·\s]/g, "");
+          var qty = Math.max(0, Math.floor(Number(entry && entry.qty) || 0));
+          if (pid && qty > 0) {
+            refParts.push(pid + "×" + qty);
+          }
+        });
+        var refLine = "";
+        if (refParts.length > 0) {
+          refLine = "\nRef: K1·" + (cleanStoreCode || "-") + "·" + refParts.join("·");
+          if (cleanCode) {
+            refLine += "·D:" + cleanCode;
+          }
+        }
+        return intro + "\n\n" + bullets + extraBlock + "\n\n*Total estimado: " + formatMoney(total) + "*\n¿Confirmamos disponibilidad?" + refLine;
       }
 
       function buildConsultWhatsappMessage(seller, storeName) {
@@ -1444,7 +1460,7 @@
         var summary = computeCartLines();
         if (summary.lines.length === 0) return;
         var orderLines = summary.lines.map(function (entry) {
-          return { qty: entry.qty, name: entry.item.name, subtotal: entry.subtotal };
+          return { id: entry.item.id, qty: entry.qty, name: entry.item.name, subtotal: entry.subtotal };
         });
         var msg = buildOrderWhatsappMessage(
           orderLines,
@@ -1454,7 +1470,8 @@
           cartPromoCode.value,
           cartOrderNote.value,
           activeSeller,
-          activeStore && activeStore.name
+          activeStore && activeStore.name,
+          (activeStore && activeStore.storeCode) || storeCode
         );
         openWhatsappOrShare(msg);
       });

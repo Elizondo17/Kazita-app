@@ -84,8 +84,43 @@ test('buildOrderWhatsappMessage uses Rioplatense bullets, code, note, total and 
   );
   assert.ok(msg.includes('¡Hola Juan! Soy Lucía'));
   assert.ok(msg.includes('• 2 × Gorra Verde — $16.000'));
+  assert.ok(msg.includes('Tel: 1144445555'));
   assert.ok(msg.includes('Código: PROMO10'));
   assert.ok(msg.includes('Nota: Paso hoy'));
   assert.ok(msg.includes('Total estimado: $16.000'));
   assert.ok(!msg.includes('Dueño'));
+});
+
+test('buildOrderWhatsappMessage appends discrete Ref: K1 line when product IDs and storeCode are supplied', () => {
+  const msgWithDiscount = Helpers.buildOrderWhatsappMessage(
+    [
+      { id: 'prod_a1', qty: 2, name: 'Gorra Verde', subtotal: 16000 },
+      { id: 'prod_b2', qty: 1, name: 'Remera Blanca', subtotal: 12000 }
+    ],
+    25200,
+    'Lucía',
+    '1144445555',
+    'PROMO10',
+    '',
+    { name: 'Juan Pérez' },
+    'Mi Tienda',
+    'kaz01'
+  );
+  const lines = msgWithDiscount.split('\n');
+  assert.equal(lines[lines.length - 1], 'Ref: K1·KAZ01·prod_a1×2·prod_b2×1·D:PROMO10');
+  assert.ok(msgWithDiscount.includes('Tel: 1144445555'));
+
+  const msgNoDiscount = Helpers.buildOrderWhatsappMessage(
+    [{ id: 'prod_a1', qty: 3, name: 'Gorra Verde', subtotal: 24000 }],
+    24000,
+    '',
+    '',
+    '',
+    '',
+    null,
+    'Mi Tienda',
+    'KAZ01'
+  );
+  const noDiscountLines = msgNoDiscount.split('\n');
+  assert.equal(noDiscountLines[noDiscountLines.length - 1], 'Ref: K1·KAZ01·prod_a1×3');
 });

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -132,6 +134,7 @@ import com.example.ui.components.SalePaymentsHistoryDialog
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.openWhatsAppChat
+import com.example.ui.components.readClipboardOrderText
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
@@ -312,6 +315,42 @@ fun PreOrdersScreen(
         }
 
         if (activeTab == PreOrderSectionTab.PREORDERS) {
+            item {
+                OutlinedButton(
+                    onClick = {
+                        val clip = runCatching { readClipboardOrderText(context) }.getOrNull()
+                        if (clip.isNullOrBlank()) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.whatsapp_order_empty_clipboard),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            viewModel.openWhatsappOrderReview(clip)
+                        }
+                    },
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("preorders_paste_whatsapp_order_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentPaste,
+                        contentDescription = null,
+                        tint = brand.primaryContent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.whatsapp_order_paste_button),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
             item {
                 Surface(
                     color = StockAmber.copy(alpha = 0.12f),
@@ -549,7 +588,11 @@ fun PreOrdersScreen(
                                     fontSize = 12.5.sp
                                 )
                                 Text(
-                                    text = "Vendedor: ${sanitizeMemberDisplayName(po.sellerName)}" + if (po.sourceRaw == "PUBLIC_WEB") " • Web" else "",
+                                    text = "Vendedor: ${sanitizeMemberDisplayName(po.sellerName)}" + when (po.sourceRaw) {
+                                        "PUBLIC_WEB" -> " • Web"
+                                        "WHATSAPP" -> " • WhatsApp"
+                                        else -> ""
+                                    },
                                     color = brand.textMuted,
                                     fontSize = 11.5.sp
                                 )

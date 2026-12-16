@@ -5074,32 +5074,36 @@ class KazitaFirestoreRepository(context: Context) {
                 )
             }
 
-            batch.set(
-                saleRef,
-                mapOf(
-                    "storeId" to storeId,
-                    "sellerId" to sale.sellerId,
-                    "sellerEmail" to cleanSellerEmail.take(120),
-                    "sellerName" to sale.sellerName.trim().take(60),
-                    "itemsSummary" to sale.itemsSummary.trim().take(240),
-                    "lineItems" to safeLineMaps,
-                    "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
-                    "paymentMethodRaw" to sale.resolvedPaymentMethod().name,
-                    "paymentStatusRaw" to sale.resolvedPaymentStatus().name,
-                    "amountPaid" to sale.resolvedAmountPaid(),
-                    "balancePending" to pendingBalance,
-                    "clientId" to sale.clientId.take(120),
-                    "clientName" to sale.clientName.trim().take(80),
-                    "clientPhone" to sale.clientPhone.trim().take(40),
-                    "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
-                    "discountCode" to normalizedCode,
-                    "discountAmount" to safeDiscountAmt,
-                    "createdAtMs" to sale.createdAtMs,
-                    "updatedAtMs" to nowMs,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val salePayload = mutableMapOf<String, Any>(
+                "storeId" to storeId,
+                "sellerId" to sale.sellerId,
+                "sellerEmail" to cleanSellerEmail.take(120),
+                "sellerName" to sale.sellerName.trim().take(60),
+                "itemsSummary" to sale.itemsSummary.trim().take(240),
+                "lineItems" to safeLineMaps,
+                "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
+                "paymentMethodRaw" to sale.resolvedPaymentMethod().name,
+                "paymentStatusRaw" to sale.resolvedPaymentStatus().name,
+                "amountPaid" to sale.resolvedAmountPaid(),
+                "balancePending" to pendingBalance,
+                "clientId" to sale.clientId.take(120),
+                "clientName" to sale.clientName.trim().take(80),
+                "clientPhone" to sale.clientPhone.trim().take(40),
+                "sellerProfitEarned" to sale.sellerProfitEarned.coerceAtLeast(0.0),
+                "discountCode" to normalizedCode,
+                "discountAmount" to safeDiscountAmt,
+                "createdAtMs" to sale.createdAtMs,
+                "updatedAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (sale.source.isNotBlank()) {
+                salePayload["source"] = sale.source.trim().take(32)
+            }
+            if (sale.sourceRef.isNotBlank()) {
+                salePayload["sourceRef"] = sale.sourceRef.trim().take(120)
+            }
+            batch.set(saleRef, salePayload)
 
             val handled = AtomicBoolean(false)
             val commitTask = batch.commit()
@@ -5525,35 +5529,40 @@ class KazitaFirestoreRepository(context: Context) {
             requireUserId()
             val cleanSellerEmail = preOrder.sellerEmail.trim().lowercase().ifBlank { requireVerifiedEmail() }
             if (isNew) {
-                docRef.set(
-                    mapOf(
-                        "storeId" to storeId,
-                        "productId" to preOrder.productId,
-                        "productName" to preOrder.productName.trim().take(80),
-                        "quantity" to preOrder.quantity.coerceAtLeast(1),
-                        "unitPrice" to preOrder.unitPrice.coerceAtLeast(0.0),
-                        "fixedSellerProfitPerUnit" to preOrder.fixedSellerProfitPerUnit.coerceAtLeast(0.0),
-                        "customerName" to preOrder.customerName.trim().take(80),
-                        "customerPhone" to preOrder.customerPhone.trim().take(30),
-                        "depositAmount" to preOrder.depositAmount.coerceAtLeast(0.0),
-                        "totalOrderAmount" to preOrder.totalOrderAmount.coerceAtLeast(0.0),
-                        "vendedorId" to preOrder.vendedorId.take(128),
-                        "sellerId" to preOrder.sellerId,
-                        "sellerCode" to preOrder.sellerCode.take(16),
-                        "sellerEmail" to cleanSellerEmail.take(120),
-                        "sellerName" to preOrder.sellerName.trim().take(60),
-                        "sellerWhatsapp" to preOrder.sellerWhatsapp.trim().take(30),
-                        "statusRaw" to preOrder.statusRaw,
-                        "sourceRaw" to preOrder.sourceRaw.ifBlank { "APP" },
-                        "reassignedBy" to preOrder.reassignedBy.take(120),
-                        "reassignedAtMs" to preOrder.reassignedAtMs.coerceAtLeast(0L),
-                        "notes" to preOrder.notes.trim().take(300),
-                        "createdAtMs" to preOrder.createdAtMs,
-                        "updatedAtMs" to preOrder.updatedAtMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val preOrderPayload = mutableMapOf<String, Any>(
+                    "storeId" to storeId,
+                    "productId" to preOrder.productId,
+                    "productName" to preOrder.productName.trim().take(80),
+                    "quantity" to preOrder.quantity.coerceAtLeast(1),
+                    "unitPrice" to preOrder.unitPrice.coerceAtLeast(0.0),
+                    "fixedSellerProfitPerUnit" to preOrder.fixedSellerProfitPerUnit.coerceAtLeast(0.0),
+                    "customerName" to preOrder.customerName.trim().take(80),
+                    "customerPhone" to preOrder.customerPhone.trim().take(30),
+                    "depositAmount" to preOrder.depositAmount.coerceAtLeast(0.0),
+                    "totalOrderAmount" to preOrder.totalOrderAmount.coerceAtLeast(0.0),
+                    "vendedorId" to preOrder.vendedorId.take(128),
+                    "sellerId" to preOrder.sellerId,
+                    "sellerCode" to preOrder.sellerCode.take(16),
+                    "sellerEmail" to cleanSellerEmail.take(120),
+                    "sellerName" to preOrder.sellerName.trim().take(60),
+                    "sellerWhatsapp" to preOrder.sellerWhatsapp.trim().take(30),
+                    "statusRaw" to preOrder.statusRaw,
+                    "sourceRaw" to preOrder.sourceRaw.ifBlank { "APP" },
+                    "reassignedBy" to preOrder.reassignedBy.take(120),
+                    "reassignedAtMs" to preOrder.reassignedAtMs.coerceAtLeast(0L),
+                    "notes" to preOrder.notes.trim().take(300),
+                    "createdAtMs" to preOrder.createdAtMs,
+                    "updatedAtMs" to preOrder.updatedAtMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (preOrder.source.isNotBlank()) {
+                    preOrderPayload["source"] = preOrder.source.trim().take(32)
+                }
+                if (preOrder.sourceRef.isNotBlank()) {
+                    preOrderPayload["sourceRef"] = preOrder.sourceRef.trim().take(120)
+                }
+                docRef.set(preOrderPayload).await()
             } else {
                 docRef.update(
                     mapOf(

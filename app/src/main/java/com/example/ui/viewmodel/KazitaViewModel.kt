@@ -103,7 +103,9 @@ import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.SuperuserMessageTemplateKey
 import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.ORDER_SOURCE_WHATSAPP
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
+import com.example.data.model.WhatsappDuplicateMatch
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.WhatsNewParser
 import com.example.data.model.WhatsNewPresentation
@@ -470,6 +472,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _pendingEditSaleCart = MutableStateFlow<PendingOfflineSaleRecord?>(null)
     val pendingEditSaleCart: StateFlow<PendingOfflineSaleRecord?> = _pendingEditSaleCart.asStateFlow()
+
+    private val _pendingWhatsappOrderText = MutableStateFlow<String?>(null)
+    val pendingWhatsappOrderText: StateFlow<String?> = _pendingWhatsappOrderText.asStateFlow()
 
     internal var saleBatchCommitOverrideForTesting: (suspend (KazitaSale, List<CartLineItem>) -> Result<Unit>)? = null
     private var salePaymentsJob: Job? = null
@@ -2671,6 +2676,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _catalogSharedLocally.value = false
         _closingRangeSales.value = emptyList()
         _closingRangeExpenses.value = emptyList()
+        _pendingEditSaleCart.value = null
+        _pendingWhatsappOrderText.value = null
         onboardingSuppressedForProtoSession = false
         _storeDeletionState.value = StoreDeletionState.Idle
         if (wasCloud) {
@@ -5920,6 +5927,209 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return current
     }
 
+    fun openWhatsappOrderReview(rawText: String): Boolean {
+        val clean = rawText.trim()
+        if (clean.isBlank()) return false
+        _pendingWhatsappOrderText.value = clean
+        return true
+    }
+
+    fun dismissWhatsappOrderReview() {
+        _pendingWhatsappOrderText.value = null
+    }
+
+    fun findDuplicateWhatsappOrder(sourceRef: String): WhatsappDuplicateMatch? {
+        val cleanRef = sourceRef.trim()
+        val storeId = resolveActiveStore()?.id.orEmpty()
+        if (cleanRef.isBlank() || storeId.isBlank()) return null
+        val dupSale = _sales.value.firstOrNull { it.storeId == storeId && it.sourceRef == cleanRef }
+        if (dupSale != null) {
+            return WhatsappDuplicateMatch(
+                isPreOrder = false,
+                recordId = dupSale.id,
+                summaryLabel = "Venta ${dupSale.shortReceiptCode()} (${formatShortDate(dupSale.createdAtMs)})",
+                createdAtMs = dupSale.createdAtMs
+            )
+        }
+        val dupPreOrder = _preOrders.value.firstOrNull { it.storeId == storeId && it.sourceRef == cleanRef }
+        if (dupPreOrder != null) {
+            return WhatsappDuplicateMatch(
+                isPreOrder = true,
+                recordId = dupPreOrder.id,
+                summaryLabel = "Encargo de ${dupPreOrder.customerName} (${formatShortDate(dupPreOrder.createdAtMs)})",
+                createdAtMs = dupPreOrder.createdAtMs
+            )
+        }
+        return null
+    }
+
+    fun prepareSaleFromWhatsappOrder(
+        saleLines: List<CartLineItem>,
+        clientId: String?,
+        discountCodeInput: String = "",
+        sellerId: String? = null,
+        sourceRef: String = ""
+    ): Boolean {
+        val store = resolveActiveUnblockedStore() ?: return false
+        val user = _sessionUser.value ?: return false
+        if (saleLines.isEmpty()) {
+            _actionFeedback.value = "Agregá al menos un producto para crear la venta."
+            return false
+        }
+        val seller = if (user.role == KazitaRole.SELLER) {
+            resolveActiveSellerMember(store.id)
+        } else {
+            sellerId?.takeIf { it.isNotBlank() }?.let { sid ->
+                _members.value.firstOrNull { it.id == sid && it.storeId == store.id && it.active }
+            } ?: resolveActiveSellerMember(store.id)
+        } ?: return false
+        val validCode = if (discountCodeInput.isNotBlank()) {
+            val eval = evaluateDiscountCode(discountCodeInput, saleLines)
+            if (eval is DiscountEvaluationResult.Applied) normalizeDiscountCode(eval.discountCode.code) else ""
+        } else ""
+        val selectedClient = clientId?.takeIf { it.isNotBlank() }?.let { cid ->
+            _clients.value.firstOrNull { it.id == cid && it.storeId == store.id }
+        }
+        val now = System.currentTimeMillis()
+        _pendingEditSaleCart.value = PendingOfflineSaleRecord(
+            localId = "wa_draft_${UUID.randomUUID().toString().take(8)}",
+            storeId = store.id,
+            clientId = selectedClient?.id.orEmpty(),
+            clientName = selectedClient?.name.orEmpty(),
+            clientPhone = selectedClient?.contact.orEmpty(),
+            paymentMethodRaw = SalePaymentMethod.EFECTIVO.name,
+            paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+            lines = saleLines.map { line ->
+                PendingOfflineSaleLine(
+                    productId = line.product.id,
+                    productName = line.product.name,
+                    quantity = line.quantity,
+                    unitPrice = line.effectiveUnitPrice(now),
+                    sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit()
+                )
+            },
+            sellerId = seller.id,
+            sellerEmail = seller.email.ifBlank { user.email }.trim().lowercase(),
+            sellerName = seller.name,
+            discountCode = validCode,
+            source = ORDER_SOURCE_WHATSAPP,
+            sourceRef = sourceRef.trim().take(120),
+            createdAtMs = now
+        )
+        _pendingWhatsappOrderText.value = null
+        return true
+    }
+
+    fun createPreOrdersFromWhatsappOrder(
+        preOrderItems: List<Pair<KazitaProduct, Int>>,
+        customerName: String,
+        customerPhone: String,
+        depositTotal: Double,
+        sellerId: String? = null,
+        notes: String = "",
+        sourceRef: String = ""
+    ): List<KazitaPreOrder> {
+        val store = resolveActiveUnblockedStore() ?: return emptyList()
+        val user = _sessionUser.value ?: return emptyList()
+        if (preOrderItems.isEmpty()) {
+            _actionFeedback.value = "Elegí al menos un producto para crear el encargo."
+            return emptyList()
+        }
+        val cleanCustomer = customerName.trim()
+        val cleanPhone = when (val phoneRes = normalizeAndValidateWhatsappPhone(customerPhone)) {
+            is WhatsappNormalizationResult.Valid -> phoneRes.digits
+            else -> ""
+        }
+        if (cleanCustomer.length < 2 || cleanPhone.isBlank()) {
+            _actionFeedback.value = "Ingresá nombre y WhatsApp válido del cliente (con código de país)."
+            return emptyList()
+        }
+        val seller = if (user.role == KazitaRole.SELLER) {
+            resolveActiveSellerMember(store.id)
+        } else {
+            sellerId?.takeIf { it.isNotBlank() }?.let { sid ->
+                _members.value.firstOrNull { it.id == sid && it.storeId == store.id && it.active }
+            } ?: resolveActiveSellerMember(store.id)
+        } ?: return emptyList()
+
+        val now = System.currentTimeMillis()
+        val lineTotals = preOrderItems.map { (prod, qty) ->
+            val safeQty = qty.coerceAtLeast(1)
+            val unitPrice = prod.effectiveSalePrice(now).coerceAtLeast(0.0)
+            Triple(prod, safeQty, unitPrice * safeQty)
+        }
+        val grandTotal = lineTotals.sumOf { it.third }.coerceAtLeast(0.0)
+        val safeDepositTotal = depositTotal.coerceIn(0.0, grandTotal)
+        if (safeDepositTotal <= 0.0) {
+            _actionFeedback.value = "Ingresá un monto de seña mayor a cero para registrar el encargo."
+            return emptyList()
+        }
+
+        val resolvedVendedorUid = seller.uid.ifBlank {
+            if (seller.email.equals(user.email, ignoreCase = true)) user.uid else ""
+        }
+        val sellerCode = seller.effectiveSellerCode()
+        val cleanSellerEmail = seller.email.ifBlank { user.email }.trim().lowercase()
+        val cleanSourceRef = sourceRef.trim().take(120)
+        var remainingDeposit = safeDepositTotal
+
+        val created = lineTotals.mapIndexed { idx, (prod, safeQty, lineTotal) ->
+            val lineDeposit = if (idx == lineTotals.lastIndex) {
+                remainingDeposit.coerceIn(0.0, lineTotal)
+            } else {
+                val share = if (grandTotal > 0.0) (safeDepositTotal * (lineTotal / grandTotal)) else 0.0
+                val rounded = (kotlin.math.round(share * 100.0) / 100.0).coerceIn(0.0, minOf(lineTotal, remainingDeposit))
+                remainingDeposit = (remainingDeposit - rounded).coerceAtLeast(0.0)
+                rounded
+            }
+            val unitPrice = prod.effectiveSalePrice(now).coerceAtLeast(0.0)
+            KazitaPreOrder(
+                id = "po_${UUID.randomUUID().toString().take(8)}",
+                storeId = store.id,
+                productId = prod.id,
+                productName = prod.name,
+                quantity = safeQty,
+                unitPrice = unitPrice,
+                fixedSellerProfitPerUnit = prod.effectiveSellerProfitPerUnit(),
+                customerName = cleanCustomer,
+                customerPhone = cleanPhone,
+                depositAmount = lineDeposit,
+                totalOrderAmount = lineTotal,
+                vendedorId = resolvedVendedorUid,
+                sellerId = seller.id,
+                sellerCode = sellerCode,
+                sellerEmail = cleanSellerEmail,
+                sellerName = sanitizeMemberDisplayName(seller.name, fallback = cleanSellerEmail.substringBefore("@").ifBlank { "Equipo" }),
+                sellerWhatsapp = seller.whatsappPhone,
+                statusRaw = PreOrderStatus.SENADO_EN_CONSULTA.name,
+                sourceRaw = ORDER_SOURCE_WHATSAPP,
+                source = ORDER_SOURCE_WHATSAPP,
+                sourceRef = cleanSourceRef,
+                notes = notes.trim().take(300),
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        }
+
+        _preOrders.value = created + _preOrders.value
+        created.firstOrNull()?.let { upsertClientFromPreOrder(store.id, it) }
+        persistLocal()
+        _pendingWhatsappOrderText.value = null
+        _actionFeedback.value = if (created.size == 1) {
+            "Encargo con seña registrado para $cleanCustomer."
+        } else {
+            "${created.size} encargos con seña registrados para $cleanCustomer."
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                created.forEach { po ->
+                    cloudRepo.savePreOrder(store.id, po, isNew = true)
+                }
+            }
+        }
+        return created
+    }
+
     fun evaluateDiscountCode(
         rawInput: String,
         cartLines: List<CartLineItem>,
@@ -6075,7 +6285,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         paymentStatus: SalePaymentStatus = SalePaymentStatus.PAGADA,
         amountPaidInput: Double? = null,
         clientId: String? = null,
-        discountCodeInput: String = ""
+        discountCodeInput: String = "",
+        source: String = "",
+        sourceRef: String = ""
     ): Boolean {
         val store = resolveActiveUnblockedStore() ?: return false
         val user = _sessionUser.value ?: return false
@@ -6197,6 +6409,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             sellerProfitEarned = sellerProfit,
             discountCode = appliedDiscountCode,
             discountAmount = appliedDiscountAmount,
+            source = source.trim().take(32),
+            sourceRef = sourceRef.trim().take(120),
             createdAtMs = now,
             updatedAtMs = now
         )
@@ -6294,6 +6508,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 sellerProfitEarned = sellerProfit,
                 discountCode = appliedDiscountCode,
                 discountAmount = appliedDiscountAmount,
+                source = sale.source,
+                sourceRef = sale.sourceRef,
                 createdAtMs = now
             )
 
@@ -6370,7 +6586,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             paymentStatus = SalePaymentStatus.fromRaw(pending.paymentStatusRaw),
             amountPaidInput = pending.amountPaid,
             clientId = pending.clientId.takeIf { it.isNotBlank() },
-            discountCodeInput = pending.discountCode
+            discountCodeInput = pending.discountCode,
+            source = pending.source,
+            sourceRef = pending.sourceRef
         )
     }
 

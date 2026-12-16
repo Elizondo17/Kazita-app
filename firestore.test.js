@@ -5120,5 +5120,119 @@ test("Superuser Pro C/D/E: stats/summary telemetry & pruning, platform_store_not
   await assertSucceeds(superDb.collection("app_config").doc("message_templates").get());
 });
 
+test("WhatsApp order source and sourceRef fields on sales and pre_orders pass validation when valid and reject invalid values", async () => {
+  const storeId = "store_wa_rules_1";
+  const ownerUid = "uid_wa_owner";
+  const ownerEmail = "waowner@gmail.com";
+  const sellerUid = "uid_wa_seller";
+  const sellerEmail = "waseller@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        id: storeId,
+        storeCode: "WARULES",
+        ownerUid,
+        ownerEmail,
+        ownerEmails: [ownerEmail],
+        adminEmails: [],
+        sellerEmails: [sellerEmail],
+        memberEmails: [ownerEmail, sellerEmail],
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, {
+        uid: ownerUid,
+        email: ownerEmail,
+        name: "Owner WA",
+        roleRaw: "OWNER",
+        active: true,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller").set(
+      buildMemberDoc(storeId, {
+        uid: sellerUid,
+        email: sellerEmail,
+        name: "Seller WA",
+        roleRaw: "SELLER",
+        active: true,
+      })
+    );
+  });
+
+  const ownerDb = testEnv.authenticatedContext(ownerUid, { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext(sellerUid, { email: sellerEmail, email_verified: true }).firestore();
+
+  const validSaleBase = {
+    storeId,
+    sellerId: "mem_seller",
+    sellerEmail,
+    sellerName: "Seller WA",
+    itemsSummary: "2x Gorra Verde",
+    totalAmount: 16000,
+    sellerProfitEarned: 1600,
+    createdAtMs: Date.now() - 10,
+    updatedAtMs: Date.now() - 10,
+    createdAt: pastDate(10),
+    updatedAt: pastDate(10),
+  };
+
+  // Valid sale with source = "WHATSAPP" and sourceRef
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_wa_valid").set({
+      ...validSaleBase,
+      source: "WHATSAPP",
+      sourceRef: "wa_0123456789abcdef0123456789abcdef",
+    })
+  );
+
+  // Oversized source (>32) or non-string sourceRef must fail
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_wa_bad_source").set({
+      ...validSaleBase,
+      source: "X".repeat(33),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_wa_bad_ref").set({
+      ...validSaleBase,
+      source: "WHATSAPP",
+      sourceRef: 12345,
+    })
+  );
+
+  const validPreOrderBase = {
+    ...buildPreOrderDoc(storeId, {
+      vendedorId: sellerUid,
+      sellerId: "mem_seller",
+      sellerEmail,
+      sellerName: "Seller WA",
+      sourceRaw: "WHATSAPP",
+    }),
+    createdAt: pastDate(10),
+    updatedAt: pastDate(10),
+  };
+
+  // Valid pre_order with sourceRaw = "WHATSAPP", source = "WHATSAPP", and sourceRef
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_wa_valid").set({
+      ...validPreOrderBase,
+      source: "WHATSAPP",
+      sourceRef: "wa_abcdef0123456789abcdef0123456789",
+    })
+  );
+
+  // Oversized sourceRef (>120) must fail
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_wa_bad_ref").set({
+      ...validPreOrderBase,
+      source: "WHATSAPP",
+      sourceRef: "wa_" + "a".repeat(120),
+    })
+  );
+});
+
+
 
 

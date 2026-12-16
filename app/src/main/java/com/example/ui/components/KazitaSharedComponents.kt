@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +39,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -49,7 +53,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.Contacts
@@ -61,8 +68,11 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storefront
@@ -71,6 +81,8 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -86,6 +98,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,9 +134,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.CartLineItem
+import com.example.data.model.DiscountEvaluationResult
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
+import com.example.data.model.MAX_WHATSAPP_ORDER_LINES
 import com.example.data.model.PartialPaymentAllocation
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
@@ -133,14 +149,23 @@ import com.example.data.model.SalePaymentStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreLogoPreset
 import com.example.data.model.StoreSummary
+import com.example.data.model.WhatsappLineDestination
+import com.example.data.model.WhatsappLineMatchStatus
+import com.example.data.model.WhatsappParsedOrderLine
+import com.example.data.model.buildWhatsappOrderReplyMessage
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.resolveEffectivePriceForOffer
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
+import com.example.data.model.normalizeDiscountCode
+import com.example.data.model.normalizeProductLookupKey
+import com.example.data.model.parseWhatsappCatalogOrder
+import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
+import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.ProductColorDetector
 import com.example.util.SaleReceiptGenerator
 import kotlinx.coroutines.Dispatchers
@@ -1632,5 +1657,1073 @@ fun ProductOfferQuickDialog(
         }
     }
 }
+
+fun readClipboardOrderText(context: Context): String? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount <= 0) return null
+    return clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WhatsappOrderReviewDialog(
+    rawText: String,
+    viewModel: KazitaViewModel,
+    onDismiss: () -> Unit,
+    onSalePrepared: () -> Unit,
+    onPreOrderCreated: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val session by viewModel.sessionUser.collectAsState()
+    val store by viewModel.activeStore.collectAsState()
+    val products by viewModel.activeStoreProducts.collectAsState()
+    val clients by viewModel.activeStoreClients.collectAsState()
+    val members by viewModel.activeStoreMembers.collectAsState()
+    val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+    val sales by viewModel.activeStoreSales.collectAsState()
+    val preOrders by viewModel.activeStorePreOrders.collectAsState()
+
+    val isManager = session?.role?.isStoreManager == true
+    val activeMembers = remember(members) { members.filter { it.active } }
+
+    val parsedOrder = remember(rawText, store?.id) {
+        parseWhatsappCatalogOrder(
+            rawText = rawText,
+            products = products,
+            clients = clients,
+            discountCodes = discountCodes,
+            currentStoreCode = store?.storeCode.orEmpty()
+        )
+    }
+
+    var editableLines by remember(rawText, store?.id) { mutableStateOf(parsedOrder.lines) }
+    var selectedClientId by remember(rawText, store?.id) { mutableStateOf(parsedOrder.matchedClientId) }
+    var clientSearchQuery by remember(rawText, store?.id) { mutableStateOf("") }
+    var customerName by remember(rawText, store?.id) { mutableStateOf(parsedOrder.customerName) }
+    var customerPhone by remember(rawText, store?.id) { mutableStateOf(parsedOrder.customerPhone) }
+    var discountCodeInput by remember(rawText, store?.id) { mutableStateOf(parsedOrder.discountCodeInput) }
+    var orderNote by remember(rawText, store?.id) { mutableStateOf(parsedOrder.note) }
+    var selectedSellerId by remember(rawText, store?.id) {
+        val defaultSeller = activeMembers.firstOrNull {
+            it.email.equals(session?.email.orEmpty(), ignoreCase = true)
+        }?.id ?: activeMembers.firstOrNull()?.id.orEmpty()
+        mutableStateOf(defaultSeller)
+    }
+
+    var pickerTargetLineKey by remember { mutableStateOf<String?>(null) }
+    var showCreateClientDialog by remember { mutableStateOf(false) }
+    var showDepositDialog by remember { mutableStateOf(false) }
+
+    val duplicateMatch = remember(parsedOrder.sourceRef, sales, preOrders) {
+        viewModel.findDuplicateWhatsappOrder(parsedOrder.sourceRef)
+    }
+
+    val productMap = remember(products) { products.associateBy { it.id } }
+    val selectedClient = remember(clients, selectedClientId) {
+        selectedClientId?.let { id -> clients.firstOrNull { it.id == id } }
+    }
+
+    val filteredClients = remember(clients, clientSearchQuery) {
+        val q = normalizeProductLookupKey(clientSearchQuery)
+        val qDigits = sanitizeWhatsappNumber(clientSearchQuery)
+        if (q.isBlank() && qDigits.isBlank()) {
+            clients.take(4)
+        } else {
+            clients.filter { cli ->
+                val nameMatch = q.isNotBlank() && normalizeProductLookupKey(cli.name).contains(q)
+                val phoneMatch = qDigits.isNotBlank() && sanitizeWhatsappNumber(cli.contact).contains(qDigits)
+                nameMatch || phoneMatch
+            }.take(5)
+        }
+    }
+
+    val nowMs = System.currentTimeMillis()
+    val recognizedLines = remember(editableLines, productMap) {
+        editableLines.mapNotNull { line ->
+            val prod = line.matchedProductId?.let { productMap[it] }
+            if (prod != null) line to prod else null
+        }
+    }
+    val unresolvedLines = remember(editableLines, productMap) {
+        editableLines.filter { it.matchedProductId == null || productMap[it.matchedProductId] == null }
+    }
+
+    val allMatchedCartLines = remember(recognizedLines) {
+        recognizedLines.map { (line, prod) ->
+            CartLineItem(product = prod, quantity = line.parsedQty.coerceAtLeast(1))
+        }
+    }
+    val discountEval = remember(discountCodeInput, allMatchedCartLines, discountCodes) {
+        if (discountCodeInput.isBlank() || allMatchedCartLines.isEmpty()) {
+            null
+        } else {
+            viewModel.evaluateDiscountCode(discountCodeInput, allMatchedCartLines)
+        }
+    }
+
+    val rawSubtotal = recognizedLines.sumOf { (line, prod) ->
+        prod.effectiveSalePrice(nowMs) * line.parsedQty.coerceAtLeast(1)
+    }
+    val appTotal = (discountEval as? DiscountEvaluationResult.Applied)?.finalTotal ?: rawSubtotal
+
+    val hasOverstockConflictOnSale = recognizedLines.any { (line, prod) ->
+        line.destination == WhatsappLineDestination.SALE && line.parsedQty > prod.stock
+    }
+
+    val saleCartLines = remember(recognizedLines) {
+        val merged = linkedMapOf<String, Int>()
+        recognizedLines.forEach { (line, prod) ->
+            if (line.destination == WhatsappLineDestination.SALE && prod.stock > 0 && line.parsedQty <= prod.stock) {
+                merged[prod.id] = ((merged[prod.id] ?: 0) + line.parsedQty).coerceAtMost(prod.stock)
+            }
+        }
+        merged.mapNotNull { (pid, qty) ->
+            productMap[pid]?.let { CartLineItem(product = it, quantity = qty) }
+        }
+    }
+    val preOrderPairs = remember(recognizedLines) {
+        recognizedLines.filter { (line, _) -> line.destination == WhatsappLineDestination.PRE_ORDER }
+            .map { (line, prod) -> prod to line.parsedQty.coerceAtLeast(1) }
+    }
+    val targetPreOrderPairs = remember(preOrderPairs, recognizedLines) {
+        preOrderPairs.ifEmpty {
+            recognizedLines.map { (line, prod) -> prod to line.parsedQty.coerceAtLeast(1) }
+        }
+    }
+
+    fun updateLine(localKey: String, transform: (WhatsappParsedOrderLine) -> WhatsappParsedOrderLine) {
+        editableLines = editableLines.map { if (it.localKey == localKey) transform(it) else it }
+    }
+
+    fun removeLine(localKey: String) {
+        editableLines = editableLines.filterNot { it.localKey == localKey }
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen)
+                Text(
+                    text = stringResource(R.string.whatsapp_order_review_title),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = brand.textPrimary,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        buttons = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val resolvedClientId = selectedClient?.id
+                            val ok = viewModel.prepareSaleFromWhatsappOrder(
+                                saleLines = saleCartLines,
+                                clientId = resolvedClientId,
+                                discountCodeInput = discountCodeInput,
+                                sellerId = selectedSellerId,
+                                sourceRef = parsedOrder.sourceRef
+                            )
+                            if (ok) onSalePrepared()
+                        },
+                        enabled = saleCartLines.isNotEmpty() && !hasOverstockConflictOnSale,
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("whatsapp_review_create_sale_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.whatsapp_order_create_sale_btn),
+                            color = brand.onAccent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showDepositDialog = true },
+                        enabled = targetPreOrderPairs.isNotEmpty(),
+                        border = BorderStroke(1.2.dp, brand.primaryContent.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("whatsapp_review_create_preorder_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.whatsapp_order_create_preorder_btn),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val summaryList = recognizedLines.joinToString(", ") { (line, prod) ->
+                                "${line.parsedQty}x ${prod.name}"
+                            }
+                            val replyMsg = buildWhatsappOrderReplyMessage(
+                                customerName = selectedClient?.name?.ifBlank { customerName } ?: customerName,
+                                itemsListText = summaryList,
+                                totalFormatted = formatCurrency(appTotal)
+                            )
+                            val phoneTarget = customerPhone.ifBlank { selectedClient?.contact.orEmpty() }
+                            openWhatsAppChat(context, phoneTarget, replyMsg)
+                        },
+                        enabled = recognizedLines.isNotEmpty(),
+                        border = BorderStroke(1.2.dp, WhatsAppGreen),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("whatsapp_review_reply_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Chat,
+                            contentDescription = null,
+                            tint = WhatsAppGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.whatsapp_order_reply_wa_btn),
+                            color = WhatsAppGreen,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("whatsapp_review_close_button")
+                    ) {
+                        Text("Cerrar", color = brand.textMuted, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    ) {
+        if (duplicateMatch != null) {
+            Surface(
+                color = StockAmber.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.2.dp, StockAmber),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("whatsapp_review_duplicate_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StockAmber)
+                    Text(
+                        text = stringResource(R.string.whatsapp_order_duplicate_banner, duplicateMatch.summaryLabel),
+                        color = brand.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (parsedOrder.storeCodeMismatch) {
+            Surface(
+                color = brand.errorRed.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, brand.errorRed),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.whatsapp_order_store_code_mismatch,
+                        parsedOrder.refStoreCode,
+                        store?.storeCode.orEmpty()
+                    ),
+                    color = brand.errorRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        if (parsedOrder.truncatedToMaxLines) {
+            Text(
+                text = stringResource(R.string.whatsapp_order_max_lines_notice, MAX_WHATSAPP_ORDER_LINES),
+                color = brand.textMuted,
+                fontSize = 11.5.sp
+            )
+        }
+
+        // Cliente
+        Text(
+            text = stringResource(R.string.whatsapp_order_client_section),
+            color = brand.textPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.5.sp
+        )
+        Surface(
+            color = brand.surfaceVariant,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, brand.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedClient != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("whatsapp_selected_client_card"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedClient.name,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            if (selectedClient.contact.isNotBlank()) {
+                                Text(
+                                    text = selectedClient.contact,
+                                    color = brand.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { selectedClientId = null },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Cambiar", color = brand.primaryContent, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    if (customerName.isNotBlank() || customerPhone.isNotBlank()) {
+                        Text(
+                            text = listOfNotNull(
+                                customerName.takeIf { it.isNotBlank() },
+                                customerPhone.takeIf { it.isNotBlank() }?.let { "Tel: $it" }
+                            ).joinToString(" • "),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedTextField(
+                        value = clientSearchQuery,
+                        onValueChange = { clientSearchQuery = it },
+                        placeholder = { Text(stringResource(R.string.whatsapp_order_client_search_placeholder), fontSize = 12.5.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("whatsapp_client_search_input")
+                    )
+                    if (filteredClients.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filteredClients.forEach { cli ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        selectedClientId = cli.id
+                                        customerName = cli.name
+                                        if (cli.contact.isNotBlank()) customerPhone = cli.contact
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (cli.contact.isNotBlank()) "${cli.name} (${cli.contact})" else cli.name,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("whatsapp_pick_client_${cli.id}")
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showCreateClientDialog = true },
+                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("whatsapp_create_client_button")
+                    ) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.whatsapp_order_create_client_btn),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isManager && activeMembers.size > 1) {
+            Text(
+                text = "Vendedor que atiende:",
+                color = brand.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                activeMembers.forEach { member ->
+                    FilterChip(
+                        selected = member.id == selectedSellerId,
+                        onClick = { selectedSellerId = member.id },
+                        label = { Text(sanitizeMemberDisplayName(member.name, member.email), fontSize = 11.5.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = brand.primary,
+                            selectedLabelColor = brand.onPrimary
+                        )
+                    )
+                }
+            }
+        }
+
+        // Productos reconocidos
+        Text(
+            text = stringResource(R.string.whatsapp_order_matched_items_title, recognizedLines.size),
+            color = brand.textPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.5.sp
+        )
+        if (recognizedLines.isEmpty()) {
+            Text(
+                text = "Todavía no hay productos asignados. Asigná las líneas de abajo o cerrá para cargar a mano.",
+                color = brand.textMuted,
+                fontSize = 12.sp
+            )
+        }
+        recognizedLines.forEach { (line, prod) ->
+            val currentUnitPrice = prod.effectiveSalePrice(nowMs)
+            val priceChanged = line.catalogUnitPrice != null &&
+                kotlin.math.abs(line.catalogUnitPrice - currentUnitPrice) > 0.5
+            val overStock = line.destination == WhatsappLineDestination.SALE && line.parsedQty > prod.stock
+            val isPreOrderLine = line.destination == WhatsappLineDestination.PRE_ORDER
+
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (overStock) brand.errorRed.copy(alpha = 0.08f) else brand.surfaceVariant
+                ),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = when {
+                        overStock -> brand.errorRed
+                        line.matchStatus == WhatsappLineMatchStatus.DOUBTFUL -> StockAmber
+                        else -> brand.border
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("whatsapp_line_card_${line.localKey}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = prod.name,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = "${formatCurrency(currentUnitPrice)} c/u • Stock: ${prod.stock} u.",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (isPreOrderLine) {
+                            Surface(
+                                color = StockAmber.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.whatsapp_order_preorder_destination_tag),
+                                    color = StockAmber,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (priceChanged && line.catalogUnitPrice != null) {
+                        Text(
+                            text = stringResource(
+                                R.string.whatsapp_order_price_changed_badge,
+                                formatCurrency(line.catalogUnitPrice),
+                                formatCurrency(currentUnitPrice)
+                            ),
+                            color = StockAmber,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.testTag("whatsapp_price_changed_${line.localKey}")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    if (line.parsedQty > 1) {
+                                        updateLine(line.localKey) { it.copy(parsedQty = it.parsedQty - 1) }
+                                    } else {
+                                        removeLine(line.localKey)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("whatsapp_qty_minus_${line.localKey}")
+                            ) {
+                                Icon(Icons.Default.Remove, contentDescription = "Restar", tint = brand.secondaryContent)
+                            }
+                            Text(
+                                text = line.parsedQty.toString(),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                            IconButton(
+                                onClick = { updateLine(line.localKey) { it.copy(parsedQty = it.parsedQty + 1) } },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("whatsapp_qty_plus_${line.localKey}")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Sumar", tint = brand.accent)
+                            }
+                        }
+                        TextButton(
+                            onClick = { pickerTargetLineKey = line.localKey },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_change_product_${line.localKey}")
+                        ) {
+                            Text("Cambiar", color = brand.primaryContent, fontSize = 12.sp)
+                        }
+                    }
+
+                    if (line.matchStatus == WhatsappLineMatchStatus.DOUBTFUL && line.suggestionProductIds.size > 1) {
+                        Text(
+                            text = "Coincidencia parecida (tocá para elegir):",
+                            color = StockAmber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            line.suggestionProductIds.mapNotNull { productMap[it] }.forEach { cand ->
+                                FilterChip(
+                                    selected = cand.id == prod.id,
+                                    onClick = {
+                                        updateLine(line.localKey) {
+                                            it.copy(
+                                                matchedProductId = cand.id,
+                                                matchStatus = WhatsappLineMatchStatus.CONFIDENT
+                                            )
+                                        }
+                                    },
+                                    label = { Text(cand.name, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (overStock) {
+                        Text(
+                            text = stringResource(R.string.whatsapp_order_overstock_badge, prod.stock),
+                            color = brand.errorRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("whatsapp_overstock_${line.localKey}")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (prod.stock > 0) {
+                                OutlinedButton(
+                                    onClick = {
+                                        updateLine(line.localKey) { it.copy(parsedQty = prod.stock) }
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("whatsapp_adjust_stock_${line.localKey}")
+                                ) {
+                                    Text("${stringResource(R.string.whatsapp_order_overstock_adjust)} (${prod.stock})", fontSize = 11.5.sp)
+                                }
+                            }
+                            if (prod.allowPreOrderWithoutStock) {
+                                OutlinedButton(
+                                    onClick = {
+                                        updateLine(line.localKey) { it.copy(destination = WhatsappLineDestination.PRE_ORDER) }
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("whatsapp_move_preorder_${line.localKey}")
+                                ) {
+                                    Text(stringResource(R.string.whatsapp_order_overstock_preorder), fontSize = 11.5.sp)
+                                }
+                            }
+                            TextButton(
+                                onClick = { removeLine(line.localKey) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("whatsapp_remove_line_${line.localKey}")
+                            ) {
+                                Text(stringResource(R.string.whatsapp_order_overstock_remove), color = brand.errorRed, fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Líneas sin reconocer
+        if (unresolvedLines.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.whatsapp_order_unrecognized_title, unresolvedLines.size),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp
+            )
+            unresolvedLines.forEach { line ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = StockAmber.copy(alpha = 0.09f)),
+                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_unrecognized_card_${line.localKey}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${line.parsedQty}x ${line.parsedName}",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        val suggestions = line.suggestionProductIds.mapNotNull { productMap[it] }
+                        if (suggestions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                suggestions.forEach { cand ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            updateLine(line.localKey) {
+                                                it.copy(
+                                                    matchedProductId = cand.id,
+                                                    matchStatus = WhatsappLineMatchStatus.CONFIDENT,
+                                                    destination = if (cand.stock <= 0 && cand.allowPreOrderWithoutStock) {
+                                                        WhatsappLineDestination.PRE_ORDER
+                                                    } else {
+                                                        WhatsappLineDestination.SALE
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        label = { Text(cand.name, fontSize = 11.5.sp) },
+                                        modifier = Modifier.testTag("whatsapp_suggest_${line.localKey}_${cand.id}")
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { pickerTargetLineKey = line.localKey },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("whatsapp_assign_product_${line.localKey}")
+                            ) {
+                                Text(stringResource(R.string.whatsapp_order_assign_product), fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { removeLine(line.localKey) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("whatsapp_remove_unrecognized_${line.localKey}")
+                            ) {
+                                Text(stringResource(R.string.whatsapp_order_overstock_remove), color = brand.errorRed, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Código de descuento y Total actual
+        OutlinedTextField(
+            value = discountCodeInput,
+            onValueChange = { discountCodeInput = normalizeDiscountCode(it) },
+            label = { Text("Código de descuento (opcional)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("whatsapp_discount_code_input")
+        )
+        when (discountEval) {
+            is DiscountEvaluationResult.Applied -> {
+                Text(
+                    text = "Código ${discountEval.discountCode.code} aplicado: -${formatCurrency(discountEval.discountAmount)}",
+                    color = brand.positiveGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("whatsapp_discount_status")
+                )
+            }
+            is DiscountEvaluationResult.Invalid -> {
+                Text(
+                    text = discountEval.reason,
+                    color = brand.errorRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("whatsapp_discount_status")
+                )
+            }
+            null -> Unit
+        }
+
+        if (orderNote.isNotBlank()) {
+            Text(
+                text = "Nota: $orderNote",
+                color = brand.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+
+        Surface(
+            color = brand.primary.copy(alpha = 0.08f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Total actual en tu app",
+                        color = brand.textSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (parsedOrder.statedTotal != null && kotlin.math.abs(parsedOrder.statedTotal - appTotal) > 0.5) {
+                        Text(
+                            text = "En mensaje: ${formatCurrency(parsedOrder.statedTotal)}",
+                            color = brand.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Text(
+                    text = formatCurrency(appTotal),
+                    color = brand.primaryContent,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                    modifier = Modifier.testTag("whatsapp_review_total_text")
+                )
+            }
+        }
+    }
+
+    pickerTargetLineKey?.let { targetKey ->
+        WhatsappProductPickerDialog(
+            products = products.filter { it.active },
+            onDismiss = { pickerTargetLineKey = null },
+            onSelect = { picked ->
+                updateLine(targetKey) {
+                    it.copy(
+                        matchedProductId = picked.id,
+                        matchStatus = WhatsappLineMatchStatus.CONFIDENT,
+                        destination = if (picked.stock <= 0 && picked.allowPreOrderWithoutStock) {
+                            WhatsappLineDestination.PRE_ORDER
+                        } else {
+                            WhatsappLineDestination.SALE
+                        }
+                    )
+                }
+                pickerTargetLineKey = null
+            }
+        )
+    }
+
+    if (showCreateClientDialog) {
+        ClientEditorDialog(
+            initial = StoreClient(name = customerName, contact = customerPhone),
+            onDismiss = { showCreateClientDialog = false },
+            onSave = { name, contact, notes ->
+                val createdId = viewModel.saveClientAndReturnId(
+                    existingId = null,
+                    name = name,
+                    contact = contact,
+                    notes = notes
+                )
+                if (!createdId.isNullOrBlank()) {
+                    selectedClientId = createdId
+                    customerName = name.trim()
+                    customerPhone = contact.trim()
+                    showCreateClientDialog = false
+                }
+            }
+        )
+    }
+
+    if (showDepositDialog) {
+        WhatsappCreatePreOrderDepositDialog(
+            targetItems = targetPreOrderPairs,
+            initialCustomerName = selectedClient?.name?.ifBlank { customerName } ?: customerName,
+            initialCustomerPhone = selectedClient?.contact?.ifBlank { customerPhone } ?: customerPhone,
+            onDismiss = { showDepositDialog = false },
+            onConfirm = { name, phone, deposit ->
+                val created = viewModel.createPreOrdersFromWhatsappOrder(
+                    preOrderItems = targetPreOrderPairs,
+                    customerName = name,
+                    customerPhone = phone,
+                    depositTotal = deposit,
+                    sellerId = selectedSellerId,
+                    notes = orderNote,
+                    sourceRef = parsedOrder.sourceRef
+                )
+                if (created.isNotEmpty()) {
+                    showDepositDialog = false
+                    onPreOrderCreated()
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WhatsappProductPickerDialog(
+    products: List<KazitaProduct>,
+    onDismiss: () -> Unit,
+    onSelect: (KazitaProduct) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(products, query) {
+        val normQ = normalizeProductLookupKey(query)
+        if (normQ.isBlank()) products
+        else products.filter {
+            normalizeProductLookupKey(it.name).contains(normQ) ||
+                normalizeProductLookupKey(it.category).contains(normQ)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.whatsapp_order_assign_product),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Buscar producto…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_product_picker_search")
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filtered, key = { it.id }) { prod ->
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { onSelect(prod) }
+                                .testTag("whatsapp_picker_item_${prod.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(prod.name, color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("Stock: ${prod.stock} u.", color = brand.textMuted, fontSize = 11.5.sp)
+                                }
+                                Text(formatCurrency(prod.effectiveSalePrice()), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun WhatsappCreatePreOrderDepositDialog(
+    targetItems: List<Pair<KazitaProduct, Int>>,
+    initialCustomerName: String,
+    initialCustomerPhone: String,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, phone: String, deposit: Double) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val totalOrder = targetItems.sumOf { (prod, qty) -> prod.effectiveSalePrice() * qty.coerceAtLeast(1) }
+    val suggestedDeposit = targetItems.sumOf { (prod, qty) ->
+        if (prod.preOrderDepositAmount > 0.0) prod.preOrderDepositAmount * qty.coerceAtLeast(1) else 0.0
+    }.takeIf { it > 0.0 } ?: kotlin.math.round(totalOrder * 0.30).coerceAtLeast(1.0)
+
+    var name by remember { mutableStateOf(initialCustomerName) }
+    var phone by remember { mutableStateOf(initialCustomerPhone) }
+    var depositText by remember {
+        mutableStateOf(
+            if (suggestedDeposit % 1.0 == 0.0) suggestedDeposit.toInt().toString() else suggestedDeposit.toString()
+        )
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.whatsapp_order_create_preorder_btn),
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary
+            )
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            val parsedDeposit = depositText.toDoubleOrNull() ?: 0.0
+            Button(
+                onClick = { onConfirm(name, phone, parsedDeposit) },
+                enabled = name.trim().length >= 2 && parsedDeposit > 0.0,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("whatsapp_preorder_confirm_button")
+            ) {
+                Text("Confirmar encargo", color = brand.onAccent, fontWeight = FontWeight.Bold)
+            }
+        }
+    ) {
+        Text(
+            text = "Total: ${formatCurrency(totalOrder)} (${targetItems.size} producto/s)",
+            color = brand.textSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Nombre del cliente *") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("whatsapp_preorder_name_input")
+        )
+        OutlinedTextField(
+            value = phone,
+            onValueChange = { phone = it },
+            label = { Text("WhatsApp con código de país *") },
+            placeholder = { Text("+5491155551234") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("whatsapp_preorder_phone_input")
+        )
+        OutlinedTextField(
+            value = depositText,
+            onValueChange = { depositText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            label = { Text("Seña cobrada *") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("whatsapp_preorder_deposit_input")
+        )
+    }
+}
+
 
 

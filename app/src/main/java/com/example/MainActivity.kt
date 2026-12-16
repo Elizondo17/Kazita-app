@@ -127,6 +127,7 @@ import com.example.ui.components.MandatoryUpdateBlockingScreen
 import com.example.ui.components.StoreLogoAvatar
 import com.example.ui.components.WhatsNewHistoryScreen
 import com.example.ui.components.WhatsNewModalOverlay
+import com.example.ui.components.WhatsappOrderReviewDialog
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.screens.AccountsReceivableScreen
 import com.example.ui.screens.AuthScreen
@@ -169,11 +170,20 @@ enum class KazitaNavTab(val label: String, val icon: ImageVector) {
 
 class MainActivity : ComponentActivity() {
     private var pendingDeepLinkDestination by mutableStateOf<String?>(null)
+    private var pendingSharedWhatsappText by mutableStateOf<String?>(null)
+
+    private fun extractSharedWhatsappText(incoming: Intent?): String? {
+        if (incoming?.action != Intent.ACTION_SEND) return null
+        val mime = incoming.type.orEmpty()
+        if (mime.isNotBlank() && !mime.startsWith("text/")) return null
+        return incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { com.google.firebase.FirebaseApp.initializeApp(this) }
         pendingDeepLinkDestination = intent?.getStringExtra(KazitaNotificationHelper.EXTRA_OPEN_DESTINATION)
+        pendingSharedWhatsappText = extractSharedWhatsappText(intent)
         enableEdgeToEdge()
         setContent {
             val viewModel: KazitaViewModel = viewModel()
@@ -215,7 +225,9 @@ class MainActivity : ComponentActivity() {
                 KazitaAppRoot(
                     viewModel = viewModel,
                     deepLinkDestination = pendingDeepLinkDestination,
-                    onConsumeDeepLink = { pendingDeepLinkDestination = null }
+                    onConsumeDeepLink = { pendingDeepLinkDestination = null },
+                    sharedWhatsappOrderText = pendingSharedWhatsappText,
+                    onConsumeSharedWhatsappOrderText = { pendingSharedWhatsappText = null }
                 )
             }
         }
@@ -228,6 +240,10 @@ class MainActivity : ComponentActivity() {
         if (!dest.isNullOrBlank()) {
             pendingDeepLinkDestination = dest
         }
+        val shared = extractSharedWhatsappText(intent)
+        if (!shared.isNullOrBlank()) {
+            pendingSharedWhatsappText = shared
+        }
     }
 }
 
@@ -235,7 +251,9 @@ class MainActivity : ComponentActivity() {
 fun KazitaAppRoot(
     viewModel: KazitaViewModel,
     deepLinkDestination: String? = null,
-    onConsumeDeepLink: () -> Unit = {}
+    onConsumeDeepLink: () -> Unit = {},
+    sharedWhatsappOrderText: String? = null,
+    onConsumeSharedWhatsappOrderText: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val session by viewModel.sessionUser.collectAsState()
@@ -269,6 +287,8 @@ fun KazitaAppRoot(
                 viewModel = viewModel,
                 deepLinkDestination = deepLinkDestination,
                 onConsumeDeepLink = onConsumeDeepLink,
+                sharedWhatsappOrderText = sharedWhatsappOrderText,
+                onConsumeSharedWhatsappOrderText = onConsumeSharedWhatsappOrderText,
                 widthClass = widthClass,
                 keepDrawerVisible = keepDrawerVisible,
                 snackbarHostState = snackbarHostState,
@@ -284,6 +304,8 @@ private fun KazitaAppContentShell(
     viewModel: KazitaViewModel,
     deepLinkDestination: String?,
     onConsumeDeepLink: () -> Unit,
+    sharedWhatsappOrderText: String?,
+    onConsumeSharedWhatsappOrderText: () -> Unit,
     widthClass: KazitaWindowWidthClass,
     keepDrawerVisible: Boolean,
     snackbarHostState: SnackbarHostState,
@@ -354,6 +376,14 @@ private fun KazitaAppContentShell(
     LaunchedEffect(Unit) {
         viewModel.refreshClock()
         viewModel.trySilentCloudSignIn()
+    }
+
+    LaunchedEffect(sharedWhatsappOrderText) {
+        val incoming = sharedWhatsappOrderText
+        if (!incoming.isNullOrBlank()) {
+            viewModel.openWhatsappOrderReview(incoming)
+            onConsumeSharedWhatsappOrderText()
+        }
     }
 
     LaunchedEffect(session?.isCloudAuthenticated) {
@@ -1542,6 +1572,31 @@ private fun KazitaAppContentShell(
         onDismiss = { viewModel.dismissAnnouncement(it) },
         highlights = userHighlights
     )
+
+    val pendingWhatsappOrderText by viewModel.pendingWhatsappOrderText.collectAsState()
+    if (!pendingWhatsappOrderText.isNullOrBlank() &&
+        !showOnboardingTour &&
+        !isActiveStoreBlocked &&
+        gate !is AppUpdateGateState.MandatoryBlocked
+    ) {
+        WhatsappOrderReviewDialog(
+            rawText = pendingWhatsappOrderText!!,
+            viewModel = viewModel,
+            onDismiss = { viewModel.dismissWhatsappOrderReview() },
+            onSalePrepared = {
+                userHasManuallyNavigated = true
+                clearSubScreens()
+                currentTabName = KazitaNavTab.NEW_SALE.name
+            },
+            onPreOrderCreated = {
+                userHasManuallyNavigated = true
+                clearSubScreens()
+                openedViaStandaloneClients = false
+                preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+                currentTabName = KazitaNavTab.PRE_ORDERS.name
+            }
+        )
+    }
 }
 
 @Composable

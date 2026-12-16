@@ -599,4 +599,28 @@
     <string name="su_templates_preview_label">Vista previa</string>
     <string name="su_notes_section_title">Notas y contacto del superusuario</string>
     <string name="su_notes_save_btn">Guardar nota</string>
+
+    <string name="whatsapp_order_share_target_label">Pedido de WhatsApp</string>
+    <string name="whatsapp_order_paste_button">Pegar pedido</string>
+    <string name="whatsapp_order_review_title">Revisar pedido</string>
+    <string name="whatsapp_order_duplicate_banner">Este pedido ya se cargó antes (%1$s). Revisá antes de confirmarlo de nuevo.</string>
+    <string name="whatsapp_order_client_section">Cliente</string>
+    <string name="whatsapp_order_client_search_placeholder">Buscá por teléfono o nombre…</string>
+    <string name="whatsapp_order_create_client_btn">Crear cliente nuevo</string>
+    <string name="whatsapp_order_matched_items_title">Productos (%1$d)</string>
+    <string name="whatsapp_order_unrecognized_title">Por asignar o revisar (%1$d)</string>
+    <string name="whatsapp_order_price_changed_badge">Cambió el precio (%1$s → %2$s)</string>
+    <string name="whatsapp_order_overstock_badge">Supera el stock (hay %1$d disp.)</string>
+    <string name="whatsapp_order_overstock_adjust">Ajustar</string>
+    <string name="whatsapp_order_overstock_preorder">Pasar a encargo</string>
+    <string name="whatsapp_order_overstock_remove">Quitar</string>
+    <string name="whatsapp_order_assign_product">Asignar producto</string>
+    <string name="whatsapp_order_create_sale_btn">Crear venta</string>
+    <string name="whatsapp_order_create_preorder_btn">Crear encargo</string>
+    <string name="whatsapp_order_reply_wa_btn">Responder por WhatsApp</string>
+    <string name="whatsapp_order_empty_clipboard">El portapapeles está vacío. Copiá el pedido desde WhatsApp e intentá de nuevo.</string>
+    <string name="whatsapp_order_paste_failed">No pudimos leer el portapapeles.</string>
+    <string name="whatsapp_order_store_code_mismatch">Este mensaje es de la tienda %1$s y tenés abierta %2$s.</string>
+    <string name="whatsapp_order_max_lines_notice">Se leyeron hasta %1$d líneas del mensaje.</string>
+    <string name="whatsapp_order_preorder_destination_tag">Encargo</string>
 </resources>

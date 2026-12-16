@@ -826,6 +826,7 @@ service cloud.firestore {
                'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending',
                'clientId', 'clientName', 'clientPhone',
                'discountCode', 'discountAmount',
+               'source', 'sourceRef',
                'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
@@ -857,6 +858,8 @@ service cloud.firestore {
              (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
              (!('discountCode' in data) || (data.discountCode is string && data.discountCode.size() <= 12)) &&
              (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
+             (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
+             (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120)) &&
              data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0)) &&
@@ -960,6 +963,7 @@ service cloud.firestore {
                'depositAmount', 'totalOrderAmount',
                'vendedorId', 'sellerId', 'sellerCode', 'sellerEmail',
                'sellerName', 'sellerWhatsapp', 'statusRaw', 'sourceRaw',
+               'source', 'sourceRef',
                'reassignedBy', 'reassignedAtMs', 'notes', 'createdAtMs',
                'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
@@ -980,7 +984,9 @@ service cloud.firestore {
              data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
              data.sellerWhatsapp is string && data.sellerWhatsapp.size() <= 30 &&
              data.statusRaw in ['PENDIENTE_SENA', 'SENADO_EN_CONSULTA', 'STOCK_DISPONIBLE_AVISAR', 'ENTREGADO'] &&
-             data.sourceRaw in ['APP', 'PUBLIC_WEB'] &&
+             data.sourceRaw in ['APP', 'PUBLIC_WEB', 'WHATSAPP'] &&
+             (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
+             (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120)) &&
              data.reassignedBy is string && data.reassignedBy.size() <= 120 &&
              data.reassignedAtMs is int && data.reassignedAtMs >= 0 &&
              data.notes is string && data.notes.size() <= 300 &&
