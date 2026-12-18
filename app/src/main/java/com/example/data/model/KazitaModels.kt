@@ -247,6 +247,8 @@ data class StoreSummary(
     val accentColorHex: Long = KazitaPalettes.MODELO_5.accentHex,
     val useLogoColors: Boolean = false,
     val kazitaBrandHidden: Boolean = false,
+    val sellersCanRegisterReturns: Boolean = false,
+    val returnWindowDays: Int = 30,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -497,7 +499,11 @@ data class PublicCatalogSnapshotItem(
     val allowPreOrderWithoutStock: Boolean = false,
     val originalPrice: Double = 0.0,
     val offerLabel: String = "",
-    val offerEndsAtMs: Long = 0L
+    val offerEndsAtMs: Long = 0L,
+    val isCombo: Boolean = false,
+    val comboPromoId: String = "",
+    val comboComponents: List<PromotionComboItem> = emptyList(),
+    val promoTag: String = ""
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = availabilityStatus == "POCO_STOCK"
@@ -539,6 +545,7 @@ data class PublicCatalogSnapshot(
     val ownerWhatsapp: String = "",
     val publicSellers: Map<String, PublicCatalogSellerInfo> = emptyMap(),
     val items: List<PublicCatalogSnapshotItem> = emptyList(),
+    val promotions: List<KazitaPromotion> = emptyList(),
     val updatedAtMs: Long = 0L,
     val isFromLegacySubcollection: Boolean = false
 )
@@ -662,8 +669,14 @@ data class SaleReceiptLine(
     val productName: String = "",
     val quantity: Int = 1,
     val unitPrice: Double = 0.0,
-    val subtotal: Double = unitPrice * quantity
-)
+    val subtotal: Double = unitPrice * quantity,
+    val promoId: String = "",
+    val promoDiscount: Double = 0.0,
+    val returnedQuantity: Int = 0,
+    val commissionAmount: Double = 0.0
+) {
+    fun remainingReturnableQuantity(): Int = (quantity - returnedQuantity).coerceAtLeast(0)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -686,14 +699,29 @@ data class KazitaSale(
     val sellerProfitEarned: Double = 0.0,
     val discountCode: String = "",
     val discountAmount: Double = 0.0,
+    val promoDiscountAmount: Double = 0.0,
+    val promoSummary: String = "",
     val source: String = "",
     val sourceRef: String = "",
+    val returnedTotal: Double = 0.0,
+    val returnStatusRaw: String = KazitaReturnStatus.NINGUNA.name,
+    val commissionTotal: Double = 0.0,
+    val hasCommissionSnapshot: Boolean = false,
+    val commissionPayoutId: String = "",
+    val commissionPaidAtMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromRaw(paymentMethodRaw)
+    fun resolvedReturnStatus(): KazitaReturnStatus = KazitaReturnStatus.fromRaw(returnStatusRaw)
+    fun isCommissionSettled(): Boolean = commissionPayoutId.isNotBlank()
+    fun hasReturnableItems(): Boolean =
+        resolvedLineItems().any { it.remainingReturnableQuantity() > 0 } &&
+            resolvedReturnStatus() != KazitaReturnStatus.TOTAL
+    fun remainingReturnableAmount(): Double =
+        (totalAmount.coerceAtLeast(0.0) - returnedTotal.coerceAtLeast(0.0)).coerceAtLeast(0.0)
 
     fun resolvedAmountPaid(): Double {
         if (paymentStatusRaw.isBlank() && balancePending <= 0.0 && amountPaid <= 0.0) {
@@ -703,10 +731,13 @@ data class KazitaSale(
     }
 
     fun resolvedBalancePending(): Double {
+        if (paymentStatusRaw == SalePaymentStatus.PAGADA.name && balancePending <= 0.0) {
+            return 0.0
+        }
         if (paymentStatusRaw.isBlank() && balancePending <= 0.0 && amountPaid <= 0.0) {
             return 0.0
         }
-        val computed = (totalAmount.coerceAtLeast(0.0) - resolvedAmountPaid()).coerceAtLeast(0.0)
+        val computed = (totalAmount.coerceAtLeast(0.0) - returnedTotal.coerceAtLeast(0.0) - resolvedAmountPaid()).coerceAtLeast(0.0)
         return if (balancePending > 0.0) minOf(balancePending, totalAmount.coerceAtLeast(0.0)) else computed
     }
 
@@ -800,6 +831,7 @@ data class StoreClient(
     val notes: String = "",
     val preOrderCount: Int = 0,
     val creditBalance: Double = 0.0,
+    val storeCreditBalance: Double = 0.0,
     val lastOrderAtMs: Long = System.currentTimeMillis(),
     val lastPurchaseAtMs: Long = 0L,
     val purchaseCount: Int = 0,
@@ -1935,6 +1967,8 @@ data class PendingOfflineSaleRecord(
     val sellerProfitEarned: Double = 0.0,
     val discountCode: String = "",
     val discountAmount: Double = 0.0,
+    val promoDiscountAmount: Double = 0.0,
+    val promoSummary: String = "",
     val source: String = "",
     val sourceRef: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
@@ -1966,10 +2000,17 @@ fun buildSaleReceiptWhatsappText(
     if (lines.isNotEmpty()) {
         lines.forEach { line ->
             val pricePart = if (line.subtotal > 0.0) " – ${formatCurrency(line.subtotal)}" else ""
-            sb.append("• ").append(line.quantity).append(" x ").append(line.productName).append(pricePart).append("\n")
+            val promoPart = if (line.promoDiscount > 0.01) " (promo -${formatCurrency(line.promoDiscount)})" else ""
+            sb.append("• ").append(line.quantity).append(" x ").append(line.productName).append(pricePart).append(promoPart).append("\n")
         }
     } else if (sale.itemsSummary.isNotBlank()) {
         sb.append("• ").append(sale.itemsSummary.trim()).append("\n")
+    }
+    val totalLinePromos = lines.sumOf { it.promoDiscount.coerceAtLeast(0.0) }
+    val resolvedPromoDiscount = maxOf(sale.promoDiscountAmount, totalLinePromos)
+    if (resolvedPromoDiscount > 0.01) {
+        val label = sale.promoSummary.trim().ifBlank { "aplicadas" }
+        sb.append("Promociones (").append(label).append("): -").append(formatCurrency(resolvedPromoDiscount)).append("\n")
     }
     if (sale.discountAmount > 0.01) {
         val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
@@ -2133,7 +2174,10 @@ data class DailyClosingSummary(
     val chartBuckets: List<ClosingBarChartBucket> = emptyList(),
     val topProducts: List<TopSoldProductStat>,
     val sellerStats: List<SellerClosingStats>,
-    val noRotationProducts: List<KazitaProduct>
+    val noRotationProducts: List<KazitaProduct>,
+    val returnsCount: Int = 0,
+    val totalReturns: Double = 0.0,
+    val netSales: Double = totalSold
 )
 
 fun computeDailyClosingSummary(
@@ -2143,6 +2187,7 @@ fun computeDailyClosingSummary(
     isSellerOnly: Boolean,
     currentUserEmail: String,
     allStoreExpenses: List<KazitaExpense> = emptyList(),
+    allStoreReturns: List<KazitaReturn> = emptyList(),
     nowMs: Long = System.currentTimeMillis()
 ): DailyClosingSummary {
     val (startMs, endMs) = closingPeriodRangeMs(period, nowMs)
@@ -2153,8 +2198,15 @@ fun computeDailyClosingSummary(
     } else {
         allStoreSales
     }
+    val scopedAllReturns = if (isSellerOnly) {
+        allStoreReturns.filter { normalizeGoogleEmail(it.sellerEmail) == cleanUserEmail }
+    } else {
+        allStoreReturns
+    }
     val periodSales = scopedAllSales.filter { it.createdAtMs in startMs..endMs }
     val prevPeriodSales = scopedAllSales.filter { it.createdAtMs in prevStartMs..prevEndMs }
+    val periodReturns = scopedAllReturns.filter { it.createdAtMs in startMs..endMs }
+    val prevPeriodReturns = scopedAllReturns.filter { it.createdAtMs in prevStartMs..prevEndMs }
     val productsById = allStoreProducts.associateBy { it.id }
 
     var totalSold = 0.0
@@ -2228,6 +2280,12 @@ fun computeDailyClosingSummary(
         sAcc.net += (soldAmt - saleCost - sale.sellerProfitEarned.coerceAtLeast(0.0))
     }
 
+    val totalReturns = periodReturns.sumOf { it.totalReturnedAmount.coerceAtLeast(0.0) }
+    val totalExchangeRevenue = periodReturns.sumOf { it.exchangeTotalAmount.coerceAtLeast(0.0) }
+    val totalCommissionsReversed = periodReturns.sumOf { it.commissionReversed.coerceAtLeast(0.0) }
+    val netSales = (totalSold - totalReturns + totalExchangeRevenue).coerceAtLeast(0.0)
+    val effectiveSellerCommissions = (totalSellerCommissions - totalCommissionsReversed).coerceAtLeast(0.0)
+
     val scopedExpenses = if (isSellerOnly) emptyList() else allStoreExpenses
     val periodExpenses = scopedExpenses.filter { it.expenseDateMs in startMs..endMs }
     val prevPeriodExpensesList = scopedExpenses.filter { it.expenseDateMs in prevStartMs..prevEndMs }
@@ -2237,10 +2295,13 @@ fun computeDailyClosingSummary(
         .mapValues { (_, list) -> list.sumOf { it.amount.coerceAtLeast(0.0) } }
         .filter { it.value > 0.0 }
 
-    val grossProfitBeforeExpenses = if (isSellerOnly) 0.0 else (totalSold - estimatedCostTotal - totalSellerCommissions)
+    val grossProfitBeforeExpenses = if (isSellerOnly) 0.0 else (netSales - estimatedCostTotal - effectiveSellerCommissions)
     val netProfit = if (isSellerOnly) 0.0 else (grossProfitBeforeExpenses - totalExpenses)
 
     val prevSold = prevPeriodSales.sumOf { it.totalAmount.coerceAtLeast(0.0) }
+    val prevReturnsTotal = prevPeriodReturns.sumOf { it.totalReturnedAmount.coerceAtLeast(0.0) }
+    val prevExchangeTotal = prevPeriodReturns.sumOf { it.exchangeTotalAmount.coerceAtLeast(0.0) }
+    val prevNetSales = (prevSold - prevReturnsTotal + prevExchangeTotal).coerceAtLeast(0.0)
     val prevExpensesTotal = prevPeriodExpensesList.sumOf { it.amount.coerceAtLeast(0.0) }
     val prevEstimatedCost = if (isSellerOnly) 0.0 else prevPeriodSales.sumOf { sale ->
         sale.resolvedLineItems().sumOf { line ->
@@ -2249,19 +2310,20 @@ fun computeDailyClosingSummary(
             (matched?.unitCost?.takeIf { it > 0.0 } ?: 0.0) * line.quantity.coerceAtLeast(1)
         }
     }
-    val prevCommissions = prevPeriodSales.sumOf { it.sellerProfitEarned.coerceAtLeast(0.0) }
-    val prevNetProfit = if (isSellerOnly) 0.0 else (prevSold - prevEstimatedCost - prevCommissions - prevExpensesTotal)
+    val prevCommissions = (prevPeriodSales.sumOf { it.sellerProfitEarned.coerceAtLeast(0.0) } -
+        prevPeriodReturns.sumOf { it.commissionReversed.coerceAtLeast(0.0) }).coerceAtLeast(0.0)
+    val prevNetProfit = if (isSellerOnly) 0.0 else (prevNetSales - prevEstimatedCost - prevCommissions - prevExpensesTotal)
 
     val chartBuckets = listOf(
         ClosingBarChartBucket(
             label = "Anterior",
-            salesTotal = prevSold,
+            salesTotal = prevNetSales,
             expensesTotal = if (isSellerOnly) 0.0 else prevExpensesTotal,
             netProfitTotal = prevNetProfit
         ),
         ClosingBarChartBucket(
             label = period.label,
-            salesTotal = totalSold,
+            salesTotal = netSales,
             expensesTotal = if (isSellerOnly) 0.0 else totalExpenses,
             netProfitTotal = netProfit
         )
@@ -2296,13 +2358,13 @@ fun computeDailyClosingSummary(
         totalCollected = totalCollected,
         totalOnCredit = totalOnCredit,
         estimatedCostTotal = estimatedCostTotal,
-        totalSellerCommissions = totalSellerCommissions,
+        totalSellerCommissions = effectiveSellerCommissions,
         totalExpenses = totalExpenses,
         grossProfitBeforeExpenses = grossProfitBeforeExpenses,
         netProfit = netProfit,
         paymentMethodBreakdown = methodTotals,
         expensesByCategory = expensesByCategory,
-        previousPeriodSold = prevSold,
+        previousPeriodSold = prevNetSales,
         previousPeriodExpenses = prevExpensesTotal,
         previousPeriodNetProfit = prevNetProfit,
         chartBuckets = chartBuckets,
@@ -2324,7 +2386,10 @@ fun computeDailyClosingSummary(
                     netProfitContribution = it.net
                 )
             },
-        noRotationProducts = noRotation
+        noRotationProducts = noRotation,
+        returnsCount = periodReturns.size,
+        totalReturns = totalReturns,
+        netSales = netSales
     )
 }
 
@@ -2343,6 +2408,10 @@ fun buildDailyClosingWhatsappText(
     sb.append("📊 *Cierre de ${summary.period.label} - $cleanStore*\n")
     sb.append("Ventas: ${summary.salesCount}\n")
     sb.append("Total vendido: *${formatCurrency(summary.totalSold)}*\n")
+    if (summary.returnsCount > 0 || summary.totalReturns > 0.01) {
+        sb.append("Devoluciones (${summary.returnsCount}): −${formatCurrency(summary.totalReturns)}\n")
+        sb.append("Ventas netas: *${formatCurrency(summary.netSales)}*\n")
+    }
     sb.append("Cobrado: ${formatCurrency(summary.totalCollected)} • A cuenta: ${formatCurrency(summary.totalOnCredit)}\n")
     val nonZeroMethods = summary.paymentMethodBreakdown.filter { it.value > 0.01 }
     if (nonZeroMethods.isNotEmpty()) {
@@ -2533,6 +2602,859 @@ fun evaluateDiscountCodeForCart(
         discountAmount = roundedDiscount,
         finalTotal = finalTotal,
         eligibleSubtotal = eligibleSubtotal
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Combos y Promociones (Motor unificado: Vender, Web, Comprobantes, Redes, Devoluciones, Comisiones)
+// ---------------------------------------------------------------------------
+
+const val MAX_PUBLIC_CATALOG_PROMOTIONS = 20
+
+enum class PromotionType(val label: String) {
+    COMBO("Combo fijo"),
+    BUY_X_PAY_Y("Llevá más, pagá menos"),
+    SECOND_UNIT_DISCOUNT("2da unidad con descuento"),
+    QUANTITY_PRICE("Precio por cantidad");
+
+    companion object {
+        fun fromRaw(raw: String?): PromotionType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: BUY_X_PAY_Y
+    }
+}
+
+enum class PromotionScope(val label: String) {
+    PRODUCTS("Productos elegidos"),
+    CATEGORY("Categoría");
+
+    companion object {
+        fun fromRaw(raw: String?): PromotionScope =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PRODUCTS
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PromotionComboItem(
+    val productId: String = "",
+    val quantity: Int = 1,
+    val productName: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaPromotion(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val name: String = "",
+    val typeRaw: String = PromotionType.BUY_X_PAY_Y.name,
+    val scopeRaw: String = PromotionScope.PRODUCTS.name,
+    val productIds: List<String> = emptyList(),
+    val category: String = "",
+    val comboItems: List<PromotionComboItem> = emptyList(),
+    val buyQuantity: Int = 2,
+    val payQuantity: Int = 1,
+    val fixedPrice: Double = 0.0,
+    val secondUnitDiscountPercent: Double = 50.0,
+    val active: Boolean = true,
+    val startsAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val maxUses: Int = 0,
+    val usedCount: Int = 0,
+    val allowDiscountCode: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = createdAtMs,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val type: PromotionType get() = PromotionType.fromRaw(typeRaw)
+    val scope: PromotionScope get() = PromotionScope.fromRaw(scopeRaw)
+
+    fun isCurrentlyValid(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!active) return false
+        if (startsAtMs > 0L && nowMs < startsAtMs) return false
+        if (endsAtMs > 0L && nowMs > endsAtMs) return false
+        if (maxUses > 0 && usedCount >= maxUses) return false
+        return true
+    }
+
+    fun shortBadgeLabel(): String = when (type) {
+        PromotionType.COMBO -> "COMBO"
+        PromotionType.BUY_X_PAY_Y -> "${buyQuantity.coerceAtLeast(2)}x${payQuantity.coerceAtLeast(1)}"
+        PromotionType.SECOND_UNIT_DISCOUNT -> "2da al ${kotlin.math.round(secondUnitDiscountPercent).toInt().coerceIn(1, 99)}%"
+        PromotionType.QUANTITY_PRICE -> "${buyQuantity.coerceAtLeast(2)} por ${formatCurrency(kotlin.math.round(fixedPrice).coerceAtLeast(0.0))}"
+    }
+
+    fun scopeLabel(): String = when {
+        type == PromotionType.COMBO -> {
+            val count = comboItems.sumOf { it.quantity.coerceAtLeast(1) }
+            if (count > 0) "$count u." else "Combo"
+        }
+        scope == PromotionScope.CATEGORY && category.isNotBlank() -> category.trim()
+        productIds.size == 1 -> "1 producto"
+        productIds.isNotEmpty() -> "${productIds.size} productos"
+        else -> "Productos"
+    }
+
+    fun ruleSummary(products: List<KazitaProduct> = emptyList()): String = when (type) {
+        PromotionType.COMBO -> {
+            val byId = products.associateBy { it.id }
+            val parts = comboItems.mapNotNull { item ->
+                val pname = item.productName.ifBlank { byId[item.productId]?.name.orEmpty() }.ifBlank { "Producto" }
+                "${item.quantity.coerceAtLeast(1)} $pname"
+            }
+            val joined = if (parts.isNotEmpty()) parts.joinToString(" + ") else "Sin productos"
+            "$joined = ${formatCurrency(kotlin.math.round(fixedPrice).coerceAtLeast(0.0))}"
+        }
+        PromotionType.BUY_X_PAY_Y -> "${buyQuantity.coerceAtLeast(2)}x${payQuantity.coerceAtLeast(1)} en ${scopeLabel()}"
+        PromotionType.SECOND_UNIT_DISCOUNT ->
+            "2da unidad al ${kotlin.math.round(secondUnitDiscountPercent).toInt().coerceIn(1, 99)}% en ${scopeLabel()}"
+        PromotionType.QUANTITY_PRICE ->
+            "${buyQuantity.coerceAtLeast(2)} por ${formatCurrency(kotlin.math.round(fixedPrice).coerceAtLeast(0.0))} en ${scopeLabel()}"
+    }
+
+    fun matchesProduct(product: KazitaProduct): Boolean = when (type) {
+        PromotionType.COMBO -> comboItems.any { it.productId == product.id }
+        else -> when (scope) {
+            PromotionScope.CATEGORY ->
+                category.isNotBlank() && product.category.trim().equals(category.trim(), ignoreCase = true)
+            PromotionScope.PRODUCTS ->
+                product.id in productIds
+        }
+    }
+}
+
+fun availableComboUnits(
+    promo: KazitaPromotion,
+    products: List<KazitaProduct>
+): Int {
+    if (promo.type != PromotionType.COMBO || promo.comboItems.isEmpty()) return 0
+    val neededByProduct = linkedMapOf<String, Int>()
+    promo.comboItems.forEach { item ->
+        val pid = item.productId.trim()
+        val qty = item.quantity.coerceAtLeast(0)
+        if (pid.isBlank() || qty <= 0) return 0
+        neededByProduct[pid] = (neededByProduct[pid] ?: 0) + qty
+    }
+    if (neededByProduct.isEmpty()) return 0
+    val byId = products.filter { it.active }.associateBy { it.id }
+    var minCombos = Int.MAX_VALUE
+    for ((pid, reqQty) in neededByProduct) {
+        val prod = byId[pid] ?: return 0
+        val setsForProd = prod.stock.coerceAtLeast(0) / reqQty
+        if (setsForProd < minCombos) minCombos = setsForProd
+    }
+    return if (minCombos == Int.MAX_VALUE) 0 else minCombos.coerceAtLeast(0)
+}
+
+fun comboRegularPrice(
+    promo: KazitaPromotion,
+    products: List<KazitaProduct>,
+    nowMs: Long = System.currentTimeMillis()
+): Double {
+    if (promo.type != PromotionType.COMBO) return 0.0
+    val byId = products.associateBy { it.id }
+    return promo.comboItems.sumOf { item ->
+        val prod = byId[item.productId]
+        val unit = prod?.effectiveSalePrice(nowMs) ?: 0.0
+        unit * item.quantity.coerceAtLeast(1)
+    }.coerceAtLeast(0.0)
+}
+
+data class AppliedPromotionSummary(
+    val promo: KazitaPromotion,
+    val timesApplied: Int,
+    val discountAmount: Double,
+    val label: String
+)
+
+data class PromotionUpsellHint(
+    val promo: KazitaPromotion,
+    val missingUnits: Int,
+    val message: String
+)
+
+data class CartLinePricingResult(
+    val line: CartLineItem,
+    val prePromoUnitPrice: Double,
+    val prePromoSubtotal: Double,
+    val promoId: String,
+    val promoDiscount: Double,
+    val netSubtotalBeforeCode: Double,
+    val appliedPromoIds: Set<String>,
+    val allowDiscountCodeByPromos: Boolean,
+    val usedProductOfferWithoutPromo: Boolean
+)
+
+data class CartPricingSummary(
+    val lines: List<CartLinePricingResult>,
+    val prePromoSubtotal: Double,
+    val promoDiscountTotal: Double,
+    val subtotalAfterPromos: Double,
+    val appliedPromotions: List<AppliedPromotionSummary>,
+    val upsellHints: List<PromotionUpsellHint>,
+    val discountEvaluation: DiscountEvaluationResult?,
+    val appliedDiscountCode: String,
+    val codeDiscountAmount: Double,
+    val finalTotal: Double,
+    val appliedPromoUsageCounts: Map<String, Int>
+) {
+    fun toReceiptLines(): List<SaleReceiptLine> {
+        val codeRatio = if (subtotalAfterPromos > 0.01 && codeDiscountAmount > 0.01) {
+            (finalTotal / subtotalAfterPromos).coerceIn(0.0, 1.0)
+        } else 1.0
+        return lines.map { priced ->
+            val rawLineProfit = priced.line.sellerProfitSubtotal.coerceAtLeast(0.0)
+            val promoRatio = if (priced.prePromoSubtotal > 0.01) {
+                (priced.netSubtotalBeforeCode / priced.prePromoSubtotal).coerceIn(0.0, 1.0)
+            } else 1.0
+            val lineCommission = (kotlin.math.round((rawLineProfit * promoRatio * codeRatio) * 100.0) / 100.0)
+                .coerceAtLeast(0.0)
+            SaleReceiptLine(
+                productId = priced.line.product.id,
+                productName = priced.line.product.name,
+                quantity = priced.line.quantity,
+                unitPrice = priced.prePromoUnitPrice,
+                subtotal = priced.netSubtotalBeforeCode,
+                promoId = priced.promoId,
+                promoDiscount = priced.promoDiscount,
+                returnedQuantity = 0,
+                commissionAmount = lineCommission
+            )
+        }
+    }
+}
+
+private data class PromoCandidateGroup(
+    val promo: KazitaPromotion,
+    val unitIndices: List<Int>,
+    val groupBaseSum: Double,
+    val groupPromoTotal: Double,
+    val groupOfferSum: Double,
+    val customerSavingsVsOffer: Double
+)
+
+/**
+ * Motor único de cálculo de precio efectivo:
+ * - Redondeo de descuentos/precios promocionales a pesos enteros.
+ * - Cuando coinciden una oferta de producto y una promoción, se aplica la que más le conviene
+ *   al cliente (menor precio final), sin sumarlas.
+ * - El descuento se reparte proporcionalmente entre las líneas participantes (con ajuste exacto de peso).
+ * - Por defecto las promociones no se acumulan con códigos de descuento (`allowDiscountCode == false`).
+ */
+fun evaluateCartPricing(
+    cartLines: List<CartLineItem>,
+    promotions: List<KazitaPromotion>,
+    discountCodes: List<DiscountCode> = emptyList(),
+    discountCodeInput: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): CartPricingSummary {
+    if (cartLines.isEmpty()) {
+        val emptyEval = if (discountCodeInput.isNotBlank()) {
+            DiscountEvaluationResult.Invalid("Agregá productos antes de aplicar un código.")
+        } else null
+        return CartPricingSummary(
+            lines = emptyList(),
+            prePromoSubtotal = 0.0,
+            promoDiscountTotal = 0.0,
+            subtotalAfterPromos = 0.0,
+            appliedPromotions = emptyList(),
+            upsellHints = emptyList(),
+            discountEvaluation = emptyEval,
+            appliedDiscountCode = "",
+            codeDiscountAmount = 0.0,
+            finalTotal = 0.0,
+            appliedPromoUsageCounts = emptyMap()
+        )
+    }
+
+    data class CartUnit(
+        val unitIndex: Int,
+        val lineIndex: Int,
+        val product: KazitaProduct,
+        val basePrice: Double,
+        val offerPrice: Double,
+        val hasOffer: Boolean
+    )
+
+    val units = mutableListOf<CartUnit>()
+    cartLines.forEachIndexed { lineIdx, line ->
+        val eff = line.product.resolveEffectivePrice(nowMs)
+        val baseP = line.product.salePrice.coerceAtLeast(0.0)
+        val offerP = eff.effectivePrice.coerceAtLeast(0.0)
+        repeat(line.quantity.coerceAtLeast(0)) {
+            units += CartUnit(
+                unitIndex = units.size,
+                lineIndex = lineIdx,
+                product = line.product,
+                basePrice = baseP,
+                offerPrice = offerP,
+                hasOffer = eff.hasActiveOffer
+            )
+        }
+    }
+
+    val activePromos = promotions
+        .filter { it.isCurrentlyValid(nowMs) }
+        .sortedWith(
+            compareBy<KazitaPromotion>(
+                { if (it.type == PromotionType.COMBO) 0 else 1 },
+                { it.createdAtMs },
+                { it.id }
+            )
+        )
+
+    val consumedUnitIndices = mutableSetOf<Int>()
+    val promoUsesThisCart = mutableMapOf<String, Int>()
+    val linePromoDiscountMap = DoubleArray(cartLines.size)
+    val linePromoDiscountByPromo = Array(cartLines.size) { linkedMapOf<String, Double>() }
+    val lineConsumedUnitCount = IntArray(cartLines.size)
+    val lineAppliedPromos = Array(cartLines.size) { linkedSetOf<KazitaPromotion>() }
+    val promoSavingsTotalMap = linkedMapOf<String, Double>()
+    val promoTimesMap = linkedMapOf<String, Int>()
+    val promoById = activePromos.associateBy { it.id }
+
+    fun canUsePromoAgain(promo: KazitaPromotion): Boolean {
+        if (promo.maxUses <= 0) return true
+        val used = promo.usedCount + (promoUsesThisCart[promo.id] ?: 0)
+        return used < promo.maxUses
+    }
+
+    while (true) {
+        var bestCandidate: PromoCandidateGroup? = null
+        val remainingUnits = units.filter { it.unitIndex !in consumedUnitIndices }
+        if (remainingUnits.isEmpty()) break
+
+        for (promo in activePromos) {
+            if (!canUsePromoAgain(promo)) continue
+            val candidate: PromoCandidateGroup? = when (promo.type) {
+                PromotionType.COMBO -> {
+                    val reqItems = promo.comboItems
+                    if (reqItems.isEmpty() || promo.fixedPrice < 0.0) {
+                        null
+                    } else {
+                        val chosen = mutableListOf<CartUnit>()
+                        val usedLocal = mutableSetOf<Int>()
+                        var missing = false
+                        for (req in reqItems) {
+                            val reqQty = req.quantity.coerceAtLeast(0)
+                            if (req.productId.isBlank() || reqQty <= 0) {
+                                missing = true
+                                break
+                            }
+                            val matches = remainingUnits
+                                .filter { it.product.id == req.productId && it.unitIndex !in usedLocal }
+                                .sortedByDescending { it.offerPrice }
+                                .take(reqQty)
+                            if (matches.size < reqQty) {
+                                missing = true
+                                break
+                            }
+                            matches.forEach {
+                                chosen += it
+                                usedLocal += it.unitIndex
+                            }
+                        }
+                        if (missing || chosen.isEmpty()) null else {
+                            val baseSum = chosen.sumOf { it.basePrice }
+                            val offerSum = chosen.sumOf { it.offerPrice }
+                            val promoTot = kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0)
+                            val savingsVsOffer = offerSum - promoTot
+                            if (baseSum > promoTot + 0.005 && savingsVsOffer > 0.005) {
+                                PromoCandidateGroup(
+                                    promo = promo,
+                                    unitIndices = chosen.map { it.unitIndex },
+                                    groupBaseSum = baseSum,
+                                    groupPromoTotal = promoTot,
+                                    groupOfferSum = offerSum,
+                                    customerSavingsVsOffer = savingsVsOffer
+                                )
+                            } else null
+                        }
+                    }
+                }
+                PromotionType.BUY_X_PAY_Y -> {
+                    val buyQ = promo.buyQuantity.coerceAtLeast(2)
+                    val payQ = promo.payQuantity.coerceIn(1, buyQ - 1)
+                    val eligible = remainingUnits
+                        .filter { promo.matchesProduct(it.product) }
+                        .sortedByDescending { it.basePrice }
+                    if (eligible.size < buyQ) null else {
+                        val chosen = eligible.take(buyQ)
+                        val baseSum = chosen.sumOf { it.basePrice }
+                        val offerSum = chosen.sumOf { it.offerPrice }
+                        val paySum = chosen.take(payQ).sumOf { it.basePrice }
+                        val rawDisc = (baseSum - paySum).coerceAtLeast(0.0)
+                        val discWhole = kotlin.math.round(rawDisc)
+                        val promoTot = (baseSum - discWhole).coerceAtLeast(0.0)
+                        val savingsVsOffer = offerSum - promoTot
+                        if (discWhole >= 1.0 && savingsVsOffer > 0.005) {
+                            PromoCandidateGroup(
+                                promo = promo,
+                                unitIndices = chosen.map { it.unitIndex },
+                                groupBaseSum = baseSum,
+                                groupPromoTotal = promoTot,
+                                groupOfferSum = offerSum,
+                                customerSavingsVsOffer = savingsVsOffer
+                            )
+                        } else null
+                    }
+                }
+                PromotionType.SECOND_UNIT_DISCOUNT -> {
+                    val pct = promo.secondUnitDiscountPercent.coerceIn(1.0, 99.0)
+                    val eligible = remainingUnits
+                        .filter { promo.matchesProduct(it.product) }
+                        .sortedByDescending { it.basePrice }
+                    if (eligible.size < 2) null else {
+                        val chosen = eligible.take(2)
+                        val baseSum = chosen.sumOf { it.basePrice }
+                        val offerSum = chosen.sumOf { it.offerPrice }
+                        val secondUnitBase = chosen[1].basePrice
+                        val discWhole = kotlin.math.round(secondUnitBase * (pct / 100.0))
+                        val promoTot = (baseSum - discWhole).coerceAtLeast(0.0)
+                        val savingsVsOffer = offerSum - promoTot
+                        if (discWhole >= 1.0 && savingsVsOffer > 0.005) {
+                            PromoCandidateGroup(
+                                promo = promo,
+                                unitIndices = chosen.map { it.unitIndex },
+                                groupBaseSum = baseSum,
+                                groupPromoTotal = promoTot,
+                                groupOfferSum = offerSum,
+                                customerSavingsVsOffer = savingsVsOffer
+                            )
+                        } else null
+                    }
+                }
+                PromotionType.QUANTITY_PRICE -> {
+                    val bundleQty = promo.buyQuantity.coerceAtLeast(2)
+                    val eligible = remainingUnits
+                        .filter { promo.matchesProduct(it.product) }
+                        .sortedByDescending { it.basePrice }
+                    if (eligible.size < bundleQty || promo.fixedPrice < 0.0) null else {
+                        val chosen = eligible.take(bundleQty)
+                        val baseSum = chosen.sumOf { it.basePrice }
+                        val offerSum = chosen.sumOf { it.offerPrice }
+                        val promoTot = kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0)
+                        val savingsVsOffer = offerSum - promoTot
+                        if (baseSum > promoTot + 0.005 && savingsVsOffer > 0.005) {
+                            PromoCandidateGroup(
+                                promo = promo,
+                                unitIndices = chosen.map { it.unitIndex },
+                                groupBaseSum = baseSum,
+                                groupPromoTotal = promoTot,
+                                groupOfferSum = offerSum,
+                                customerSavingsVsOffer = savingsVsOffer
+                            )
+                        } else null
+                    }
+                }
+            }
+
+            if (candidate != null) {
+                val replace = if (bestCandidate == null) {
+                    true
+                } else {
+                    val diff = candidate.customerSavingsVsOffer - bestCandidate.customerSavingsVsOffer
+                    when {
+                        diff > 0.005 -> true
+                        diff < -0.005 -> false
+                        candidate.promo.type == PromotionType.COMBO && bestCandidate.promo.type != PromotionType.COMBO -> true
+                        candidate.promo.type != PromotionType.COMBO && bestCandidate.promo.type == PromotionType.COMBO -> false
+                        else -> candidate.promo.id < bestCandidate.promo.id
+                    }
+                }
+                if (replace) {
+                    bestCandidate = candidate
+                }
+            }
+        }
+
+        if (bestCandidate == null) break
+
+        val winner = bestCandidate
+        consumedUnitIndices.addAll(winner.unitIndices)
+        promoUsesThisCart[winner.promo.id] = (promoUsesThisCart[winner.promo.id] ?: 0) + 1
+
+        val groupDiscountWhole = kotlin.math.round(winner.groupBaseSum - winner.groupPromoTotal)
+            .toInt()
+            .coerceAtLeast(0)
+
+        // Reparto proporcional en pesos enteros entre las líneas participantes
+        val chosenUnits = winner.unitIndices.map { units[it] }
+        val baseWeightByLine = linkedMapOf<Int, Double>()
+        chosenUnits.forEach { u ->
+            lineConsumedUnitCount[u.lineIndex] += 1
+            lineAppliedPromos[u.lineIndex] += winner.promo
+            baseWeightByLine[u.lineIndex] = (baseWeightByLine[u.lineIndex] ?: 0.0) + u.basePrice
+        }
+        val totalWeight = baseWeightByLine.values.sum()
+        if (groupDiscountWhole > 0 && totalWeight > 0.0) {
+            data class ShareEntry(val lineIndex: Int, val floorShare: Int, val frac: Double)
+            val rawShares = baseWeightByLine.entries.map { (lIdx, w) ->
+                val exact = groupDiscountWhole.toDouble() * (w / totalWeight)
+                val fl = kotlin.math.floor(exact).toInt()
+                ShareEntry(lIdx, fl, exact - fl.toDouble())
+            }
+            var assigned = rawShares.sumOf { it.floorShare }
+            val distributed = rawShares.associate { it.lineIndex to it.floorShare }.toMutableMap()
+            var rem = (groupDiscountWhole - assigned).coerceAtLeast(0)
+            if (rem > 0) {
+                val sortedForRem = rawShares.sortedWith(
+                    compareByDescending<ShareEntry> { it.frac }.thenBy { it.lineIndex }
+                )
+                for (entry in sortedForRem) {
+                    if (rem <= 0) break
+                    distributed[entry.lineIndex] = (distributed[entry.lineIndex] ?: 0) + 1
+                    rem--
+                }
+            }
+            distributed.forEach { (lIdx, sharePesos) ->
+                val pDouble = sharePesos.toDouble()
+                linePromoDiscountMap[lIdx] += pDouble
+                val perPromoMap = linePromoDiscountByPromo[lIdx]
+                perPromoMap[winner.promo.id] = (perPromoMap[winner.promo.id] ?: 0.0) + pDouble
+            }
+        }
+        promoSavingsTotalMap[winner.promo.id] =
+            (promoSavingsTotalMap[winner.promo.id] ?: 0.0) + groupDiscountWhole.toDouble()
+        promoTimesMap[winner.promo.id] = (promoTimesMap[winner.promo.id] ?: 0) + 1
+    }
+
+    val pricedLines = cartLines.mapIndexed { lIdx, line ->
+        val eff = line.product.resolveEffectivePrice(nowMs)
+        val promoQty = lineConsumedUnitCount[lIdx]
+        val leftoverQty = (line.quantity - promoQty).coerceAtLeast(0)
+        val basePrice = line.product.salePrice.coerceAtLeast(0.0)
+        val offerPrice = eff.effectivePrice.coerceAtLeast(0.0)
+        val prePromoSub = if (promoQty > 0) {
+            val rawPre = promoQty * basePrice + leftoverQty * offerPrice
+            kotlin.math.round(rawPre * 100.0) / 100.0
+        } else {
+            kotlin.math.round(line.quantity * offerPrice * 100.0) / 100.0
+        }
+        val prePromoUnit = if (line.quantity > 0) {
+            if (promoQty == line.quantity) basePrice
+            else if (promoQty == 0) offerPrice
+            else kotlin.math.round((prePromoSub / line.quantity) * 100.0) / 100.0
+        } else offerPrice
+        val promoDisc = kotlin.math.round(linePromoDiscountMap[lIdx]).coerceIn(0.0, prePromoSub)
+        val netSub = if (promoDisc > 0.0) {
+            kotlin.math.round((prePromoSub - promoDisc).coerceAtLeast(0.0))
+        } else {
+            prePromoSub
+        }
+        val primaryPromoId = linePromoDiscountByPromo[lIdx].maxByOrNull { it.value }?.key
+            ?: lineAppliedPromos[lIdx].firstOrNull()?.id.orEmpty()
+        val allowCodeByPromos = if (lineAppliedPromos[lIdx].isEmpty()) {
+            true
+        } else {
+            lineAppliedPromos[lIdx].all { it.allowDiscountCode }
+        }
+        CartLinePricingResult(
+            line = line,
+            prePromoUnitPrice = prePromoUnit,
+            prePromoSubtotal = prePromoSub,
+            promoId = primaryPromoId,
+            promoDiscount = promoDisc,
+            netSubtotalBeforeCode = netSub,
+            appliedPromoIds = lineAppliedPromos[lIdx].map { it.id }.toSet(),
+            allowDiscountCodeByPromos = allowCodeByPromos,
+            usedProductOfferWithoutPromo = leftoverQty > 0 && eff.hasActiveOffer
+        )
+    }
+
+    val prePromoSubtotal = pricedLines.sumOf { it.prePromoSubtotal }.coerceAtLeast(0.0)
+    val promoDiscountTotal = kotlin.math.round(pricedLines.sumOf { it.promoDiscount }).coerceAtLeast(0.0)
+    val subtotalAfterPromos = pricedLines.sumOf { it.netSubtotalBeforeCode }.coerceAtLeast(0.0)
+
+    val appliedPromotions = promoSavingsTotalMap.entries.mapNotNull { (pid, discAmt) ->
+        val p = promoById[pid] ?: return@mapNotNull null
+        val times = promoTimesMap[pid] ?: 1
+        val label = "${p.shortBadgeLabel()} en ${p.scopeLabel()}: −${formatCurrency(discAmt)}"
+        AppliedPromotionSummary(
+            promo = p,
+            timesApplied = times,
+            discountAmount = discAmt,
+            label = label
+        )
+    }
+
+    // Sugerencias ("Agregá 1 más y pagás 2x1") sobre unidades restantes sin promo
+    val upsellHints = mutableListOf<PromotionUpsellHint>()
+    val leftoverUnits = units.filter { it.unitIndex !in consumedUnitIndices }
+    if (leftoverUnits.isNotEmpty()) {
+        for (promo in activePromos) {
+            if (!canUsePromoAgain(promo)) continue
+            when (promo.type) {
+                PromotionType.BUY_X_PAY_Y -> {
+                    val buyQ = promo.buyQuantity.coerceAtLeast(2)
+                    val payQ = promo.payQuantity.coerceIn(1, buyQ - 1)
+                    val matchingLeft = leftoverUnits.count { promo.matchesProduct(it.product) }
+                    val missing = buyQ - (matchingLeft % buyQ)
+                    if (matchingLeft > 0 && missing in 1..2 && missing < buyQ) {
+                        val badge = "${buyQ}x${payQ}"
+                        val msg = if (missing == 1) {
+                            "Agregá 1 más y pagás $badge"
+                        } else {
+                            "Agregá $missing más y pagás $badge"
+                        }
+                        upsellHints += PromotionUpsellHint(promo, missing, msg)
+                    }
+                }
+                PromotionType.SECOND_UNIT_DISCOUNT -> {
+                    val matchingLeft = leftoverUnits.count { promo.matchesProduct(it.product) }
+                    if (matchingLeft % 2 == 1) {
+                        val pct = kotlin.math.round(promo.secondUnitDiscountPercent).toInt().coerceIn(1, 99)
+                        upsellHints += PromotionUpsellHint(
+                            promo = promo,
+                            missingUnits = 1,
+                            message = "Agregá 1 más y llevás la 2da al $pct%"
+                        )
+                    }
+                }
+                PromotionType.QUANTITY_PRICE -> {
+                    val bundleQ = promo.buyQuantity.coerceAtLeast(2)
+                    val matchingLeft = leftoverUnits.count { promo.matchesProduct(it.product) }
+                    val missing = bundleQ - (matchingLeft % bundleQ)
+                    if (matchingLeft > 0 && missing in 1..2 && missing < bundleQ) {
+                        val priceLabel = formatCurrency(kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0))
+                        val msg = if (missing == 1) {
+                            "Agregá 1 más y pagás $bundleQ por $priceLabel"
+                        } else {
+                            "Agregá $missing más y pagás $bundleQ por $priceLabel"
+                        }
+                        upsellHints += PromotionUpsellHint(promo, missing, msg)
+                    }
+                }
+                PromotionType.COMBO -> Unit
+            }
+        }
+    }
+
+    // Evaluación de código de descuento respetando `allowDiscountCode` de promos y `allowStacking` del código
+    val discountEvaluation: DiscountEvaluationResult? = if (discountCodeInput.isNotBlank()) {
+        val normalized = normalizeDiscountCode(discountCodeInput)
+        if (normalized.isBlank()) {
+            DiscountEvaluationResult.Invalid("Ingresá un código de descuento.")
+        } else {
+            val matched = discountCodes.firstOrNull { normalizeDiscountCode(it.code) == normalized }
+            when {
+                matched == null -> DiscountEvaluationResult.Invalid("No encontramos el código $normalized en esta tienda.")
+                !matched.active -> DiscountEvaluationResult.Invalid("El código $normalized está desactivado.")
+                matched.startsAtMs > 0L && nowMs < matched.startsAtMs ->
+                    DiscountEvaluationResult.Invalid("El código $normalized recién entra en vigencia el ${formatShortDate(matched.startsAtMs)}.")
+                matched.endsAtMs > 0L && nowMs > matched.endsAtMs ->
+                    DiscountEvaluationResult.Invalid("El código $normalized venció el ${formatShortDate(matched.endsAtMs)}.")
+                matched.maxUses > 0 && matched.usedCount >= matched.maxUses ->
+                    DiscountEvaluationResult.Invalid("El código $normalized ya alcanzó su límite de usos (${matched.maxUses}).")
+                matched.minPurchase > 0.0 && subtotalAfterPromos + 0.005 < matched.minPurchase ->
+                    DiscountEvaluationResult.Invalid("Requiere compra mínima de ${formatCurrency(matched.minPurchase)}.")
+                else -> {
+                    val scoped = if (matched.scope == DiscountScopeType.SELECTED_PRODUCTS && matched.productIds.isNotEmpty()) {
+                        pricedLines.filter { it.line.product.id in matched.productIds }
+                    } else {
+                        pricedLines
+                    }
+                    if (scoped.isEmpty()) {
+                        DiscountEvaluationResult.Invalid("El código $normalized no aplica a los productos elegidos.")
+                    } else {
+                        val blockedOnlyByPromo = scoped.filter {
+                            it.appliedPromoIds.isNotEmpty() && !it.allowDiscountCodeByPromos
+                        }
+                        val eligible = scoped.filter { priced ->
+                            val promoBlocks = priced.appliedPromoIds.isNotEmpty() && !priced.allowDiscountCodeByPromos
+                            val offerBlocks = priced.usedProductOfferWithoutPromo && !matched.allowStacking
+                            !promoBlocks && !offerBlocks
+                        }
+                        if (eligible.isEmpty()) {
+                            val msg = if (blockedOnlyByPromo.isNotEmpty()) {
+                                "El código $normalized no se acumula con las promociones aplicadas."
+                            } else {
+                                "El código $normalized no se combina con productos que ya tienen oferta."
+                            }
+                            DiscountEvaluationResult.Invalid(msg)
+                        } else {
+                            val eligibleSub = eligible.sumOf { it.netSubtotalBeforeCode }.coerceAtLeast(0.0)
+                            if (eligibleSub <= 0.0) {
+                                DiscountEvaluationResult.Invalid("El subtotal elegible es $0.")
+                            } else {
+                                val rawDisc = when (matched.type) {
+                                    DiscountCodeType.PERCENT -> eligibleSub * (matched.value.coerceIn(0.0, 100.0) / 100.0)
+                                    DiscountCodeType.FIXED -> minOf(matched.value.coerceAtLeast(0.0), eligibleSub)
+                                }
+                                val roundedDisc = (kotlin.math.round(rawDisc * 100.0) / 100.0).coerceIn(0.0, subtotalAfterPromos)
+                                if (roundedDisc <= 0.0) {
+                                    DiscountEvaluationResult.Invalid("El código no genera descuento sobre esta compra.")
+                                } else {
+                                    val finalAfterCode = (kotlin.math.round((subtotalAfterPromos - roundedDisc) * 100.0) / 100.0).coerceAtLeast(0.0)
+                                    DiscountEvaluationResult.Applied(
+                                        discountCode = matched,
+                                        discountAmount = roundedDisc,
+                                        finalTotal = finalAfterCode,
+                                        eligibleSubtotal = eligibleSub
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else null
+
+    val appliedCode = (discountEvaluation as? DiscountEvaluationResult.Applied)?.discountCode?.let {
+        normalizeDiscountCode(it.code)
+    }.orEmpty()
+    val codeDiscountAmount = (discountEvaluation as? DiscountEvaluationResult.Applied)?.discountAmount ?: 0.0
+    val finalTotal = (discountEvaluation as? DiscountEvaluationResult.Applied)?.finalTotal ?: subtotalAfterPromos
+
+    return CartPricingSummary(
+        lines = pricedLines,
+        prePromoSubtotal = prePromoSubtotal,
+        promoDiscountTotal = promoDiscountTotal,
+        subtotalAfterPromos = subtotalAfterPromos,
+        appliedPromotions = appliedPromotions,
+        upsellHints = upsellHints.distinctBy { it.promo.id }.take(2),
+        discountEvaluation = discountEvaluation,
+        appliedDiscountCode = appliedCode,
+        codeDiscountAmount = codeDiscountAmount,
+        finalTotal = finalTotal,
+        appliedPromoUsageCounts = promoUsesThisCart
+    )
+}
+
+/**
+ * Calcula la comisión del vendedor prorrateada por descuentos de promociones y códigos.
+ */
+fun computeProratedSellerProfit(pricing: CartPricingSummary): Double {
+    val rawSellerProfit = pricing.lines.sumOf { it.line.sellerProfitSubtotal }.coerceAtLeast(0.0)
+    if (rawSellerProfit <= 0.0) return 0.0
+    val preTotal = pricing.prePromoSubtotal.coerceAtLeast(0.0)
+    if (preTotal <= 0.01) return rawSellerProfit
+    if (pricing.promoDiscountTotal <= 0.01 && pricing.codeDiscountAmount <= 0.01) {
+        return (kotlin.math.round(rawSellerProfit * 100.0) / 100.0).coerceAtLeast(0.0)
+    }
+    val codeRatio = if (pricing.subtotalAfterPromos > 0.01 && pricing.codeDiscountAmount > 0.01) {
+        (pricing.finalTotal / pricing.subtotalAfterPromos).coerceIn(0.0, 1.0)
+    } else 1.0
+    val proratedSum = pricing.lines.sumOf { priced ->
+        val rawLineProfit = priced.line.sellerProfitSubtotal.coerceAtLeast(0.0)
+        val promoRatio = if (priced.prePromoSubtotal > 0.01) {
+            (priced.netSubtotalBeforeCode / priced.prePromoSubtotal).coerceIn(0.0, 1.0)
+        } else 1.0
+        rawLineProfit * promoRatio * codeRatio
+    }
+    return (kotlin.math.round(proratedSum * 100.0) / 100.0).coerceAtLeast(0.0)
+}
+
+data class SaleLineReturnSummary(
+    val lineIndex: Int,
+    val line: SaleReceiptLine,
+    val returnQuantity: Int,
+    val refundAmount: Double,
+    val sellerProfitDelta: Double
+)
+
+data class SaleReturnCalculation(
+    val lineSummaries: List<SaleLineReturnSummary>,
+    val totalRefundAmount: Double,
+    val totalSellerProfitDelta: Double,
+    val remainingTotalAmount: Double,
+    val remainingSellerProfit: Double,
+    val remainingLines: List<SaleReceiptLine>,
+    val isFullReturn: Boolean
+)
+
+/**
+ * Calcula el reintegro prorrateado por línea en devoluciones parciales o totales,
+ * respetando el `promoDiscount` guardado en cada `SaleReceiptLine` y cualquier
+ * descuento adicional por código en la venta.
+ */
+fun computeProratedSaleReturn(
+    sale: KazitaSale,
+    returnedQtyByLineIndex: Map<Int, Int>
+): SaleReturnCalculation {
+    val resolvedLines = sale.resolvedLineItems()
+    val linesSubtotal = resolvedLines.sumOf { it.subtotal.coerceAtLeast(0.0) }.coerceAtLeast(0.0)
+    val effectiveSaleNet = if (sale.discountAmount > 0.01 && linesSubtotal > 0.01) {
+        (linesSubtotal - sale.discountAmount).coerceAtLeast(0.0)
+    } else {
+        sale.totalAmount.coerceAtLeast(0.0)
+    }
+    val saleCodeRatio = if (linesSubtotal > 0.01) {
+        (effectiveSaleNet / linesSubtotal).coerceIn(0.0, 1.0)
+    } else 1.0
+
+    val summaries = mutableListOf<SaleLineReturnSummary>()
+    val nextLines = mutableListOf<SaleReceiptLine>()
+    var refundSum = 0.0
+    var profitDeltaSum = 0.0
+    var allReturned = resolvedLines.isNotEmpty()
+
+    resolvedLines.forEachIndexed { idx, line ->
+        val origQty = line.quantity.coerceAtLeast(1)
+        val reqReturn = (returnedQtyByLineIndex[idx] ?: 0).coerceIn(0, origQty)
+        val linePaidTotal = (line.subtotal.coerceAtLeast(0.0) * saleCodeRatio).coerceAtLeast(0.0)
+        val lineWeightShare = if (linesSubtotal > 0.01) {
+            (line.subtotal.coerceAtLeast(0.0) / linesSubtotal).coerceIn(0.0, 1.0)
+        } else 0.0
+        val lineCommissionTotal = sale.sellerProfitEarned.coerceAtLeast(0.0) * lineWeightShare
+
+        val refundForLine = if (reqReturn > 0) {
+            val rawRef = linePaidTotal * (reqReturn.toDouble() / origQty.toDouble())
+            if (line.promoDiscount > 0.01 || sale.promoDiscountAmount > 0.01) {
+                kotlin.math.round(rawRef)
+            } else {
+                kotlin.math.round(rawRef * 100.0) / 100.0
+            }
+        } else 0.0
+        val profitDelta = if (reqReturn > 0) {
+            kotlin.math.round((lineCommissionTotal * (reqReturn.toDouble() / origQty.toDouble())) * 100.0) / 100.0
+        } else 0.0
+
+        if (reqReturn > 0) {
+            summaries += SaleLineReturnSummary(
+                lineIndex = idx,
+                line = line,
+                returnQuantity = reqReturn,
+                refundAmount = refundForLine,
+                sellerProfitDelta = profitDelta
+            )
+            refundSum += refundForLine
+            profitDeltaSum += profitDelta
+        }
+
+        val remQty = origQty - reqReturn
+        if (remQty > 0) {
+            allReturned = false
+            val remRatio = remQty.toDouble() / origQty.toDouble()
+            val nextPromoDisc = if (line.promoDiscount > 0.01) {
+                kotlin.math.round(line.promoDiscount * remRatio)
+            } else 0.0
+            val nextSub = if (line.promoDiscount > 0.01) {
+                kotlin.math.round((line.subtotal * remRatio).coerceAtLeast(0.0))
+            } else {
+                kotlin.math.round((line.subtotal * remRatio) * 100.0) / 100.0
+            }
+            nextLines += line.copy(
+                quantity = remQty,
+                subtotal = nextSub,
+                promoDiscount = nextPromoDisc
+            )
+        }
+    }
+
+    val safeRefund = minOf(refundSum, sale.totalAmount.coerceAtLeast(0.0))
+    val remTotal = (sale.totalAmount.coerceAtLeast(0.0) - safeRefund).coerceAtLeast(0.0)
+    val remProfit = (sale.sellerProfitEarned.coerceAtLeast(0.0) - profitDeltaSum).coerceAtLeast(0.0)
+    return SaleReturnCalculation(
+        lineSummaries = summaries,
+        totalRefundAmount = safeRefund,
+        totalSellerProfitDelta = profitDeltaSum,
+        remainingTotalAmount = if (allReturned) 0.0 else remTotal,
+        remainingSellerProfit = if (allReturned) 0.0 else remProfit,
+        remainingLines = nextLines,
+        isFullReturn = allReturned
     )
 }
 
@@ -2845,12 +3767,19 @@ fun buildSocialPostWhatsappText(
     showPrices: Boolean = true,
     promoCodeNote: String = "",
     offerOverrides: Map<String, ProductOffer> = emptyMap(),
+    featuredPromotion: KazitaPromotion? = null,
+    allProductsForPromo: List<KazitaProduct> = emptyList(),
     nowMs: Long = System.currentTimeMillis()
 ): String {
     val cleanStore = storeName.trim().ifBlank { "Kazita" }
     val cleanUrl = catalogUrl.trim()
     val sb = StringBuilder()
     sb.append("¡Hola! 😊 Mirá lo que tenemos en *").append(cleanStore).append("*:\n")
+    if (featuredPromotion != null) {
+        sb.append("🔥 *").append(featuredPromotion.shortBadgeLabel()).append("*: ")
+            .append(featuredPromotion.name.trim().ifBlank { featuredPromotion.ruleSummary(allProductsForPromo.ifEmpty { products }) })
+            .append(" (").append(featuredPromotion.ruleSummary(allProductsForPromo.ifEmpty { products })).append(")\n")
+    }
     products.take(MAX_SOCIAL_POST_PRODUCTS).forEach { prod ->
         val eff = prod.resolveEffectivePriceWithOverride(offerOverrides[prod.id], nowMs)
         sb.append("• ").append(prod.name.trim())
@@ -5840,6 +6769,7 @@ fun parseWhatsappCatalogOrder(
     clients: List<StoreClient>,
     discountCodes: List<DiscountCode>,
     currentStoreCode: String = "",
+    promotions: List<KazitaPromotion> = emptyList(),
     nowMs: Long = System.currentTimeMillis()
 ): WhatsappParsedOrder {
     val allLines = rawText.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -5881,7 +6811,19 @@ fun parseWhatsappCatalogOrder(
                             val pid = itemMatch.groupValues[1].trim()
                             val qty = itemMatch.groupValues[2].toIntOrNull()?.coerceIn(1, 9999) ?: 1
                             if (pid.isNotBlank()) {
-                                refPairs += pid to qty
+                                val comboPromo = if (pid.startsWith("combo_")) {
+                                    val cid = pid.removePrefix("combo_")
+                                    promotions.firstOrNull { it.type == PromotionType.COMBO && it.id == cid }
+                                } else null
+                                if (comboPromo != null && comboPromo.comboItems.isNotEmpty()) {
+                                    comboPromo.comboItems.forEach { ci ->
+                                        if (ci.productId.isNotBlank() && ci.quantity > 0) {
+                                            refPairs += ci.productId to (ci.quantity * qty)
+                                        }
+                                    }
+                                } else {
+                                    refPairs += pid to qty
+                                }
                             }
                         }
                     }
@@ -6084,6 +7026,622 @@ fun buildWhatsappOrderReplyMessage(
     val greeting = if (cleanClient.isNotBlank()) "¡Perfecto $cleanClient!" else "¡Perfecto!"
     return "$greeting Tu pedido: $cleanItems. Total $totalFormatted. ¿Te lo preparo? Te paso el alias para la seña."
 }
+
+// ---------------------------------------------------------------------------
+// Devoluciones y cambios + Liquidación de comisiones (Plan Spark)
+// ---------------------------------------------------------------------------
+
+enum class KazitaReturnReason(val label: String) {
+    TALLE("Talle"),
+    FALLA("Falla"),
+    ARREPENTIMIENTO("Arrepentimiento"),
+    OTRO("Otro");
+
+    companion object {
+        fun fromRaw(raw: String?): KazitaReturnReason =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true) } ?: TALLE
+    }
+}
+
+enum class KazitaReturnResolution(val label: String) {
+    REEMBOLSO("Reembolso"),
+    SALDO_A_FAVOR("Saldo a favor"),
+    CAMBIO("Cambio por otro producto");
+
+    companion object {
+        fun fromRaw(raw: String?): KazitaReturnResolution =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) || it.label.equals(raw, ignoreCase = true) } ?: REEMBOLSO
+    }
+}
+
+enum class KazitaReturnStatus(val label: String) {
+    NINGUNA("Sin devoluciones"),
+    PARCIAL("Devolución parcial"),
+    TOTAL("Devuelta total");
+
+    companion object {
+        fun fromRaw(raw: String?): KazitaReturnStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: NINGUNA
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaReturnLine(
+    val lineIndex: Int = 0,
+    val productId: String = "",
+    val productName: String = "",
+    val quantity: Int = 1,
+    val unitPricePaid: Double = 0.0,
+    val paidSubtotal: Double = 0.0,
+    val commissionReversed: Double = 0.0,
+    val returnToStock: Boolean = true
+)
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaExchangeLine(
+    val productId: String = "",
+    val productName: String = "",
+    val quantity: Int = 1,
+    val unitPrice: Double = 0.0,
+    val subtotal: Double = unitPrice * quantity
+)
+
+@Keep
+@IgnoreExtraProperties
+data class KazitaReturn(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val saleId: String = "",
+    val saleReceiptCode: String = "",
+    val sellerId: String = "",
+    val sellerEmail: String = "",
+    val sellerName: String = "",
+    val clientId: String = "",
+    val clientName: String = "",
+    val clientPhone: String = "",
+    val lines: List<KazitaReturnLine> = emptyList(),
+    val exchangeLines: List<KazitaExchangeLine> = emptyList(),
+    val totalReturnedAmount: Double = 0.0,
+    val exchangeTotalAmount: Double = 0.0,
+    val netDifference: Double = 0.0,
+    val receivableReductionAmount: Double = 0.0,
+    val storeCreditGranted: Double = 0.0,
+    val cashRefundAmount: Double = 0.0,
+    val customerChargeAmount: Double = 0.0,
+    val resolutionRaw: String = KazitaReturnResolution.REEMBOLSO.name,
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val reasonRaw: String = KazitaReturnReason.TALLE.name,
+    val reasonNote: String = "",
+    val returnToStock: Boolean = true,
+    val commissionReversed: Double = 0.0,
+    val commissionPayoutId: String = "",
+    val commissionPaidAtMs: Long = 0L,
+    val exceededReturnWindow: Boolean = false,
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val resolution: KazitaReturnResolution get() = KazitaReturnResolution.fromRaw(resolutionRaw)
+    val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
+    val reason: KazitaReturnReason get() = KazitaReturnReason.fromRaw(reasonRaw)
+    val isCommissionSettled: Boolean get() = commissionPayoutId.isNotBlank()
+
+    fun shortReturnCode(): String {
+        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(createdAtMs.coerceAtLeast(1L)))
+        val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
+        return "D-$dateStamp-$suffix"
+    }
+}
+
+data class ResolvedSaleCommission(
+    val totalCommission: Double,
+    val isEstimated: Boolean,
+    val lineCommissions: List<Double>
+)
+
+fun resolveSaleCommission(
+    sale: KazitaSale,
+    products: List<KazitaProduct>
+): ResolvedSaleCommission {
+    val lines = sale.resolvedLineItems()
+    if (sale.hasCommissionSnapshot || sale.lineItems.any { it.commissionAmount > 0.001 } || sale.commissionTotal > 0.001) {
+        val lineAmounts = if (lines.isEmpty()) {
+            emptyList()
+        } else if (lines.any { it.commissionAmount > 0.001 }) {
+            lines.map { it.commissionAmount.coerceAtLeast(0.0) }
+        } else {
+            val totalWeight = lines.sumOf { it.subtotal.coerceAtLeast(0.0) }
+            val baseTotal = if (sale.hasCommissionSnapshot) sale.commissionTotal else sale.sellerProfitEarned
+            lines.map { line ->
+                val share = if (totalWeight > 0.01) line.subtotal.coerceAtLeast(0.0) / totalWeight else (1.0 / lines.size.coerceAtLeast(1))
+                kotlin.math.round((baseTotal.coerceAtLeast(0.0) * share) * 100.0) / 100.0
+            }
+        }
+        val total = if (sale.hasCommissionSnapshot) {
+            sale.commissionTotal.coerceAtLeast(0.0)
+        } else {
+            lineAmounts.sum().coerceAtLeast(sale.sellerProfitEarned.coerceAtLeast(0.0))
+        }
+        return ResolvedSaleCommission(
+            totalCommission = kotlin.math.round(total * 100.0) / 100.0,
+            isEstimated = !sale.hasCommissionSnapshot,
+            lineCommissions = lineAmounts
+        )
+    }
+
+    // Venta antigua sin snapshot explícito: se estima una vez con reglas actuales de producto
+    // prorrateando sobre el precio final después de promociones y códigos.
+    val byId = products.associateBy { it.id }
+    val linesSubtotal = lines.sumOf { it.subtotal.coerceAtLeast(0.0) }
+    val codeRatio = if (linesSubtotal > 0.01 && sale.totalAmount < linesSubtotal - 0.01) {
+        (sale.totalAmount.coerceAtLeast(0.0) / linesSubtotal).coerceIn(0.0, 1.0)
+    } else 1.0
+
+    val rawLineComms = lines.map { line ->
+        val prod = if (line.productId.isNotBlank()) byId[line.productId]
+        else products.firstOrNull { it.name.equals(line.productName, ignoreCase = true) }
+        val perUnit = prod?.effectiveSellerProfitPerUnit()?.coerceAtLeast(0.0) ?: 0.0
+        val preSub = (line.unitPrice.coerceAtLeast(0.0) * line.quantity.coerceAtLeast(1))
+        val promoRatio = if (preSub > 0.01 && line.promoDiscount > 0.01) {
+            (line.subtotal.coerceAtLeast(0.0) / preSub).coerceIn(0.0, 1.0)
+        } else 1.0
+        val rawComm = perUnit * line.quantity.coerceAtLeast(1) * promoRatio * codeRatio
+        kotlin.math.round(rawComm * 100.0) / 100.0
+    }
+    val computedTotal = kotlin.math.round(rawLineComms.sum() * 100.0) / 100.0
+    if (computedTotal > 0.005 || sale.sellerProfitEarned <= 0.005) {
+        return ResolvedSaleCommission(
+            totalCommission = computedTotal,
+            isEstimated = true,
+            lineCommissions = rawLineComms
+        )
+    }
+    val fallbackTotal = sale.sellerProfitEarned.coerceAtLeast(0.0)
+    val fallbackLines = if (lines.isEmpty()) emptyList() else lines.map { line ->
+        val share = if (linesSubtotal > 0.01) line.subtotal.coerceAtLeast(0.0) / linesSubtotal else (1.0 / lines.size)
+        kotlin.math.round((fallbackTotal * share) * 100.0) / 100.0
+    }
+    return ResolvedSaleCommission(
+        totalCommission = kotlin.math.round(fallbackTotal * 100.0) / 100.0,
+        isEstimated = true,
+        lineCommissions = fallbackLines
+    )
+}
+
+data class SaleReturnOrExchangeLineCalc(
+    val lineIndex: Int,
+    val originalLine: SaleReceiptLine,
+    val returnQuantity: Int,
+    val paidAmountForReturnedQty: Double,
+    val commissionReversed: Double,
+    val returnToStock: Boolean
+)
+
+data class SaleReturnOrExchangeCalculation(
+    val lineCalcs: List<SaleReturnOrExchangeLineCalc>,
+    val exchangeLines: List<KazitaExchangeLine>,
+    val updatedSaleLines: List<SaleReceiptLine>,
+    val totalReturnedAmount: Double,
+    val exchangeTotalAmount: Double,
+    val receivableReductionAmount: Double,
+    val cashRefundAmount: Double,
+    val storeCreditGranted: Double,
+    val customerChargeAmount: Double,
+    val netDifference: Double,
+    val totalCommissionReversed: Double,
+    val nextSaleReturnedTotal: Double,
+    val nextSaleReturnStatus: KazitaReturnStatus,
+    val nextSaleBalancePending: Double,
+    val nextSalePaymentStatus: SalePaymentStatus,
+    val daysSinceSale: Int,
+    val exceededReturnWindow: Boolean
+)
+
+fun computeSaleReturnOrExchange(
+    sale: KazitaSale,
+    products: List<KazitaProduct>,
+    returnedQtyByLineIndex: Map<Int, Int>,
+    returnToStockByLineIndex: Map<Int, Boolean>,
+    resolution: KazitaReturnResolution,
+    exchangeLines: List<KazitaExchangeLine> = emptyList(),
+    returnWindowDays: Int = 30,
+    nowMs: Long = System.currentTimeMillis()
+): SaleReturnOrExchangeCalculation {
+    val lines = sale.resolvedLineItems()
+    val resolvedComm = resolveSaleCommission(sale, products)
+    val linesSubtotal = lines.sumOf { it.subtotal.coerceAtLeast(0.0) }.coerceAtLeast(0.0)
+    val codeRatio = if (linesSubtotal > 0.01 && sale.discountAmount > 0.01) {
+        ((linesSubtotal - sale.discountAmount).coerceAtLeast(0.0) / linesSubtotal).coerceIn(0.0, 1.0)
+    } else if (linesSubtotal > 0.01 && sale.totalAmount < linesSubtotal - 0.01) {
+        (sale.totalAmount.coerceAtLeast(0.0) / linesSubtotal).coerceIn(0.0, 1.0)
+    } else 1.0
+
+    val updatedLines = mutableListOf<SaleReceiptLine>()
+    val calcs = mutableListOf<SaleReturnOrExchangeLineCalc>()
+    var rawReturnedSum = 0.0
+    var rawCommRevSum = 0.0
+    var allLinesFullyReturned = lines.isNotEmpty()
+
+    lines.forEachIndexed { idx, line ->
+        val origQty = line.quantity.coerceAtLeast(1)
+        val alreadyRet = line.returnedQuantity.coerceIn(0, origQty)
+        val maxReturnable = (origQty - alreadyRet).coerceAtLeast(0)
+        val reqQty = (returnedQtyByLineIndex[idx] ?: 0).coerceIn(0, maxReturnable)
+        val nextReturnedQty = (alreadyRet + reqQty).coerceIn(0, origQty)
+        if (nextReturnedQty < origQty) {
+            allLinesFullyReturned = false
+        }
+        updatedLines += line.copy(returnedQuantity = nextReturnedQty)
+
+        if (reqQty > 0) {
+            val linePaidTotal = (line.subtotal.coerceAtLeast(0.0) * codeRatio).coerceAtLeast(0.0)
+            val paidForQty = if (nextReturnedQty == origQty && alreadyRet == 0) {
+                kotlin.math.round(linePaidTotal)
+            } else {
+                val unitPaid = linePaidTotal / origQty.toDouble()
+                kotlin.math.round(unitPaid * reqQty.toDouble())
+            }
+            val lineCommTotal = resolvedComm.lineCommissions.getOrElse(idx) { 0.0 }.coerceAtLeast(0.0)
+            val commRev = kotlin.math.round((lineCommTotal * (reqQty.toDouble() / origQty.toDouble())) * 100.0) / 100.0
+            val toStock = returnToStockByLineIndex[idx] ?: true
+            calcs += SaleReturnOrExchangeLineCalc(
+                lineIndex = idx,
+                originalLine = line,
+                returnQuantity = reqQty,
+                paidAmountForReturnedQty = paidForQty.coerceAtLeast(0.0),
+                commissionReversed = commRev.coerceAtLeast(0.0),
+                returnToStock = toStock
+            )
+            rawReturnedSum += paidForQty.coerceAtLeast(0.0)
+            rawCommRevSum += commRev.coerceAtLeast(0.0)
+        }
+    }
+
+    val remainingReturnableSaleCap = (sale.totalAmount.coerceAtLeast(0.0) - sale.returnedTotal.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+    val totalReturnedAmount = if (calcs.isEmpty()) {
+        0.0
+    } else if (allLinesFullyReturned) {
+        remainingReturnableSaleCap
+    } else {
+        minOf(kotlin.math.round(rawReturnedSum), remainingReturnableSaleCap).coerceAtLeast(0.0)
+    }
+
+    val cleanExchange = exchangeLines.filter { it.productId.isNotBlank() && it.quantity > 0 }.map { ex ->
+        val safeSub = kotlin.math.round(ex.unitPrice.coerceAtLeast(0.0) * ex.quantity.coerceAtLeast(1))
+        ex.copy(subtotal = safeSub)
+    }
+    val exchangeTotal = if (resolution == KazitaReturnResolution.CAMBIO) {
+        cleanExchange.sumOf { it.subtotal.coerceAtLeast(0.0) }
+    } else 0.0
+
+    val pendingSaleDebt = sale.resolvedBalancePending().coerceAtLeast(0.0)
+    var receivableReduction = 0.0
+    var cashRefund = 0.0
+    var storeCredit = 0.0
+    var customerCharge = 0.0
+
+    when (resolution) {
+        KazitaReturnResolution.REEMBOLSO -> {
+            receivableReduction = minOf(pendingSaleDebt, totalReturnedAmount)
+            cashRefund = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
+        }
+        KazitaReturnResolution.SALDO_A_FAVOR -> {
+            receivableReduction = minOf(pendingSaleDebt, totalReturnedAmount)
+            storeCredit = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
+        }
+        KazitaReturnResolution.CAMBIO -> {
+            val diff = exchangeTotal - totalReturnedAmount
+            if (diff >= 0.0) {
+                customerCharge = diff
+            } else {
+                val netCredit = -diff
+                receivableReduction = minOf(pendingSaleDebt, netCredit)
+                cashRefund = (netCredit - receivableReduction).coerceAtLeast(0.0)
+            }
+        }
+    }
+
+    val nextSaleReturnedTotal = minOf(
+        sale.totalAmount.coerceAtLeast(0.0),
+        sale.returnedTotal.coerceAtLeast(0.0) + totalReturnedAmount
+    )
+    val nextReturnStatus = when {
+        calcs.isEmpty() && sale.returnedTotal <= 0.01 -> KazitaReturnStatus.NINGUNA
+        allLinesFullyReturned || nextSaleReturnedTotal >= sale.totalAmount - 0.01 -> KazitaReturnStatus.TOTAL
+        else -> KazitaReturnStatus.PARCIAL
+    }
+    val nextPending = (pendingSaleDebt - receivableReduction).coerceAtLeast(0.0)
+    val curPaid = sale.resolvedAmountPaid()
+    val nextPayStatus = when {
+        nextPending <= 0.01 -> SalePaymentStatus.PAGADA
+        curPaid > 0.01 -> SalePaymentStatus.PARCIAL
+        else -> SalePaymentStatus.PENDIENTE
+    }
+    val daysSince = ((nowMs - sale.createdAtMs).coerceAtLeast(0L) / MILLIS_PER_DAY).toInt()
+    val safeWindow = returnWindowDays.coerceIn(1, 365)
+
+    return SaleReturnOrExchangeCalculation(
+        lineCalcs = calcs,
+        exchangeLines = cleanExchange,
+        updatedSaleLines = updatedLines,
+        totalReturnedAmount = totalReturnedAmount,
+        exchangeTotalAmount = exchangeTotal,
+        receivableReductionAmount = receivableReduction,
+        cashRefundAmount = cashRefund,
+        storeCreditGranted = storeCredit,
+        customerChargeAmount = customerCharge,
+        netDifference = exchangeTotal - totalReturnedAmount,
+        totalCommissionReversed = kotlin.math.round(rawCommRevSum * 100.0) / 100.0,
+        nextSaleReturnedTotal = nextSaleReturnedTotal,
+        nextSaleReturnStatus = nextReturnStatus,
+        nextSaleBalancePending = nextPending,
+        nextSalePaymentStatus = nextPayStatus,
+        daysSinceSale = daysSince,
+        exceededReturnWindow = daysSince > safeWindow
+    )
+}
+
+/**
+ * Comprobante de devolución o cambio para WhatsApp.
+ * Nunca expone costos de tienda, márgenes ni ganancias internas.
+ */
+fun buildReturnReceiptWhatsappText(
+    returnRecord: KazitaReturn,
+    storeName: String
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val sb = StringBuilder()
+    sb.append("🧾 *Comprobante de ").append(
+        if (returnRecord.resolution == KazitaReturnResolution.CAMBIO) "cambio" else "devolución"
+    ).append(" — $cleanStore*\n")
+    sb.append("N° ${returnRecord.shortReturnCode()} • Venta ${returnRecord.saleReceiptCode}\n")
+    if (returnRecord.clientName.isNotBlank()) {
+        sb.append("Cliente: ${returnRecord.clientName.trim()}\n")
+    }
+    sb.append("Motivo: ${returnRecord.reason.label}\n")
+    sb.append("\n*Devuelto:*\n")
+    returnRecord.lines.forEach { line ->
+        sb.append("• ${line.quantity} x ${line.productName} (${formatCurrency(line.paidSubtotal)})\n")
+    }
+    if (returnRecord.exchangeLines.isNotEmpty()) {
+        sb.append("\n*Se lleva:*\n")
+        returnRecord.exchangeLines.forEach { ex ->
+            sb.append("• ${ex.quantity} x ${ex.productName} (${formatCurrency(ex.subtotal)})\n")
+        }
+    }
+    sb.append("\nResolución: *${returnRecord.resolution.label}*\n")
+    if (returnRecord.receivableReductionAmount > 0.01) {
+        sb.append("Descontado de saldo a cuenta: ${formatCurrency(returnRecord.receivableReductionAmount)}\n")
+    }
+    if (returnRecord.cashRefundAmount > 0.01) {
+        sb.append("Reembolso (${returnRecord.paymentMethod.label}): *${formatCurrency(returnRecord.cashRefundAmount)}*\n")
+    }
+    if (returnRecord.storeCreditGranted > 0.01) {
+        sb.append("Saldo a favor acreditado: *${formatCurrency(returnRecord.storeCreditGranted)}*\n")
+    }
+    if (returnRecord.customerChargeAmount > 0.01) {
+        sb.append("Diferencia abonada (${returnRecord.paymentMethod.label}): *${formatCurrency(returnRecord.customerChargeAmount)}*\n")
+    }
+    return sb.toString().trim()
+}
+
+// ---------------------------------------------------------------------------
+// Liquidación de comisiones
+// ---------------------------------------------------------------------------
+
+enum class CommissionPeriodOption(val label: String) {
+    WEEK("Semana"),
+    MONTH("Mes"),
+    CUSTOM("Personalizado")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CommissionPayout(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val sellerId: String = "",
+    val sellerEmail: String = "",
+    val sellerName: String = "",
+    val periodStartMs: Long = 0L,
+    val periodEndMs: Long = 0L,
+    val periodLabel: String = "",
+    val saleIds: List<String> = emptyList(),
+    val returnIds: List<String> = emptyList(),
+    val grossCommission: Double = 0.0,
+    val returnsDeduction: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val paymentMethodRaw: String = SalePaymentMethod.EFECTIVO.name,
+    val note: String = "",
+    val paidAtMs: Long = System.currentTimeMillis(),
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    val createdAtMs: Long = paidAtMs,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
+
+    fun shortPayoutCode(): String {
+        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(paidAtMs.coerceAtLeast(1L)))
+        val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
+        return "LC-$dateStamp-$suffix"
+    }
+}
+
+sealed interface SellerCommissionEntry {
+    val id: String
+    val dateMs: Long
+    val signedCommission: Double
+
+    data class SaleEntry(
+        val sale: KazitaSale,
+        val commissionAmount: Double,
+        val isEstimated: Boolean
+    ) : SellerCommissionEntry {
+        override val id: String get() = sale.id
+        override val dateMs: Long get() = sale.createdAtMs
+        override val signedCommission: Double get() = commissionAmount
+    }
+
+    data class ReturnEntry(
+        val returnRecord: KazitaReturn,
+        val reversedAmount: Double
+    ) : SellerCommissionEntry {
+        override val id: String get() = returnRecord.id
+        override val dateMs: Long get() = returnRecord.createdAtMs
+        override val signedCommission: Double get() = -reversedAmount
+    }
+}
+
+data class SellerCommissionSettlementSummary(
+    val sellerEmail: String,
+    val sellerName: String,
+    val entries: List<SellerCommissionEntry>,
+    val unsettledSales: List<SellerCommissionEntry.SaleEntry>,
+    val unsettledReturns: List<SellerCommissionEntry.ReturnEntry>,
+    val grossCommission: Double,
+    val returnsDeduction: Double,
+    val netToPay: Double,
+    val hasEstimatedLegacySales: Boolean
+)
+
+fun commissionPeriodRangeMs(
+    option: CommissionPeriodOption,
+    customStartMs: Long = 0L,
+    customEndMs: Long = 0L,
+    nowMs: Long = System.currentTimeMillis()
+): Pair<Long, Long> {
+    return when (option) {
+        CommissionPeriodOption.WEEK -> closingPeriodRangeMs(ClosingPeriod.WEEK, nowMs)
+        CommissionPeriodOption.MONTH -> closingPeriodRangeMs(ClosingPeriod.MONTH, nowMs)
+        CommissionPeriodOption.CUSTOM -> {
+            val s = if (customStartMs > 0L) customStartMs else (nowMs - 30L * MILLIS_PER_DAY)
+            val e = if (customEndMs >= s) customEndMs else nowMs
+            s to e
+        }
+    }
+}
+
+fun computeSellerCommissionSettlement(
+    sellerEmail: String,
+    sellerName: String,
+    sellerId: String = "",
+    sales: List<KazitaSale>,
+    returns: List<KazitaReturn>,
+    products: List<KazitaProduct>,
+    startMs: Long,
+    endMs: Long,
+    payouts: List<CommissionPayout> = emptyList()
+): SellerCommissionSettlementSummary {
+    val cleanEmail = normalizeGoogleEmail(sellerEmail)
+    val settledSaleIds = payouts.flatMap { it.saleIds }.toSet()
+    val settledReturnIds = payouts.flatMap { it.returnIds }.toSet()
+    val matchesSeller: (String, String) -> Boolean = { docEmail, docId ->
+        (cleanEmail.isNotBlank() && normalizeGoogleEmail(docEmail) == cleanEmail) ||
+            (sellerId.isNotBlank() && docId == sellerId)
+    }
+
+    val unsettledSales = sales
+        .filter { sale ->
+            !sale.isCommissionSettled() &&
+                sale.id !in settledSaleIds &&
+                sale.createdAtMs in startMs..endMs &&
+                matchesSeller(sale.sellerEmail, sale.sellerId)
+        }
+        .mapNotNull { sale ->
+            val resolved = resolveSaleCommission(sale, products)
+            if (resolved.totalCommission > 0.005) {
+                SellerCommissionEntry.SaleEntry(
+                    sale = sale,
+                    commissionAmount = resolved.totalCommission,
+                    isEstimated = resolved.isEstimated
+                )
+            } else null
+        }
+
+    val unsettledReturns = returns
+        .filter { ret ->
+            !ret.isCommissionSettled &&
+                ret.id !in settledReturnIds &&
+                ret.commissionReversed > 0.005 &&
+                ret.createdAtMs in startMs..endMs &&
+                matchesSeller(ret.sellerEmail, ret.sellerId)
+        }
+        .map { ret ->
+            SellerCommissionEntry.ReturnEntry(
+                returnRecord = ret,
+                reversedAmount = kotlin.math.round(ret.commissionReversed * 100.0) / 100.0
+            )
+        }
+
+    val gross = kotlin.math.round(unsettledSales.sumOf { it.commissionAmount } * 100.0) / 100.0
+    val deduction = kotlin.math.round(unsettledReturns.sumOf { it.reversedAmount } * 100.0) / 100.0
+    val net = kotlin.math.round((gross - deduction) * 100.0) / 100.0
+    val entries = (unsettledSales + unsettledReturns).sortedByDescending { it.dateMs }
+
+    return SellerCommissionSettlementSummary(
+        sellerEmail = cleanEmail,
+        sellerName = sanitizeMemberDisplayName(sellerName, fallback = cleanEmail.substringBefore("@").ifBlank { "Equipo" }),
+        entries = entries,
+        unsettledSales = unsettledSales,
+        unsettledReturns = unsettledReturns,
+        grossCommission = gross,
+        returnsDeduction = deduction,
+        netToPay = net,
+        hasEstimatedLegacySales = unsettledSales.any { it.isEstimated }
+    )
+}
+
+/**
+ * Recibo de liquidación de comisiones para WhatsApp.
+ * Solo incluye las ventas/devoluciones de la liquidación, el neto abonado y la firma de la tienda.
+ * Nunca expone costos ni ganancias de la tienda.
+ */
+fun buildCommissionPayoutWhatsappText(
+    payout: CommissionPayout,
+    storeName: String,
+    settledSales: List<KazitaSale>,
+    settledReturns: List<KazitaReturn>
+): String {
+    val cleanStore = storeName.trim().ifBlank { "Kazita" }
+    val cleanSeller = sanitizeMemberDisplayName(payout.sellerName, fallback = payout.sellerEmail.substringBefore("@"))
+    val sb = StringBuilder()
+    sb.append("💸 *Recibo de comisiones — $cleanStore*\n")
+    sb.append("Comprobante: ${payout.shortPayoutCode()} • ${formatDateTimeShort(payout.paidAtMs)}\n")
+    sb.append("Vendedor/a: *$cleanSeller*\n")
+    if (payout.periodLabel.isNotBlank()) {
+        sb.append("Período: ${payout.periodLabel}\n")
+    }
+    if (settledSales.isNotEmpty()) {
+        sb.append("\n*Ventas incluidas (${settledSales.size}):*\n")
+        settledSales.take(25).forEach { s ->
+            val comm = if (s.hasCommissionSnapshot) s.commissionTotal else s.sellerProfitEarned
+            sb.append("• ${s.shortReceiptCode()} (${formatShortDate(s.createdAtMs)}): +${formatCurrency(comm)}\n")
+        }
+    }
+    if (settledReturns.isNotEmpty()) {
+        sb.append("\n*Devoluciones descontadas (${settledReturns.size}):*\n")
+        settledReturns.take(15).forEach { r ->
+            sb.append("• ${r.shortReturnCode()} (${r.saleReceiptCode}): −${formatCurrency(r.commissionReversed)}\n")
+        }
+    }
+    sb.append("\nComisión bruta: ${formatCurrency(payout.grossCommission)}\n")
+    if (payout.returnsDeduction > 0.01) {
+        sb.append("Descuentos por devoluciones: −${formatCurrency(payout.returnsDeduction)}\n")
+    }
+    sb.append("*Neto pagado (${payout.paymentMethod.label}): ${formatCurrency(payout.netAmount)}*\n")
+    if (payout.note.isNotBlank()) {
+        sb.append("Nota: ${payout.note.trim()}\n")
+    }
+    sb.append("Firma de conformidad: $cleanStore")
+    return sb.toString().trim()
+}
+
 
 
 

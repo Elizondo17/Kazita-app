@@ -9,11 +9,18 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.data.model.CommissionPayout
+import com.example.data.model.KazitaReturn
+import com.example.data.model.KazitaReturnResolution
 import com.example.data.model.KazitaSale
+import com.example.data.model.buildCommissionPayoutWhatsappText
+import com.example.data.model.buildReturnReceiptWhatsappText
 import com.example.data.model.buildSaleReceiptWhatsappText
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
+import com.example.data.model.formatShortDate
+import com.example.data.model.sanitizeMemberDisplayName
 import java.io.File
 import java.io.FileOutputStream
 
@@ -47,13 +54,14 @@ object SaleReceiptGenerator {
         val pendingBalance = sale.resolvedBalancePending()
         val paidAmount = sale.resolvedAmountPaid()
 
-        val rowHeight = 28f
+        val rowHeight = 30f
         val extraClientHeight = if (sale.clientName.isNotBlank()) 20f else 0f
+        val extraPromoHeight = if (sale.promoDiscountAmount > 0.01) 18f else 0f
         val extraDiscountHeight = if (sale.discountAmount > 0.01) 18f else 0f
         val extraPendingHeight = if (pendingBalance > 0.01) 42f else 0f
-        val calculatedHeight = (306f + extraClientHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
+        val calculatedHeight = (306f + extraClientHeight + extraPromoHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
             .toInt()
-            .coerceIn(390, 1420)
+            .coerceIn(390, 1460)
 
         val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#064E3B")
@@ -188,8 +196,13 @@ object SaleReceiptGenerator {
                         val subtotalText = if (line.subtotal > 0.0) formatCurrency(line.subtotal) else "-"
                         canvas.drawText(subtotalText, rightX, y, amountPaint)
                         if (line.unitPrice > 0.0) {
+                            val unitDetail = if (line.promoDiscount > 0.01) {
+                                "${formatCurrency(line.unitPrice)} c/u • Promo −${formatCurrency(line.promoDiscount)}"
+                            } else {
+                                "${formatCurrency(line.unitPrice)} c/u"
+                            }
                             canvas.drawText(
-                                "${formatCurrency(line.unitPrice)} c/u",
+                                ellipsizeText(unitDetail, labelPaint, contentWidth - 20f),
                                 MARGIN_H + 8f,
                                 y + 12f,
                                 labelPaint
@@ -200,13 +213,20 @@ object SaleReceiptGenerator {
                 }
 
                 y += 4f
+                val promoExtraBox = if (sale.promoDiscountAmount > 0.01) 18f else 0f
                 val discountExtraBox = if (sale.discountAmount > 0.01) 18f else 0f
-                val boxHeight = (if (pendingBalance > 0.01) 82f else 54f) + discountExtraBox
+                val boxHeight = (if (pendingBalance > 0.01) 82f else 54f) + promoExtraBox + discountExtraBox
                 val totalRect = RectF(MARGIN_H, y, rightX, y + boxHeight)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBoxPaint)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBorderPaint)
 
                 var innerY = y
+                if (sale.promoDiscountAmount > 0.01) {
+                    val promoTitle = sale.promoSummary.trim().ifBlank { "Promociones" }
+                    canvas.drawText(ellipsizeText("Promo ($promoTitle)", labelPaint, contentWidth - 105f), MARGIN_H + 12f, innerY + 18f, labelPaint)
+                    canvas.drawText("-${formatCurrency(sale.promoDiscountAmount)}", rightX - 12f, innerY + 18f, amountPaint)
+                    innerY += 18f
+                }
                 if (sale.discountAmount > 0.01) {
                     val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
                     canvas.drawText("Descuento ($codeLabel)", MARGIN_H + 12f, innerY + 18f, labelPaint)
@@ -283,6 +303,405 @@ object SaleReceiptGenerator {
         return outFile
     }
 
+    /**
+     * Comprobante PDF de devolución o cambio para el cliente (sin costos, ganancia ni comisiones).
+     */
+    fun generateReturnReceiptPdf(
+        context: Context,
+        returnRecord: KazitaReturn,
+        storeName: String,
+        kazitaBrandHidden: Boolean = false
+    ): File {
+        val outDir = File(context.cacheDir, "receipt_pdfs").apply { mkdirs() }
+        val shortCode = returnRecord.shortReturnCode()
+        val safeSuffix = shortCode.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "DEVOLUCION" }
+        val outFile = File(outDir, "devolucion_${safeSuffix}.pdf")
+        val cleanStore = storeName.trim().ifBlank { "Kazita" }
+        val titlePrefix = if (returnRecord.resolution == KazitaReturnResolution.CAMBIO) {
+            "Comprobante de cambio"
+        } else {
+            "Comprobante de devolución"
+        }
+
+        val lineCount = (returnRecord.lines.size + returnRecord.exchangeLines.size).coerceAtLeast(1)
+        val calculatedHeight = (330f + (lineCount * 24f)).toInt().coerceIn(400, 1460)
+
+        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#064E3B")
+            style = Paint.Style.FILL
+        }
+        val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D1FAE5")
+            textSize = 10.5f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475569")
+            textSize = 10.5f
+        }
+        val boldBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val amountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#ECFDF5")
+            style = Paint.Style.FILL
+        }
+        val boxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A7F3D0")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2E8F0")
+            strokeWidth = 1f
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 9.5f
+            textAlign = Paint.Align.CENTER
+        }
+
+        var wrotePdf = false
+        try {
+            val pdfDocument = PdfDocument()
+            try {
+                val page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, calculatedHeight, 1).create())
+                val canvas = page.canvas
+                val contentWidth = PAGE_WIDTH - (MARGIN_H * 2f)
+                val rightX = PAGE_WIDTH - MARGIN_H
+
+                var y = MARGIN_V
+                canvas.drawRoundRect(RectF(MARGIN_H, y, rightX, y + 64f), 10f, 10f, headerBgPaint)
+                canvas.drawText(
+                    ellipsizeText("$titlePrefix — $cleanStore", headerTitlePaint, contentWidth - 24f),
+                    MARGIN_H + 12f,
+                    y + 26f,
+                    headerTitlePaint
+                )
+                canvas.drawText(
+                    "$shortCode • Venta ${returnRecord.saleReceiptCode} • ${formatDateTimeShort(returnRecord.createdAtMs)}",
+                    MARGIN_H + 12f,
+                    y + 46f,
+                    headerSubPaint
+                )
+                y += 82f
+
+                if (returnRecord.clientName.isNotBlank()) {
+                    canvas.drawText(ellipsizeText("Cliente: ${returnRecord.clientName.trim()}", boldBodyPaint, contentWidth), MARGIN_H, y, boldBodyPaint)
+                    y += 16f
+                }
+                canvas.drawText("Motivo: ${returnRecord.reason.label}", MARGIN_H, y, labelPaint)
+                y += 12f
+                canvas.drawLine(MARGIN_H, y, rightX, y, dividerPaint)
+                y += 18f
+
+                canvas.drawText("Devuelto", MARGIN_H, y, labelPaint)
+                canvas.drawText("Importe", rightX, y, amountPaint)
+                y += 16f
+                returnRecord.lines.forEach { line ->
+                    canvas.drawText(
+                        ellipsizeText("${line.quantity}x ${line.productName}", boldBodyPaint, contentWidth - 95f),
+                        MARGIN_H,
+                        y,
+                        boldBodyPaint
+                    )
+                    canvas.drawText(formatCurrency(line.paidSubtotal), rightX, y, amountPaint)
+                    y += 20f
+                }
+
+                if (returnRecord.exchangeLines.isNotEmpty()) {
+                    y += 6f
+                    canvas.drawText("Productos del cambio", MARGIN_H, y, labelPaint)
+                    y += 16f
+                    returnRecord.exchangeLines.forEach { ex ->
+                        canvas.drawText(
+                            ellipsizeText("${ex.quantity}x ${ex.productName}", boldBodyPaint, contentWidth - 95f),
+                            MARGIN_H,
+                            y,
+                            boldBodyPaint
+                        )
+                        canvas.drawText(formatCurrency(ex.subtotal), rightX, y, amountPaint)
+                        y += 20f
+                    }
+                }
+
+                y += 8f
+                val detailRows = buildList {
+                    if (returnRecord.receivableReductionAmount > 0.01) {
+                        add("Descontado de saldo" to formatCurrency(returnRecord.receivableReductionAmount))
+                    }
+                    if (returnRecord.cashRefundAmount > 0.01) {
+                        add("Reembolso (${returnRecord.paymentMethod.label})" to formatCurrency(returnRecord.cashRefundAmount))
+                    }
+                    if (returnRecord.storeCreditGranted > 0.01) {
+                        add("Saldo a favor acreditado" to formatCurrency(returnRecord.storeCreditGranted))
+                    }
+                    if (returnRecord.customerChargeAmount > 0.01) {
+                        add("Diferencia abonada (${returnRecord.paymentMethod.label})" to formatCurrency(returnRecord.customerChargeAmount))
+                    }
+                }
+                val boxH = 38f + (detailRows.size.coerceAtLeast(1) * 18f)
+                val boxRect = RectF(MARGIN_H, y, rightX, y + boxH)
+                canvas.drawRoundRect(boxRect, 8f, 8f, boxPaint)
+                canvas.drawRoundRect(boxRect, 8f, 8f, boxBorderPaint)
+                canvas.drawText("Resolución: ${returnRecord.resolution.label}", MARGIN_H + 12f, y + 20f, boldBodyPaint)
+                var rowY = y + 40f
+                detailRows.forEach { (k, v) ->
+                    canvas.drawText(k, MARGIN_H + 12f, rowY, labelPaint)
+                    canvas.drawText(v, rightX - 12f, rowY, amountPaint)
+                    rowY += 18f
+                }
+
+                y += boxH + 22f
+                canvas.drawText(cleanStore, PAGE_WIDTH / 2f, y, footerPaint)
+                if (!kazitaBrandHidden) {
+                    canvas.drawText(context.getString(R.string.made_with_kazita_stamp), PAGE_WIDTH / 2f, y + 14f, footerPaint)
+                }
+
+                pdfDocument.finishPage(page)
+                FileOutputStream(outFile).use { fos -> pdfDocument.writeTo(fos) }
+                wrotePdf = true
+            } finally {
+                runCatching { pdfDocument.close() }
+            }
+        } catch (_: Throwable) {
+        }
+        if (!wrotePdf || !outFile.exists() || outFile.length() == 0L) {
+            val textLines = buildList {
+                add("$titlePrefix - $cleanStore")
+                add("$shortCode - Venta ${returnRecord.saleReceiptCode} - ${formatDateTimeShort(returnRecord.createdAtMs)}")
+                if (returnRecord.clientName.isNotBlank()) add("Cliente: ${returnRecord.clientName.trim()}")
+                add("Motivo: ${returnRecord.reason.label}")
+                returnRecord.lines.forEach { l ->
+                    add("Devuelto: ${l.quantity} x ${l.productName} (${formatCurrency(l.paidSubtotal)})")
+                }
+                returnRecord.exchangeLines.forEach { ex ->
+                    add("Cambio: ${ex.quantity} x ${ex.productName} (${formatCurrency(ex.subtotal)})")
+                }
+                add("Resolucion: ${returnRecord.resolution.label}")
+                if (returnRecord.receivableReductionAmount > 0.01) add("Saldo descontado: ${formatCurrency(returnRecord.receivableReductionAmount)}")
+                if (returnRecord.cashRefundAmount > 0.01) add("Reembolso (${returnRecord.paymentMethod.label}): ${formatCurrency(returnRecord.cashRefundAmount)}")
+                if (returnRecord.storeCreditGranted > 0.01) add("Saldo a favor: ${formatCurrency(returnRecord.storeCreditGranted)}")
+                if (returnRecord.customerChargeAmount > 0.01) add("Diferencia (${returnRecord.paymentMethod.label}): ${formatCurrency(returnRecord.customerChargeAmount)}")
+                if (!kazitaBrandHidden) add(context.getString(R.string.made_with_kazita_stamp))
+            }
+            writePlainLinesPdf(outFile, textLines)
+        }
+        return outFile
+    }
+
+    /**
+     * Recibo PDF de liquidación de comisiones (solo ventas/devoluciones de la liquidación, neto pagado y firma de tienda).
+     * Nunca expone costos ni ganancias de la tienda.
+     */
+    fun generateCommissionPayoutPdf(
+        context: Context,
+        payout: CommissionPayout,
+        storeName: String,
+        settledSales: List<KazitaSale>,
+        settledReturns: List<KazitaReturn>,
+        kazitaBrandHidden: Boolean = false
+    ): File {
+        val outDir = File(context.cacheDir, "receipt_pdfs").apply { mkdirs() }
+        val shortCode = payout.shortPayoutCode()
+        val safeSuffix = shortCode.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "COMISIONES" }
+        val outFile = File(outDir, "comisiones_${safeSuffix}.pdf")
+        val cleanStore = storeName.trim().ifBlank { "Kazita" }
+        val cleanSeller = sanitizeMemberDisplayName(payout.sellerName, fallback = payout.sellerEmail.substringBefore("@"))
+
+        val visibleSales = settledSales.take(25)
+        val visibleReturns = settledReturns.take(15)
+        val rowCount = (visibleSales.size + visibleReturns.size).coerceAtLeast(1)
+        val calculatedHeight = (360f + (rowCount * 18f)).toInt().coerceIn(430, 1460)
+
+        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#064E3B")
+            style = Paint.Style.FILL
+        }
+        val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D1FAE5")
+            textSize = 10.5f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475569")
+            textSize = 10.5f
+        }
+        val boldBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val amountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        val netPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#064E3B")
+            textSize = 14.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#ECFDF5")
+            style = Paint.Style.FILL
+        }
+        val boxBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A7F3D0")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2E8F0")
+            strokeWidth = 1f
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 9.5f
+            textAlign = Paint.Align.CENTER
+        }
+
+        var wrotePdf = false
+        try {
+            val pdfDocument = PdfDocument()
+            try {
+                val page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, calculatedHeight, 1).create())
+                val canvas = page.canvas
+                val contentWidth = PAGE_WIDTH - (MARGIN_H * 2f)
+                val rightX = PAGE_WIDTH - MARGIN_H
+
+                var y = MARGIN_V
+                canvas.drawRoundRect(RectF(MARGIN_H, y, rightX, y + 64f), 10f, 10f, headerBgPaint)
+                canvas.drawText(
+                    ellipsizeText("Recibo de comisiones — $cleanStore", headerTitlePaint, contentWidth - 24f),
+                    MARGIN_H + 12f,
+                    y + 26f,
+                    headerTitlePaint
+                )
+                canvas.drawText(
+                    "$shortCode • ${formatDateTimeShort(payout.paidAtMs)}",
+                    MARGIN_H + 12f,
+                    y + 46f,
+                    headerSubPaint
+                )
+                y += 82f
+
+                canvas.drawText("Vendedor/a: $cleanSeller", MARGIN_H, y, boldBodyPaint)
+                y += 16f
+                if (payout.periodLabel.isNotBlank()) {
+                    canvas.drawText("Período: ${payout.periodLabel}", MARGIN_H, y, labelPaint)
+                    y += 14f
+                }
+                canvas.drawLine(MARGIN_H, y, rightX, y, dividerPaint)
+                y += 18f
+
+                if (visibleSales.isNotEmpty()) {
+                    canvas.drawText("Ventas liquidadas (${settledSales.size})", MARGIN_H, y, labelPaint)
+                    canvas.drawText("Comisión", rightX, y, amountPaint)
+                    y += 16f
+                    visibleSales.forEach { s ->
+                        val comm = if (s.hasCommissionSnapshot) s.commissionTotal else s.sellerProfitEarned
+                        canvas.drawText(
+                            ellipsizeText("${s.shortReceiptCode()} (${formatShortDate(s.createdAtMs)})", labelPaint, contentWidth - 95f),
+                            MARGIN_H,
+                            y,
+                            labelPaint
+                        )
+                        canvas.drawText("+${formatCurrency(comm)}", rightX, y, amountPaint)
+                        y += 17f
+                    }
+                }
+
+                if (visibleReturns.isNotEmpty()) {
+                    y += 4f
+                    canvas.drawText("Devoluciones descontadas (${settledReturns.size})", MARGIN_H, y, labelPaint)
+                    y += 16f
+                    visibleReturns.forEach { r ->
+                        canvas.drawText(
+                            ellipsizeText("${r.shortReturnCode()} (${r.saleReceiptCode})", labelPaint, contentWidth - 95f),
+                            MARGIN_H,
+                            y,
+                            labelPaint
+                        )
+                        canvas.drawText("−${formatCurrency(r.commissionReversed)}", rightX, y, amountPaint)
+                        y += 17f
+                    }
+                }
+
+                y += 8f
+                val extraDed = if (payout.returnsDeduction > 0.01) 18f else 0f
+                val boxH = 68f + extraDed
+                val boxRect = RectF(MARGIN_H, y, rightX, y + boxH)
+                canvas.drawRoundRect(boxRect, 8f, 8f, boxPaint)
+                canvas.drawRoundRect(boxRect, 8f, 8f, boxBorderPaint)
+                var innerY = y + 20f
+                canvas.drawText("Comisión bruta", MARGIN_H + 12f, innerY, labelPaint)
+                canvas.drawText(formatCurrency(payout.grossCommission), rightX - 12f, innerY, amountPaint)
+                innerY += 18f
+                if (payout.returnsDeduction > 0.01) {
+                    canvas.drawText("Descuentos por devoluciones", MARGIN_H + 12f, innerY, labelPaint)
+                    canvas.drawText("−${formatCurrency(payout.returnsDeduction)}", rightX - 12f, innerY, amountPaint)
+                    innerY += 18f
+                }
+                canvas.drawText("NETO PAGADO (${payout.paymentMethod.label})", MARGIN_H + 12f, innerY + 4f, boldBodyPaint)
+                canvas.drawText(formatCurrency(payout.netAmount), rightX - 12f, innerY + 5f, netPaint)
+
+                y += boxH + 22f
+                canvas.drawText("Firma de conformidad: $cleanStore", PAGE_WIDTH / 2f, y, footerPaint)
+                if (!kazitaBrandHidden) {
+                    canvas.drawText(context.getString(R.string.made_with_kazita_stamp), PAGE_WIDTH / 2f, y + 14f, footerPaint)
+                }
+
+                pdfDocument.finishPage(page)
+                FileOutputStream(outFile).use { fos -> pdfDocument.writeTo(fos) }
+                wrotePdf = true
+            } finally {
+                runCatching { pdfDocument.close() }
+            }
+        } catch (_: Throwable) {
+        }
+        if (!wrotePdf || !outFile.exists() || outFile.length() == 0L) {
+            val textLines = buildList {
+                add("Recibo de comisiones - $cleanStore")
+                add("$shortCode - ${formatDateTimeShort(payout.paidAtMs)}")
+                add("Vendedor/a: $cleanSeller")
+                if (payout.periodLabel.isNotBlank()) add("Periodo: ${payout.periodLabel}")
+                visibleSales.forEach { s ->
+                    val comm = if (s.hasCommissionSnapshot) s.commissionTotal else s.sellerProfitEarned
+                    add("${s.shortReceiptCode()} (${formatShortDate(s.createdAtMs)}): +${formatCurrency(comm)}")
+                }
+                visibleReturns.forEach { r ->
+                    add("${r.shortReturnCode()} (${r.saleReceiptCode}): -${formatCurrency(r.commissionReversed)}")
+                }
+                add("Comision bruta: ${formatCurrency(payout.grossCommission)}")
+                if (payout.returnsDeduction > 0.01) add("Descuentos: -${formatCurrency(payout.returnsDeduction)}")
+                add("Neto pagado (${payout.paymentMethod.label}): ${formatCurrency(payout.netAmount)}")
+                add("Firma de conformidad: $cleanStore")
+                if (!kazitaBrandHidden) add(context.getString(R.string.made_with_kazita_stamp))
+            }
+            writePlainLinesPdf(outFile, textLines)
+        }
+        return outFile
+    }
+
     private fun writeMinimalPdfFallback(
         outFile: File,
         storeName: String,
@@ -304,8 +723,12 @@ object SaleReceiptGenerator {
                 add("${sale.itemsSummary.ifBlank { "Compra" }} - ${formatCurrency(sale.totalAmount)}")
             } else {
                 lines.forEach { line ->
-                    add("${line.quantity} x ${line.productName} - ${formatCurrency(line.subtotal)}")
+                    val promoSuffix = if (line.promoDiscount > 0.01) " (Promo -${formatCurrency(line.promoDiscount)})" else ""
+                    add("${line.quantity} x ${line.productName} - ${formatCurrency(line.subtotal)}$promoSuffix")
                 }
+            }
+            if (sale.promoDiscountAmount > 0.01) {
+                add("Promociones (${sale.promoSummary.ifBlank { "Aplicadas" }}): -${formatCurrency(sale.promoDiscountAmount)}")
             }
             if (sale.discountAmount > 0.01) {
                 val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
@@ -320,6 +743,10 @@ object SaleReceiptGenerator {
                 add(kazitaStampLabel)
             }
         }
+        writePlainLinesPdf(outFile, textLines)
+    }
+
+    private fun writePlainLinesPdf(outFile: File, textLines: List<String>) {
         val contentStream = buildString {
             append("BT\n/F1 11 Tf\n36 760 Td\n16 TL\n")
             textLines.forEachIndexed { idx, line ->
@@ -401,6 +828,102 @@ object SaleReceiptGenerator {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, context.getString(R.string.receipt_pdf_share_chooser)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareReturnReceiptWhatsappText(
+        context: Context,
+        returnRecord: KazitaReturn,
+        storeName: String
+    ) {
+        val message = buildReturnReceiptWhatsappText(returnRecord, storeName)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        val chooser = Intent.createChooser(intent, context.getString(R.string.return_receipt_whatsapp_chooser)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareReturnReceiptPdf(
+        context: Context,
+        pdfFile: File,
+        returnRecord: KazitaReturn,
+        storeName: String
+    ) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            pdfFile
+        )
+        val subject = context.getString(
+            R.string.return_receipt_pdf_subject,
+            returnRecord.shortReturnCode(),
+            storeName.ifBlank { "Kazita" }
+        )
+        val summaryText = buildReturnReceiptWhatsappText(returnRecord, storeName)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, summaryText)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, context.getString(R.string.return_receipt_pdf_chooser)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareCommissionPayoutWhatsappText(
+        context: Context,
+        payout: CommissionPayout,
+        storeName: String,
+        settledSales: List<KazitaSale>,
+        settledReturns: List<KazitaReturn>
+    ) {
+        val message = buildCommissionPayoutWhatsappText(payout, storeName, settledSales, settledReturns)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        val chooser = Intent.createChooser(intent, context.getString(R.string.commissions_receipt_whatsapp_chooser)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareCommissionPayoutPdf(
+        context: Context,
+        pdfFile: File,
+        payout: CommissionPayout,
+        storeName: String,
+        settledSales: List<KazitaSale>,
+        settledReturns: List<KazitaReturn>
+    ) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            pdfFile
+        )
+        val subject = context.getString(
+            R.string.commissions_receipt_pdf_subject,
+            payout.shortPayoutCode(),
+            storeName.ifBlank { "Kazita" }
+        )
+        val summaryText = buildCommissionPayoutWhatsappText(payout, storeName, settledSales, settledReturns)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, summaryText)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, context.getString(R.string.commissions_receipt_pdf_chooser)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)

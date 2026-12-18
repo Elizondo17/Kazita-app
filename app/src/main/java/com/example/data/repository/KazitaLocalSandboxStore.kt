@@ -18,20 +18,31 @@ import com.example.data.model.CashMovement
 import com.example.data.model.CashMovementType
 import com.example.data.model.CashSession
 import com.example.data.model.CashSessionStatus
+import com.example.data.model.CommissionPayout
 import com.example.data.model.DEFAULT_STORE_PLANS
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
 import com.example.data.model.ExpenseCategory
+import com.example.data.model.KazitaExchangeLine
 import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaReturn
+import com.example.data.model.KazitaReturnLine
+import com.example.data.model.KazitaReturnReason
+import com.example.data.model.KazitaReturnResolution
+import com.example.data.model.KazitaReturnStatus
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PendingOfflineSaleLine
 import com.example.data.model.PendingOfflineSaleRecord
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
+import com.example.data.model.KazitaPromotion
+import com.example.data.model.PromotionComboItem
+import com.example.data.model.PromotionScope
+import com.example.data.model.PromotionType
 import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentRecord
@@ -91,9 +102,12 @@ data class SandboxSnapshot(
     val salePayments: List<SalePaymentRecord> = emptyList(),
     val pendingOfflineSales: List<PendingOfflineSaleRecord> = emptyList(),
     val discountCodes: List<DiscountCode> = emptyList(),
+    val promotions: List<KazitaPromotion> = emptyList(),
     val expenses: List<KazitaExpense> = emptyList(),
     val cashMovements: List<CashMovement> = emptyList(),
-    val cashSessions: List<CashSession> = emptyList()
+    val cashSessions: List<CashSession> = emptyList(),
+    val returns: List<KazitaReturn> = emptyList(),
+    val commissionPayouts: List<CommissionPayout> = emptyList()
 )
 
 class KazitaLocalSandboxStore(context: Context) {
@@ -329,6 +343,8 @@ class KazitaLocalSandboxStore(context: Context) {
             put("sellerProfitEarned", rec.sellerProfitEarned)
             put("discountCode", rec.discountCode)
             put("discountAmount", rec.discountAmount)
+            put("promoDiscountAmount", rec.promoDiscountAmount)
+            put("promoSummary", rec.promoSummary)
             put("source", rec.source)
             put("sourceRef", rec.sourceRef)
             put("createdAtMs", rec.createdAtMs)
@@ -378,6 +394,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
                 discountCode = o.optString("discountCode", ""),
                 discountAmount = o.optDouble("discountAmount", 0.0),
+                promoDiscountAmount = o.optDouble("promoDiscountAmount", 0.0),
+                promoSummary = o.optString("promoSummary", ""),
                 source = o.optString("source", ""),
                 sourceRef = o.optString("sourceRef", ""),
                 createdAtMs = o.optLong("createdAtMs", 0L),
@@ -424,6 +442,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("accentColorHex", st.accentColorHex)
                     put("useLogoColors", st.useLogoColors)
                     put("kazitaBrandHidden", st.kazitaBrandHidden)
+                    put("sellersCanRegisterReturns", st.sellersCanRegisterReturns)
+                    put("returnWindowDays", st.returnWindowDays)
                     put("createdAtMs", st.createdAtMs)
                     put("updatedAtMs", st.updatedAtMs)
                 })
@@ -505,6 +525,10 @@ class KazitaLocalSandboxStore(context: Context) {
                                 put("quantity", li.quantity)
                                 put("unitPrice", li.unitPrice)
                                 put("subtotal", li.subtotal)
+                                if (li.promoId.isNotBlank()) put("promoId", li.promoId)
+                                if (li.promoDiscount > 0.0) put("promoDiscount", li.promoDiscount)
+                                if (li.returnedQuantity > 0) put("returnedQuantity", li.returnedQuantity)
+                                if (li.commissionAmount > 0.0) put("commissionAmount", li.commissionAmount)
                             })
                         }
                     })
@@ -519,8 +543,16 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("sellerProfitEarned", sa.sellerProfitEarned)
                     put("discountCode", sa.discountCode)
                     put("discountAmount", sa.discountAmount)
+                    put("promoDiscountAmount", sa.promoDiscountAmount)
+                    put("promoSummary", sa.promoSummary)
                     put("source", sa.source)
                     put("sourceRef", sa.sourceRef)
+                    put("returnedTotal", sa.returnedTotal)
+                    put("returnStatusRaw", sa.returnStatusRaw)
+                    put("commissionTotal", sa.commissionTotal)
+                    put("hasCommissionSnapshot", sa.hasCommissionSnapshot)
+                    put("commissionPayoutId", sa.commissionPayoutId)
+                    put("commissionPaidAtMs", sa.commissionPaidAtMs)
                     put("createdAtMs", sa.createdAtMs)
                     put("updatedAtMs", sa.updatedAtMs)
                 })
@@ -573,6 +605,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("notes", c.notes)
                     put("preOrderCount", c.preOrderCount)
                     put("creditBalance", c.creditBalance)
+                    put("storeCreditBalance", c.storeCreditBalance)
                     put("lastOrderAtMs", c.lastOrderAtMs)
                     put("lastPurchaseAtMs", c.lastPurchaseAtMs)
                     put("purchaseCount", c.purchaseCount)
@@ -710,6 +743,40 @@ class KazitaLocalSandboxStore(context: Context) {
                 })
             }
         })
+        root.put("promotions", JSONArray().apply {
+            s.promotions.forEach { pr ->
+                put(JSONObject().apply {
+                    put("id", pr.id)
+                    put("storeId", pr.storeId)
+                    put("name", pr.name)
+                    put("typeRaw", pr.typeRaw)
+                    put("scopeRaw", pr.scopeRaw)
+                    put("productIds", JSONArray(pr.productIds))
+                    put("category", pr.category)
+                    put("comboItems", JSONArray().apply {
+                        pr.comboItems.forEach { ci ->
+                            put(JSONObject().apply {
+                                put("productId", ci.productId)
+                                put("quantity", ci.quantity)
+                                put("productName", ci.productName)
+                            })
+                        }
+                    })
+                    put("buyQuantity", pr.buyQuantity)
+                    put("payQuantity", pr.payQuantity)
+                    put("fixedPrice", pr.fixedPrice)
+                    put("secondUnitDiscountPercent", pr.secondUnitDiscountPercent)
+                    put("active", pr.active)
+                    put("startsAtMs", pr.startsAtMs)
+                    put("endsAtMs", pr.endsAtMs)
+                    put("maxUses", pr.maxUses)
+                    put("usedCount", pr.usedCount)
+                    put("allowDiscountCode", pr.allowDiscountCode)
+                    put("createdAtMs", pr.createdAtMs)
+                    put("updatedAtMs", pr.updatedAtMs)
+                })
+            }
+        })
         root.put("expenses", JSONArray().apply {
             s.expenses.forEach { ex ->
                 put(JSONObject().apply {
@@ -767,6 +834,93 @@ class KazitaLocalSandboxStore(context: Context) {
                 })
             }
         })
+        root.put("returns", JSONArray().apply {
+            s.returns.forEach { ret ->
+                put(JSONObject().apply {
+                    put("id", ret.id)
+                    put("storeId", ret.storeId)
+                    put("saleId", ret.saleId)
+                    put("saleReceiptCode", ret.saleReceiptCode)
+                    put("sellerId", ret.sellerId)
+                    put("sellerEmail", ret.sellerEmail)
+                    put("sellerName", ret.sellerName)
+                    put("clientId", ret.clientId)
+                    put("clientName", ret.clientName)
+                    put("clientPhone", ret.clientPhone)
+                    put("lines", JSONArray().apply {
+                        ret.lines.forEach { rl ->
+                            put(JSONObject().apply {
+                                put("lineIndex", rl.lineIndex)
+                                put("productId", rl.productId)
+                                put("productName", rl.productName)
+                                put("quantity", rl.quantity)
+                                put("unitPricePaid", rl.unitPricePaid)
+                                put("paidSubtotal", rl.paidSubtotal)
+                                put("commissionReversed", rl.commissionReversed)
+                                put("returnToStock", rl.returnToStock)
+                            })
+                        }
+                    })
+                    put("exchangeLines", JSONArray().apply {
+                        ret.exchangeLines.forEach { el ->
+                            put(JSONObject().apply {
+                                put("productId", el.productId)
+                                put("productName", el.productName)
+                                put("quantity", el.quantity)
+                                put("unitPrice", el.unitPrice)
+                                put("subtotal", el.subtotal)
+                            })
+                        }
+                    })
+                    put("totalReturnedAmount", ret.totalReturnedAmount)
+                    put("exchangeTotalAmount", ret.exchangeTotalAmount)
+                    put("netDifference", ret.netDifference)
+                    put("receivableReductionAmount", ret.receivableReductionAmount)
+                    put("storeCreditGranted", ret.storeCreditGranted)
+                    put("cashRefundAmount", ret.cashRefundAmount)
+                    put("customerChargeAmount", ret.customerChargeAmount)
+                    put("resolutionRaw", ret.resolutionRaw)
+                    put("paymentMethodRaw", ret.paymentMethodRaw)
+                    put("reasonRaw", ret.reasonRaw)
+                    put("reasonNote", ret.reasonNote)
+                    put("returnToStock", ret.returnToStock)
+                    put("commissionReversed", ret.commissionReversed)
+                    put("commissionPayoutId", ret.commissionPayoutId)
+                    put("commissionPaidAtMs", ret.commissionPaidAtMs)
+                    put("exceededReturnWindow", ret.exceededReturnWindow)
+                    put("recordedByUid", ret.recordedByUid)
+                    put("recordedByEmail", ret.recordedByEmail)
+                    put("recordedByName", ret.recordedByName)
+                    put("createdAtMs", ret.createdAtMs)
+                })
+            }
+        })
+        root.put("commissionPayouts", JSONArray().apply {
+            s.commissionPayouts.forEach { cp ->
+                put(JSONObject().apply {
+                    put("id", cp.id)
+                    put("storeId", cp.storeId)
+                    put("sellerId", cp.sellerId)
+                    put("sellerEmail", cp.sellerEmail)
+                    put("sellerName", cp.sellerName)
+                    put("periodStartMs", cp.periodStartMs)
+                    put("periodEndMs", cp.periodEndMs)
+                    put("periodLabel", cp.periodLabel)
+                    put("saleIds", JSONArray(cp.saleIds))
+                    put("returnIds", JSONArray(cp.returnIds))
+                    put("grossCommission", cp.grossCommission)
+                    put("returnsDeduction", cp.returnsDeduction)
+                    put("netAmount", cp.netAmount)
+                    put("paymentMethodRaw", cp.paymentMethodRaw)
+                    put("note", cp.note)
+                    put("paidAtMs", cp.paidAtMs)
+                    put("recordedByUid", cp.recordedByUid)
+                    put("recordedByEmail", cp.recordedByEmail)
+                    put("recordedByName", cp.recordedByName)
+                    put("createdAtMs", cp.createdAtMs)
+                })
+            }
+        })
         return root.toString()
     }
 
@@ -814,6 +968,8 @@ class KazitaLocalSandboxStore(context: Context) {
                 accentColorHex = o.optLong("accentColorHex", 0xFFF97316),
                 useLogoColors = o.optBoolean("useLogoColors", false),
                 kazitaBrandHidden = o.optBoolean("kazitaBrandHidden", false),
+                sellersCanRegisterReturns = o.optBoolean("sellersCanRegisterReturns", false),
+                returnWindowDays = o.optInt("returnWindowDays", 30).coerceIn(1, 365),
                 createdAtMs = o.optLong("createdAtMs", 0L),
                 updatedAtMs = o.optLong("updatedAtMs", 0L)
             )
@@ -907,7 +1063,11 @@ class KazitaLocalSandboxStore(context: Context) {
                     productName = lo.optString("productName", ""),
                     quantity = lo.optInt("quantity", 1),
                     unitPrice = lo.optDouble("unitPrice", 0.0),
-                    subtotal = lo.optDouble("subtotal", 0.0)
+                    subtotal = lo.optDouble("subtotal", 0.0),
+                    promoId = lo.optString("promoId", ""),
+                    promoDiscount = lo.optDouble("promoDiscount", 0.0),
+                    returnedQuantity = lo.optInt("returnedQuantity", 0),
+                    commissionAmount = lo.optDouble("commissionAmount", 0.0)
                 )
             }
             val createdMs = o.optLong("createdAtMs", 0L)
@@ -930,8 +1090,16 @@ class KazitaLocalSandboxStore(context: Context) {
                 sellerProfitEarned = o.optDouble("sellerProfitEarned", 0.0),
                 discountCode = o.optString("discountCode", ""),
                 discountAmount = o.optDouble("discountAmount", 0.0),
+                promoDiscountAmount = o.optDouble("promoDiscountAmount", 0.0),
+                promoSummary = o.optString("promoSummary", ""),
                 source = o.optString("source", ""),
                 sourceRef = o.optString("sourceRef", ""),
+                returnedTotal = o.optDouble("returnedTotal", 0.0),
+                returnStatusRaw = o.optString("returnStatusRaw", KazitaReturnStatus.NINGUNA.name),
+                commissionTotal = o.optDouble("commissionTotal", 0.0),
+                hasCommissionSnapshot = o.optBoolean("hasCommissionSnapshot", false),
+                commissionPayoutId = o.optString("commissionPayoutId", ""),
+                commissionPaidAtMs = o.optLong("commissionPaidAtMs", 0L),
                 createdAtMs = createdMs,
                 updatedAtMs = o.optLong("updatedAtMs", createdMs)
             )
@@ -986,6 +1154,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 notes = o.optString("notes", ""),
                 preOrderCount = o.optInt("preOrderCount", 0),
                 creditBalance = o.optDouble("creditBalance", 0.0),
+                storeCreditBalance = o.optDouble("storeCreditBalance", 0.0),
                 lastOrderAtMs = o.optLong("lastOrderAtMs", 0L),
                 lastPurchaseAtMs = o.optLong("lastPurchaseAtMs", 0L),
                 purchaseCount = o.optInt("purchaseCount", 0),
@@ -1132,6 +1301,47 @@ class KazitaLocalSandboxStore(context: Context) {
             )
         }
 
+        val promosArr = root.optJSONArray("promotions") ?: JSONArray()
+        val promotions = (0 until promosArr.length()).mapNotNull { i ->
+            val o = promosArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            val name = o.optString("name", "").trim()
+            if (id.isBlank() || name.isBlank()) return@mapNotNull null
+            val comboArr = o.optJSONArray("comboItems") ?: JSONArray()
+            val comboItems = (0 until comboArr.length()).mapNotNull { ci ->
+                val co = comboArr.optJSONObject(ci) ?: return@mapNotNull null
+                val pid = co.optString("productId", "").trim()
+                if (pid.isBlank()) return@mapNotNull null
+                PromotionComboItem(
+                    productId = pid,
+                    quantity = co.optInt("quantity", 1).coerceAtLeast(1),
+                    productName = co.optString("productName", "")
+                )
+            }
+            KazitaPromotion(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                name = name,
+                typeRaw = PromotionType.fromRaw(o.optString("typeRaw", PromotionType.BUY_X_PAY_Y.name)).name,
+                scopeRaw = PromotionScope.fromRaw(o.optString("scopeRaw", PromotionScope.PRODUCTS.name)).name,
+                productIds = readStringList(o.optJSONArray("productIds")),
+                category = o.optString("category", ""),
+                comboItems = comboItems,
+                buyQuantity = o.optInt("buyQuantity", 2),
+                payQuantity = o.optInt("payQuantity", 1),
+                fixedPrice = o.optDouble("fixedPrice", 0.0),
+                secondUnitDiscountPercent = o.optDouble("secondUnitDiscountPercent", 50.0),
+                active = o.optBoolean("active", true),
+                startsAtMs = o.optLong("startsAtMs", 0L),
+                endsAtMs = o.optLong("endsAtMs", 0L),
+                maxUses = o.optInt("maxUses", 0),
+                usedCount = o.optInt("usedCount", 0),
+                allowDiscountCode = o.optBoolean("allowDiscountCode", false),
+                createdAtMs = o.optLong("createdAtMs", 0L),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }
+
         val expensesArr = root.optJSONArray("expenses") ?: JSONArray()
         val expenses = (0 until expensesArr.length()).mapNotNull { i ->
             val o = expensesArr.optJSONObject(i) ?: return@mapNotNull null
@@ -1198,6 +1408,101 @@ class KazitaLocalSandboxStore(context: Context) {
             )
         }
 
+        val returnsArr = root.optJSONArray("returns") ?: JSONArray()
+        val returns = (0 until returnsArr.length()).mapNotNull { i ->
+            val o = returnsArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            if (id.isBlank()) return@mapNotNull null
+            val rLinesArr = o.optJSONArray("lines") ?: JSONArray()
+            val rLines = (0 until rLinesArr.length()).mapNotNull { li ->
+                val lo = rLinesArr.optJSONObject(li) ?: return@mapNotNull null
+                KazitaReturnLine(
+                    lineIndex = lo.optInt("lineIndex", 0),
+                    productId = lo.optString("productId", ""),
+                    productName = lo.optString("productName", ""),
+                    quantity = lo.optInt("quantity", 1),
+                    unitPricePaid = lo.optDouble("unitPricePaid", 0.0),
+                    paidSubtotal = lo.optDouble("paidSubtotal", 0.0),
+                    commissionReversed = lo.optDouble("commissionReversed", 0.0),
+                    returnToStock = lo.optBoolean("returnToStock", true)
+                )
+            }
+            val exLinesArr = o.optJSONArray("exchangeLines") ?: JSONArray()
+            val exLines = (0 until exLinesArr.length()).mapNotNull { ei ->
+                val eo = exLinesArr.optJSONObject(ei) ?: return@mapNotNull null
+                KazitaExchangeLine(
+                    productId = eo.optString("productId", ""),
+                    productName = eo.optString("productName", ""),
+                    quantity = eo.optInt("quantity", 1),
+                    unitPrice = eo.optDouble("unitPrice", 0.0),
+                    subtotal = eo.optDouble("subtotal", 0.0)
+                )
+            }
+            KazitaReturn(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                saleId = o.optString("saleId", ""),
+                saleReceiptCode = o.optString("saleReceiptCode", ""),
+                sellerId = o.optString("sellerId", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
+                sellerName = o.optString("sellerName", ""),
+                clientId = o.optString("clientId", ""),
+                clientName = o.optString("clientName", ""),
+                clientPhone = o.optString("clientPhone", ""),
+                lines = rLines,
+                exchangeLines = exLines,
+                totalReturnedAmount = o.optDouble("totalReturnedAmount", 0.0),
+                exchangeTotalAmount = o.optDouble("exchangeTotalAmount", 0.0),
+                netDifference = o.optDouble("netDifference", 0.0),
+                receivableReductionAmount = o.optDouble("receivableReductionAmount", 0.0),
+                storeCreditGranted = o.optDouble("storeCreditGranted", 0.0),
+                cashRefundAmount = o.optDouble("cashRefundAmount", 0.0),
+                customerChargeAmount = o.optDouble("customerChargeAmount", 0.0),
+                resolutionRaw = o.optString("resolutionRaw", KazitaReturnResolution.REEMBOLSO.name),
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                reasonRaw = o.optString("reasonRaw", KazitaReturnReason.TALLE.name),
+                reasonNote = o.optString("reasonNote", ""),
+                returnToStock = o.optBoolean("returnToStock", true),
+                commissionReversed = o.optDouble("commissionReversed", 0.0),
+                commissionPayoutId = o.optString("commissionPayoutId", ""),
+                commissionPaidAtMs = o.optLong("commissionPaidAtMs", 0L),
+                exceededReturnWindow = o.optBoolean("exceededReturnWindow", false),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                recordedByName = o.optString("recordedByName", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
+        val payoutsArr = root.optJSONArray("commissionPayouts") ?: JSONArray()
+        val commissionPayouts = (0 until payoutsArr.length()).mapNotNull { i ->
+            val o = payoutsArr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "").trim()
+            if (id.isBlank()) return@mapNotNull null
+            CommissionPayout(
+                id = id,
+                storeId = o.optString("storeId", ""),
+                sellerId = o.optString("sellerId", ""),
+                sellerEmail = o.optString("sellerEmail", ""),
+                sellerName = o.optString("sellerName", ""),
+                periodStartMs = o.optLong("periodStartMs", 0L),
+                periodEndMs = o.optLong("periodEndMs", 0L),
+                periodLabel = o.optString("periodLabel", ""),
+                saleIds = readStringList(o.optJSONArray("saleIds")),
+                returnIds = readStringList(o.optJSONArray("returnIds")),
+                grossCommission = o.optDouble("grossCommission", 0.0),
+                returnsDeduction = o.optDouble("returnsDeduction", 0.0),
+                netAmount = o.optDouble("netAmount", 0.0),
+                paymentMethodRaw = o.optString("paymentMethodRaw", SalePaymentMethod.EFECTIVO.name),
+                note = o.optString("note", ""),
+                paidAtMs = o.optLong("paidAtMs", 0L),
+                recordedByUid = o.optString("recordedByUid", ""),
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                recordedByName = o.optString("recordedByName", ""),
+                createdAtMs = o.optLong("createdAtMs", 0L)
+            )
+        }
+
         return SandboxSnapshot(
             stores = stores,
             members = members,
@@ -1213,9 +1518,12 @@ class KazitaLocalSandboxStore(context: Context) {
             salePayments = salePayments,
             pendingOfflineSales = pendingOfflineSales,
             discountCodes = discountCodes,
+            promotions = promotions,
             expenses = expenses,
             cashMovements = cashMovements,
-            cashSessions = cashSessions
+            cashSessions = cashSessions,
+            returns = returns,
+            commissionPayouts = commissionPayouts
         )
     }
 

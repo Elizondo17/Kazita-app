@@ -4660,7 +4660,632 @@ class KazitaAppTest {
         assertNotNull(poDupHit)
         assertTrue(poDupHit!!.isPreOrder)
     }
+
+    @Test
+    fun promotionsEngine_combosBuyXPayYSecondUnitQuantityPriceOfferPriorityCodesAndReturns() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val viewModel = KazitaViewModel(ctx as Application)
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, KazitaSampleData.SUPERUSER_STORE_ID)
+        ShadowLooper.idleMainLooper()
+
+        val store = viewModel.activeStore.value!!
+        val products = viewModel.activeStoreProducts.value.filter { it.active }
+        val prodA = KazitaProduct(
+            id = "p_gorra",
+            storeId = store.id,
+            name = "Gorra Urbana",
+            category = "Gorras",
+            salePrice = 8000.0,
+            unitCost = 8000.0,
+            fixedSellerProfit = 800.0,
+            stock = 10,
+            visible = true,
+            active = true,
+            commission = com.example.data.model.SellerCommission(type = "PERCENT", value = 10.0, enabled = true)
+        )
+        val prodB = KazitaProduct(
+            id = "p_remera",
+            storeId = store.id,
+            name = "Remera Lisa",
+            category = "Gorras",
+            salePrice = 12000.0,
+            stock = 5,
+            visible = true,
+            active = true
+        )
+        val prodTermo = KazitaProduct(
+            id = "p_termo",
+            storeId = store.id,
+            name = "Termo Acero",
+            category = "Matero",
+            salePrice = 20000.0,
+            stock = 7,
+            visible = true,
+            active = true
+        )
+        val prodMate = KazitaProduct(
+            id = "p_mate",
+            storeId = store.id,
+            name = "Mate Imperial",
+            category = "Matero",
+            salePrice = 10000.0,
+            stock = 2,
+            visible = true,
+            active = true
+        )
+
+        // 1) 2x1 on Gorras + upsell nudge on 3rd item
+        val p2x1 = com.example.data.model.KazitaPromotion(
+            id = "promo_2x1",
+            storeId = store.id,
+            name = "2x1 en Gorras",
+            typeRaw = com.example.data.model.PromotionType.BUY_X_PAY_Y.name,
+            scopeRaw = com.example.data.model.PromotionScope.CATEGORY.name,
+            category = "Gorras",
+            buyQuantity = 2,
+            payQuantity = 1,
+            active = true,
+            allowDiscountCode = false
+        )
+        val res2x1 = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodA, 3)),
+            promotions = listOf(p2x1)
+        )
+        assertEquals(24000.0, res2x1.prePromoSubtotal, 0.01)
+        assertEquals(8000.0, res2x1.promoDiscountTotal, 0.01)
+        assertEquals(16000.0, res2x1.finalTotal, 0.01)
+        assertTrue(res2x1.upsellHints.any { it.message.contains("Agregá 1 más") && it.message.contains("2x1") })
+
+        // 2) Proportional whole-peso discount distribution across mixed-price items without losing 1 peso
+        val p2da50 = com.example.data.model.KazitaPromotion(
+            id = "promo_2da",
+            storeId = store.id,
+            name = "2da al 50%",
+            typeRaw = com.example.data.model.PromotionType.SECOND_UNIT_DISCOUNT.name,
+            scopeRaw = com.example.data.model.PromotionScope.CATEGORY.name,
+            category = "Gorras",
+            secondUnitDiscountPercent = 50.0,
+            active = true
+        )
+        val resMixed = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodB, 1), CartLineItem(prodA, 1)),
+            promotions = listOf(p2da50)
+        )
+        // Second (cheaper) unit is 8000 -> 50% off = 4000 discount
+        assertEquals(4000.0, resMixed.promoDiscountTotal, 0.01)
+        assertEquals(16000.0, resMixed.finalTotal, 0.01)
+        assertEquals(resMixed.promoDiscountTotal, resMixed.lines.sumOf { it.promoDiscount }, 0.01)
+        assertTrue(resMixed.lines[0].promoDiscount > resMixed.lines[1].promoDiscount)
+
+        // 3) 3 por $20.000
+        val p3x20k = com.example.data.model.KazitaPromotion(
+            id = "promo_3x20k",
+            storeId = store.id,
+            name = "3 por $20.000",
+            typeRaw = com.example.data.model.PromotionType.QUANTITY_PRICE.name,
+            scopeRaw = com.example.data.model.PromotionScope.PRODUCTS.name,
+            productIds = listOf(prodA.id),
+            buyQuantity = 3,
+            fixedPrice = 20000.0,
+            active = true
+        )
+        val res3x = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodA, 3)),
+            promotions = listOf(p3x20k)
+        )
+        assertEquals(4000.0, res3x.promoDiscountTotal, 0.01)
+        assertEquals(20000.0, res3x.finalTotal, 0.01)
+
+        // 4) Offer vs Promo conflict: NEVER stack; apply whichever yields LOWER final price
+        val prodBigOffer = prodA.copy(
+            offer = com.example.data.model.ProductOffer(type = com.example.data.model.ProductOfferType.PERCENT.name, value = 70.0)
+        )
+        // 2x 8000 * (1 - 0.70) = 4800 via product offer, whereas 2x1 gives 8000 -> offer must win with 0 promoDiscount!
+        val resOfferBetter = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodBigOffer, 2)),
+            promotions = listOf(p2x1)
+        )
+        assertEquals(4800.0, resOfferBetter.finalTotal, 0.01)
+        assertEquals(0.0, resOfferBetter.promoDiscountTotal, 0.01)
+
+        // Small offer (10% -> 14400 for 2) vs 2x1 (8000 for 2) -> promo must win without stacking!
+        val prodSmallOffer = prodA.copy(
+            offer = com.example.data.model.ProductOffer(type = com.example.data.model.ProductOfferType.PERCENT.name, value = 10.0)
+        )
+        val resPromoBetter = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodSmallOffer, 2)),
+            promotions = listOf(p2x1)
+        )
+        assertEquals(8000.0, resPromoBetter.finalTotal, 0.01)
+        assertEquals(8000.0, resPromoBetter.promoDiscountTotal, 0.01)
+
+        // 5) Discount code blocked by default (allowDiscountCode = false), allowed when true
+        val code10 = com.example.data.model.DiscountCode(
+            code = "DIEZ",
+            storeId = store.id,
+            typeRaw = com.example.data.model.DiscountCodeType.PERCENT.name,
+            value = 10.0,
+            active = true
+        )
+        val resCodeBlocked = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodA, 2)),
+            promotions = listOf(p2x1),
+            discountCodes = listOf(code10),
+            discountCodeInput = "DIEZ"
+        )
+        assertTrue(resCodeBlocked.discountEvaluation is com.example.data.model.DiscountEvaluationResult.Invalid)
+        assertEquals(8000.0, resCodeBlocked.finalTotal, 0.01)
+
+        val resCodeAllowed = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodA, 2)),
+            promotions = listOf(p2x1.copy(allowDiscountCode = true)),
+            discountCodes = listOf(code10),
+            discountCodeInput = "DIEZ"
+        )
+        assertTrue(resCodeAllowed.discountEvaluation is com.example.data.model.DiscountEvaluationResult.Applied)
+        assertEquals(7200.0, resCodeAllowed.finalTotal, 0.01)
+
+        // 6) Combo availability & regular price & WhatsApp combo_<id> parsing
+        val comboMatero = com.example.data.model.KazitaPromotion(
+            id = "combo_matero",
+            storeId = store.id,
+            name = "Kit matero",
+            typeRaw = com.example.data.model.PromotionType.COMBO.name,
+            comboItems = listOf(
+                com.example.data.model.PromotionComboItem(prodTermo.id, 1, prodTermo.name),
+                com.example.data.model.PromotionComboItem(prodMate.id, 1, prodMate.name)
+            ),
+            fixedPrice = 24000.0,
+            active = true
+        )
+        assertEquals(2, com.example.data.model.availableComboUnits(comboMatero, listOf(prodTermo, prodMate)))
+        assertEquals(30000.0, com.example.data.model.comboRegularPrice(comboMatero, listOf(prodTermo, prodMate)), 0.01)
+        val comboPricing = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(prodTermo, 1), CartLineItem(prodMate, 1)),
+            promotions = listOf(comboMatero)
+        )
+        assertEquals(6000.0, comboPricing.promoDiscountTotal, 0.01)
+        assertEquals(24000.0, comboPricing.finalTotal, 0.01)
+        val parsedComboWa = com.example.data.model.parseWhatsappCatalogOrder(
+            rawText = "• 1 × Kit matero — $24000\nRef: K1·${store.effectiveStoreCode()}·combo_combo_matero×1",
+            products = listOf(prodTermo, prodMate),
+            clients = emptyList(),
+            discountCodes = emptyList(),
+            promotions = listOf(comboMatero),
+            currentStoreCode = store.effectiveStoreCode()
+        )
+        assertTrue(parsedComboWa.hasRefLine)
+        assertEquals(2, parsedComboWa.lines.size)
+
+        // 7) Prorated commission & partial sale return
+        val proratedProfit = com.example.data.model.computeProratedSellerProfit(res2x1)
+        // 3x prodA (8000 each -> 16000 final after 2x1, 10% commission -> 1600)
+        assertEquals(1600.0, proratedProfit, 0.01)
+
+        // 8) ViewModel CRUD, duplicate, sale stock deduction & partial return restock
+        val pSale0 = products[0].copy(stock = 10, active = true, visible = true)
+        val pSale1 = products[1].copy(stock = 8, active = true, visible = true)
+        val vmCombo = comboMatero.copy(
+            id = "vm_combo_1",
+            comboItems = listOf(
+                com.example.data.model.PromotionComboItem(pSale0.id, 1, pSale0.name),
+                com.example.data.model.PromotionComboItem(pSale1.id, 1, pSale1.name)
+            ),
+            fixedPrice = 1000.0
+        )
+        assertTrue(viewModel.savePromotion(vmCombo, isNew = true))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.activeStorePromotions.value.any { it.name == "Kit matero" })
+        val createdPromo = viewModel.activeStorePromotions.value.first { it.name == "Kit matero" }
+        assertTrue(viewModel.togglePromotionActive(createdPromo.id))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStorePromotions.value.first { it.id == createdPromo.id }.active)
+        assertTrue(viewModel.togglePromotionActive(createdPromo.id))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.duplicatePromotion(createdPromo.id))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.activeStorePromotions.value.any { it.name.startsWith("Copia de") })
+        val dupPromo = viewModel.activeStorePromotions.value.first { it.name.startsWith("Copia de") }
+        assertTrue(viewModel.deletePromotion(dupPromo.id))
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.activeStorePromotions.value.any { it.id == dupPromo.id })
+
+        val activeProducts = products.filter { it.visible && it.stock >= 3 }
+        val realP0 = viewModel.activeStoreProducts.value.first { it.id == activeProducts[0].id }
+        val realP1 = viewModel.activeStoreProducts.value.first { it.id == activeProducts[1].id }
+        val stockBefore0 = realP0.stock
+        val stockBefore1 = realP1.stock
+        val vm2x1 = com.example.data.model.KazitaPromotion(
+            id = "",
+            storeId = store.id,
+            name = "2x1 Test",
+            typeRaw = com.example.data.model.PromotionType.BUY_X_PAY_Y.name,
+            scopeRaw = com.example.data.model.PromotionScope.PRODUCTS.name,
+            productIds = listOf(realP0.id),
+            buyQuantity = 2,
+            payQuantity = 1,
+            active = true
+        )
+        assertTrue(viewModel.savePromotion(vm2x1, isNew = true))
+        ShadowLooper.idleMainLooper()
+        val saved2x1 = viewModel.activeStorePromotions.value.first { it.name == "2x1 Test" }
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(realP0, 2), CartLineItem(realP1, 1)),
+                sellerId = GENERAL_POOL_SELLER_ID,
+                paymentMethod = SalePaymentMethod.EFECTIVO
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val saleRec = viewModel.lastCompletedSale.value!!
+        assertEquals(saved2x1.usedCount + 1, viewModel.activeStorePromotions.value.first { it.id == saved2x1.id }.usedCount)
+        assertEquals(stockBefore0 - 2, viewModel.activeStoreProducts.value.first { it.id == realP0.id }.stock)
+        assertEquals(stockBefore1 - 1, viewModel.activeStoreProducts.value.first { it.id == realP1.id }.stock)
+
+        // Return 1 unit of realP0 and verify restock + total reduction
+        val prevTotal = saleRec.totalAmount
+        val retLineIdx = saleRec.resolvedLineItems().indexOfFirst { it.productId == realP0.id }
+        assertTrue(retLineIdx >= 0)
+        assertTrue(viewModel.returnSaleItems(saleRec.id, mapOf(retLineIdx to 1)))
+        ShadowLooper.idleMainLooper()
+        val updatedSale = viewModel.activeStoreSales.value.first { it.id == saleRec.id }
+        assertTrue(updatedSale.totalAmount < prevTotal)
+        assertEquals(stockBefore0 - 1, viewModel.activeStoreProducts.value.first { it.id == realP0.id }.stock)
+    }
+
+    @Test
+    fun returnsAndExchanges_proratePromoAndDiscountCode_reduceDebtFirst_grantStoreCredit_exchangeAndCloseNetSales() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val storeId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, storeId)
+        ShadowLooper.idleMainLooper()
+
+        // Ensure open cash session for cash refund / difference movements
+        viewModel.openCashRegister(openingCash = 20000.0)
+        ShadowLooper.idleMainLooper()
+
+        val storeProducts = viewModel.activeStoreProducts.value.filter { it.active }
+        val rawP1 = storeProducts[0]
+        val rawP2 = storeProducts[1]
+        assertTrue(
+            viewModel.saveProduct(
+                existingId = rawP1.id,
+                name = rawP1.name,
+                category = rawP1.category,
+                stock = 10,
+                minStock = rawP1.minStock,
+                salePrice = 10000.0,
+                unitCost = 4000.0,
+                fixedSellerProfit = 0.0,
+                commission = SellerCommission(type = CommissionType.PERCENT.name, value = 10.0, enabled = true),
+                offer = null
+            )
+        )
+        assertTrue(
+            viewModel.saveProduct(
+                existingId = rawP2.id,
+                name = rawP2.name,
+                category = rawP2.category,
+                stock = 10,
+                minStock = rawP2.minStock,
+                salePrice = 7000.0,
+                unitCost = 3000.0,
+                fixedSellerProfit = 0.0,
+                commission = SellerCommission(type = CommissionType.PERCENT.name, value = 10.0, enabled = true),
+                offer = null
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val p1 = viewModel.activeStoreProducts.value.first { it.id == rawP1.id }
+        val p2 = viewModel.activeStoreProducts.value.first { it.id == rawP2.id }
+
+        val promo = com.example.data.model.KazitaPromotion(
+            id = "",
+            storeId = storeId,
+            name = "2x1 Prorrateo",
+            typeRaw = com.example.data.model.PromotionType.BUY_X_PAY_Y.name,
+            scopeRaw = com.example.data.model.PromotionScope.PRODUCTS.name,
+            productIds = listOf(p1.id),
+            buyQuantity = 2,
+            payQuantity = 1,
+            allowDiscountCode = true,
+            active = true
+        )
+        assertTrue(viewModel.savePromotion(promo, isNew = true))
+        val code = com.example.data.model.DiscountCode(
+            code = "EXTRA10",
+            storeId = storeId,
+            typeRaw = com.example.data.model.DiscountCodeType.PERCENT.name,
+            value = 10.0,
+            active = true
+        )
+        assertTrue(viewModel.saveDiscountCode(code, isNew = true))
+        ShadowLooper.idleMainLooper()
+
+        val clientId = viewModel.saveClientAndReturnId(
+            existingId = null,
+            name = "Lucía Retorno",
+            contact = "+5491144445555",
+            notes = ""
+        )!!
+        val seller = viewModel.activeStoreMembers.value.first { it.role == com.example.data.model.StoreMemberRole.SELLER }
+
+        // Credit sale with 2x p1 + 10% code -> discount = 50% promo + 10% code
+        val p1Stock0 = p1.stock
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(p1, 2)),
+                sellerId = seller.id,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                paymentStatus = SalePaymentStatus.PARCIAL,
+                amountPaidInput = 2000.0,
+                clientId = clientId,
+                discountCodeInput = "EXTRA10"
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val sale1 = viewModel.lastCompletedSale.value!!
+        // Total paid price for 2 units = 10000 * 0.9 = 9000 -> unit paid = 4500, commission snapshot = (2 * 4000 * 10%) * (9000/20000) = 360
+        assertEquals(9000.0, sale1.totalAmount, 0.01)
+        assertTrue(sale1.hasCommissionSnapshot)
+        assertEquals(360.0, sale1.commissionTotal, 0.01)
+        assertEquals(7000.0, sale1.resolvedBalancePending(), 0.01)
+
+        // Pure calculation check on partial return exceeding 30-day window
+        val oldSale = sale1.copy(createdAtMs = System.currentTimeMillis() - 40L * com.example.data.model.MILLIS_PER_DAY)
+        val previewOld = com.example.data.model.computeSaleReturnOrExchange(
+            sale = oldSale,
+            products = viewModel.activeStoreProducts.value,
+            returnedQtyByLineIndex = mapOf(0 to 1),
+            returnToStockByLineIndex = mapOf(0 to false),
+            resolution = com.example.data.model.KazitaReturnResolution.REEMBOLSO,
+            returnWindowDays = 30
+        )
+        assertTrue(previewOld.exceededReturnWindow)
+        assertEquals(4500.0, previewOld.totalReturnedAmount, 0.01)
+        assertEquals(4500.0, previewOld.receivableReductionAmount, 0.01)
+        assertEquals(0.0, previewOld.cashRefundAmount, 0.01)
+        assertEquals(180.0, previewOld.totalCommissionReversed, 0.01)
+
+        // 1) Return 1 unit to stock (merma = false -> back to stock) reducing receivable first
+        val ret1 = viewModel.registerSaleReturnOrExchange(
+            saleId = sale1.id,
+            returnedQtyByLineIndex = mapOf(0 to 1),
+            returnToStockByLineIndex = mapOf(0 to true),
+            resolution = com.example.data.model.KazitaReturnResolution.REEMBOLSO,
+            paymentMethod = SalePaymentMethod.EFECTIVO,
+            reason = com.example.data.model.KazitaReturnReason.TALLE
+        )
+        ShadowLooper.idleMainLooper()
+        assertNotNull(ret1)
+        assertEquals(4500.0, ret1!!.totalReturnedAmount, 0.01)
+        assertEquals(4500.0, ret1.receivableReductionAmount, 0.01)
+        assertEquals(0.0, ret1.cashRefundAmount, 0.01)
+        val afterRet1Sale = viewModel.activeStoreSales.value.first { it.id == sale1.id }
+        assertEquals(com.example.data.model.KazitaReturnStatus.PARCIAL, afterRet1Sale.resolvedReturnStatus())
+        assertEquals(2500.0, afterRet1Sale.resolvedBalancePending(), 0.01)
+        assertEquals(p1Stock0 - 1, viewModel.activeStoreProducts.value.first { it.id == p1.id }.stock)
+
+        // 2) Return remaining 1 unit as SALDO_A_FAVOR & discard (merma = false returnToStock)
+        // Balance pending is 2500, paid value is 4500 -> 2500 cancels debt, 2000 granted as storeCreditBalance!
+        val ret2 = viewModel.registerSaleReturnOrExchange(
+            saleId = sale1.id,
+            returnedQtyByLineIndex = mapOf(0 to 1),
+            returnToStockByLineIndex = mapOf(0 to false),
+            resolution = com.example.data.model.KazitaReturnResolution.SALDO_A_FAVOR,
+            paymentMethod = SalePaymentMethod.EFECTIVO,
+            reason = com.example.data.model.KazitaReturnReason.FALLA
+        )
+        ShadowLooper.idleMainLooper()
+        assertNotNull(ret2)
+        assertEquals(2500.0, ret2!!.receivableReductionAmount, 0.01)
+        assertEquals(2000.0, ret2.storeCreditGranted, 0.01)
+        val afterRet2Sale = viewModel.activeStoreSales.value.first { it.id == sale1.id }
+        assertEquals(com.example.data.model.KazitaReturnStatus.TOTAL, afterRet2Sale.resolvedReturnStatus())
+        assertEquals(0.0, afterRet2Sale.resolvedBalancePending(), 0.01)
+        assertEquals(p1Stock0 - 1, viewModel.activeStoreProducts.value.first { it.id == p1.id }.stock)
+        val updatedClient = viewModel.activeStoreClients.value.first { it.id == clientId }
+        assertEquals(2000.0, updatedClient.storeCreditBalance, 0.01)
+
+        // 3) Paid sale (1x p1 = 10000 - no promo triggered at qty 1) wait: set salePrice = 5000 on p1 so CAMBIO to p2 (7000) charges 2000
+        assertTrue(
+            viewModel.saveProduct(
+                existingId = p1.id,
+                name = p1.name,
+                category = p1.category,
+                stock = viewModel.activeStoreProducts.value.first { it.id == p1.id }.stock,
+                minStock = p1.minStock,
+                salePrice = 5000.0,
+                unitCost = 2500.0,
+                fixedSellerProfit = 0.0,
+                commission = SellerCommission(type = CommissionType.PERCENT.name, value = 10.0, enabled = true),
+                offer = null
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val p1Cheap = viewModel.activeStoreProducts.value.first { it.id == p1.id }
+        val p2Stock0 = viewModel.activeStoreProducts.value.first { it.id == p2.id }.stock
+        val p1StockBeforeExchangeSale = p1Cheap.stock
+        assertTrue(
+            viewModel.completeSale(
+                cartLines = listOf(CartLineItem(p1Cheap, 1)),
+                sellerId = seller.id,
+                paymentMethod = SalePaymentMethod.EFECTIVO,
+                clientId = clientId
+            )
+        )
+        ShadowLooper.idleMainLooper()
+        val sale2 = viewModel.lastCompletedSale.value!!
+        val cashMovCountBefore = viewModel.activeStoreCashMovements.value.size
+        val retExchange = viewModel.registerSaleReturnOrExchange(
+            saleId = sale2.id,
+            returnedQtyByLineIndex = mapOf(0 to 1),
+            returnToStockByLineIndex = mapOf(0 to true),
+            resolution = com.example.data.model.KazitaReturnResolution.CAMBIO,
+            exchangeCartLines = listOf(CartLineItem(p2, 1)),
+            paymentMethod = SalePaymentMethod.EFECTIVO,
+            reason = com.example.data.model.KazitaReturnReason.TALLE
+        )
+        ShadowLooper.idleMainLooper()
+        assertNotNull(retExchange)
+        assertEquals(2000.0, retExchange!!.customerChargeAmount, 0.01)
+        assertEquals(p1StockBeforeExchangeSale, viewModel.activeStoreProducts.value.first { it.id == p1.id }.stock)
+        assertEquals(p2Stock0 - 1, viewModel.activeStoreProducts.value.first { it.id == p2.id }.stock)
+        assertTrue(viewModel.activeStoreCashMovements.value.size > cashMovCountBefore)
+
+        // 4) Daily closing includes totalReturns and netSales
+        val closing = viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)
+        assertNotNull(closing)
+        assertTrue(closing!!.totalReturns > 0.0)
+        assertTrue(closing.netSales <= closing.totalSold + retExchange.exchangeTotalAmount)
+
+        // 5) Return receipt PDF & WhatsApp contain NO internal costs or profits
+        val pdfFile = com.example.util.SaleReceiptGenerator.generateReturnReceiptPdf(
+            context = context,
+            returnRecord = ret1,
+            storeName = "Moda Sur"
+        )
+        assertTrue(pdfFile.exists() && pdfFile.length() > 0L)
+        val returnWaText = com.example.data.model.buildReturnReceiptWhatsappText(ret1, "Moda Sur")
+        assertFalse(returnWaText.contains("costo", ignoreCase = true))
+        assertFalse(returnWaText.contains("ganancia", ignoreCase = true))
+    }
+
+    @Test
+    fun commissionSettlement_handlesSnapshotLegacyDeductionsAndPostPayoutReturnsWithoutDoubleCounting() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val storeId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, storeId)
+        ShadowLooper.idleMainLooper()
+
+        val now = System.currentTimeMillis()
+        val seller = viewModel.activeStoreMembers.value.first { it.role == com.example.data.model.StoreMemberRole.SELLER }
+
+        // Legacy sale (hasCommissionSnapshot = false -> estimated) vs Snapshot sale
+        val legacySale = KazitaSale(
+            id = "sale_legacy_comm",
+            storeId = storeId,
+            sellerId = seller.id,
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            itemsSummary = "1x Producto A",
+            totalAmount = 10000.0,
+            sellerProfitEarned = 1000.0,
+            hasCommissionSnapshot = false,
+            createdAtMs = now - 3600_000L
+        )
+        val snapshotSale = KazitaSale(
+            id = "sale_snap_comm",
+            storeId = storeId,
+            sellerId = seller.id,
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            itemsSummary = "1x Producto B",
+            totalAmount = 20000.0,
+            sellerProfitEarned = 3000.0,
+            commissionTotal = 3000.0,
+            hasCommissionSnapshot = true,
+            createdAtMs = now - 1800_000L
+        )
+        val returnBeforePayout = com.example.data.model.KazitaReturn(
+            id = "ret_before_payout",
+            storeId = storeId,
+            saleId = snapshotSale.id,
+            saleReceiptCode = snapshotSale.shortReceiptCode(),
+            sellerId = seller.id,
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            totalReturnedAmount = 5000.0,
+            commissionReversed = 750.0,
+            createdAtMs = now - 900_000L
+        )
+
+        val summary1 = com.example.data.model.computeSellerCommissionSettlement(
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            sellerId = seller.id,
+            sales = listOf(legacySale, snapshotSale),
+            returns = listOf(returnBeforePayout),
+            products = viewModel.activeStoreProducts.value,
+            startMs = now - 86_400_000L,
+            endMs = now + 86_400_000L,
+            payouts = emptyList()
+        )
+        assertTrue(summary1.hasEstimatedLegacySales)
+        assertEquals(4000.0, summary1.grossCommission, 0.01)
+        assertEquals(750.0, summary1.returnsDeduction, 0.01)
+        assertEquals(3250.0, summary1.netToPay, 0.01)
+
+        // Settle via payout (includes saleIds and returnIds)
+        val payout1 = com.example.data.model.CommissionPayout(
+            id = "cpay_1",
+            storeId = storeId,
+            sellerId = seller.id,
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            periodStartMs = now - 86_400_000L,
+            periodEndMs = now,
+            periodLabel = "Este mes",
+            saleIds = listOf(legacySale.id, snapshotSale.id),
+            returnIds = listOf(returnBeforePayout.id),
+            grossCommission = 4000.0,
+            returnsDeduction = 750.0,
+            netAmount = 3250.0
+        )
+
+        // Post-payout return arrives AFTER payout1; it must NOT double-count returnBeforePayout
+        val postPayoutReturn = com.example.data.model.KazitaReturn(
+            id = "ret_after_payout",
+            storeId = storeId,
+            saleId = snapshotSale.id,
+            saleReceiptCode = snapshotSale.shortReceiptCode(),
+            sellerId = seller.id,
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            totalReturnedAmount = 4000.0,
+            commissionReversed = 600.0,
+            createdAtMs = now
+        )
+
+        val summary2 = com.example.data.model.computeSellerCommissionSettlement(
+            sellerEmail = seller.email,
+            sellerName = seller.name,
+            sellerId = seller.id,
+            sales = listOf(
+                legacySale.copy(commissionPayoutId = payout1.id, commissionPaidAtMs = now),
+                snapshotSale.copy(commissionPayoutId = payout1.id, commissionPaidAtMs = now)
+            ),
+            returns = listOf(returnBeforePayout, postPayoutReturn),
+            products = viewModel.activeStoreProducts.value,
+            startMs = now - 86_400_000L,
+            endMs = now + 86_400_000L,
+            payouts = listOf(payout1)
+        )
+        assertEquals(0, summary2.unsettledSales.size)
+        assertEquals(1, summary2.unsettledReturns.size)
+        assertEquals("ret_after_payout", summary2.unsettledReturns.first().returnRecord.id)
+        assertEquals(600.0, summary2.returnsDeduction, 0.01)
+
+        // Commission payout PDF and WhatsApp contain NO store cost/profit fields
+        val pdfFile = com.example.util.SaleReceiptGenerator.generateCommissionPayoutPdf(
+            context = context,
+            payout = payout1,
+            storeName = "Moda Sur",
+            settledSales = listOf(legacySale, snapshotSale),
+            settledReturns = listOf(returnBeforePayout)
+        )
+        assertTrue(pdfFile.exists() && pdfFile.length() > 0L)
+        val waText = com.example.data.model.buildCommissionPayoutWhatsappText(
+            payout = payout1,
+            storeName = "Moda Sur",
+            settledSales = listOf(legacySale, snapshotSale),
+            settledReturns = listOf(returnBeforePayout)
+        )
+        assertFalse(waText.contains("ganancia de tienda", ignoreCase = true))
+        assertFalse(waText.contains("costo", ignoreCase = true))
+    }
 }
+
 
 
 

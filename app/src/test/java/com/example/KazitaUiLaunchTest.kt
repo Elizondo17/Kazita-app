@@ -1783,5 +1783,176 @@ class KazitaResponsiveWideUiTest {
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
     }
+
+    @Test
+    fun promotionsAndCombos_ownerManagesAndVenderAutoAppliesAndSellerViewOnly() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val storeId = KazitaSampleData.SUPERUSER_STORE_ID
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, storeId)
+        }
+        composeRule.waitForIdle()
+
+        val prods = vm.activeStoreProducts.value.filter { it.active && it.visible && it.stock >= 2 }
+        val p1 = prods[0]
+        val p2 = prods[1]
+        composeRule.runOnUiThread {
+            vm.savePromotion(
+                com.example.data.model.KazitaPromotion(
+                    id = "",
+                    storeId = storeId,
+                    name = "Combo Test UI",
+                    typeRaw = com.example.data.model.PromotionType.COMBO.name,
+                    comboItems = listOf(
+                        com.example.data.model.PromotionComboItem(p1.id, 1, p1.name),
+                        com.example.data.model.PromotionComboItem(p2.id, 1, p2.name)
+                    ),
+                    fixedPrice = 1000.0,
+                    active = true
+                ),
+                isNew = true
+            )
+            vm.savePromotion(
+                com.example.data.model.KazitaPromotion(
+                    id = "",
+                    storeId = storeId,
+                    name = "2x1 UI Test",
+                    typeRaw = com.example.data.model.PromotionType.BUY_X_PAY_Y.name,
+                    scopeRaw = com.example.data.model.PromotionScope.PRODUCTS.name,
+                    productIds = listOf(p1.id),
+                    buyQuantity = 2,
+                    payQuantity = 1,
+                    active = true
+                ),
+                isNew = true
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1) Owner opens Promociones screen -> sees create button and both promo cards
+        composeRule.onNodeWithTag("nav_tab_promotions").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("promotions_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_promotion_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Combo Test UI").assertIsDisplayed()
+        composeRule.onNodeWithText("2x1 UI Test").assertIsDisplayed()
+
+        // 2) Navigate to Vender -> Combos tab shows combo card; adding 1 unit of p1 triggers upsell hint
+        composeRule.onNodeWithTag("nav_tab_new_sale").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_products_lazy_column")
+            .performScrollToNode(hasTestTag("sale_category_combos"))
+        composeRule.onNodeWithTag("sale_category_combos").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("sale_products_lazy_column")
+            .performScrollToNode(hasTestTag("sale_product_card_${p1.id}"))
+        composeRule.onNodeWithTag("sale_product_card_${p1.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sale_promo_upsell_banner").performScrollTo().assertIsDisplayed()
+
+        // 3) Seller sees Promociones in read-only mode (no create button)
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SELLER, storeId)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_promotions").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("promotions_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_promotion_button").assertDoesNotExist()
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
+
+    @Test
+    fun returnsAndCommissions_uiFlowsAndSellerPrivacyWorkEndToEnd() {
+        composeRule.waitForIdle()
+        val vm = ViewModelProvider(composeRule.activity)[KazitaViewModel::class.java]
+        val storeId = KazitaSampleData.MODA_SUR_STORE_ID
+
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.OWNER, storeId)
+        }
+        composeRule.waitForIdle()
+
+        val prod = vm.activeStoreProducts.value.first { it.active && it.visible && it.stock >= 3 }
+        val seller = vm.activeStoreMembers.value.first { it.role == com.example.data.model.StoreMemberRole.SELLER }
+
+        composeRule.runOnUiThread {
+            vm.completeSale(
+                cartLines = listOf(com.example.data.model.CartLineItem(prod, 2)),
+                sellerId = seller.id,
+                paymentMethod = com.example.data.model.SalePaymentMethod.EFECTIVO
+            )
+        }
+        composeRule.waitForIdle()
+        val createdSale = vm.lastCompletedSale.value!!
+        composeRule.runOnUiThread { vm.clearLastCompletedSale() }
+        composeRule.waitForIdle()
+
+        // 1) Owner opens Dashboard -> recent sales overflow -> Devolver o cambiar -> confirm return -> receipt share dialog shows
+        composeRule.onNodeWithTag("nav_tab_dashboard").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_lazy_column")
+            .performScrollToNode(hasTestTag("sale_menu_${createdSale.id}"))
+        composeRule.onNodeWithTag("sale_menu_${createdSale.id}")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("return_sale_btn_${createdSale.id}")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sale_return_plus_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_sale_return_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("return_receipt_share_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("return_receipt_share_wa_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("return_receipt_share_pdf_btn").assertIsDisplayed()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
+
+        // 2) Owner opens Comisiones -> settles payout -> payout card appears with share buttons
+        composeRule.onNodeWithTag("nav_tab_commissions").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("commissions_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("commissions_seller_chip_${com.example.data.model.normalizeGoogleEmail(seller.email)}")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("commissions_screen")
+            .performScrollToNode(hasTestTag("register_commission_payout_btn"))
+        composeRule.onNodeWithTag("register_commission_payout_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("commissions_confirm_payout_button").performClick()
+        composeRule.waitForIdle()
+        val payout = vm.activeStoreCommissionPayouts.value.first()
+        composeRule.onNodeWithTag("commissions_screen")
+            .performScrollToNode(hasTestTag("commission_payout_card_${payout.id}"))
+        composeRule.onNodeWithTag("commission_payout_card_${payout.id}").assertIsDisplayed()
+
+        // 3) Toggle seller hideProfitInUi = true -> Seller opens Mis comisiones -> hidden notice shown and ZERO "••••"
+        val sellerMember = vm.activeStoreMembers.value.first { it.role == com.example.data.model.StoreMemberRole.SELLER }
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SELLER, storeId)
+            vm.updateOwnMemberProfile(
+                newPhone = sellerMember.whatsappPhone,
+                showContactInCatalog = sellerMember.showContactInCatalog,
+                hideProfitInUi = true
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_tab_commissions").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("commissions_seller_hidden_card").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("••••", substring = true).fetchSemanticsNodes().size)
+
+        composeRule.runOnUiThread { vm.resetPrototypeSampleData() }
+    }
 }
+
 

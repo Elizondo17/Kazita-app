@@ -25,16 +25,22 @@ import com.example.data.model.CashMovementType
 import com.example.data.model.CashSession
 import com.example.data.model.CashSessionStatus
 import com.example.data.model.CatalogPublishResult
+import com.example.data.model.CommissionPayout
 import com.example.data.model.DEFAULT_STORE_PLANS
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.GENERAL_POOL_SELLER_ID
+import com.example.data.model.KazitaExchangeLine
 import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaHierarchyRequest
 import com.example.data.model.KazitaPreOrder
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaPromotion
+import com.example.data.model.KazitaReturn
+import com.example.data.model.KazitaReturnLine
+import com.example.data.model.KazitaReturnStatus
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
@@ -42,12 +48,16 @@ import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.MAX_BULK_STORE_BATCH_OPS
 import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
 import com.example.data.model.PLATFORM_STORE_NOTES_COLLECTION
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.ProductImportChunk
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
 import com.example.data.model.ProductPrivateData
+import com.example.data.model.PromotionComboItem
+import com.example.data.model.PromotionScope
+import com.example.data.model.PromotionType
 import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSellerInfo
 import com.example.data.model.PublicCatalogSnapshot
@@ -58,7 +68,11 @@ import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentRecord
 import com.example.data.model.SalePaymentStatus
 import com.example.data.model.SaleReceiptLine
+import com.example.data.model.SaleReturnCalculation
+import com.example.data.model.SaleReturnOrExchangeCalculation
 import com.example.data.model.SellerCommission
+import com.example.data.model.availableComboUnits
+import com.example.data.model.comboRegularPrice
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.SolicitudStepActionResult
 import com.example.data.model.StoreClient
@@ -2614,6 +2628,12 @@ class KazitaFirestoreRepository(context: Context) {
             currentPath = "${storeRef.path}/payments"
             val paymentRefs = storeRef.collection("payments").get().await().documents.map { it.reference }
 
+            currentPath = "${storeRef.path}/promotions"
+            val promotionRefs = storeRef.collection("promotions").get().await().documents.map { it.reference }
+
+            currentPath = "${storeRef.path}/discount_codes"
+            val discountCodeRefs = storeRef.collection("discount_codes").get().await().documents.map { it.reference }
+
             currentPath = "${storeRef.path}/private"
             val storePrivateRefs = storeRef.collection("private").get().await().documents.map { it.reference }
 
@@ -2695,6 +2715,7 @@ class KazitaFirestoreRepository(context: Context) {
                 StoreDeletionStage("Eliminando encargos", preOrderRefs),
                 StoreDeletionStage("Eliminando auditoría de tienda", auditLogRefs),
                 StoreDeletionStage("Eliminando historial de pagos", paymentRefs),
+                StoreDeletionStage("Eliminando promociones y códigos", promotionRefs + discountCodeRefs),
                 StoreDeletionStage("Eliminando configuración privada de tienda", storePrivateRefs),
                 StoreDeletionStage("Eliminando resumen de salud y notas", storeStatsRefs + platformNoteRefs),
                 StoreDeletionStage("Eliminando subcolecciones de catálogo público", pubSubRefs),
@@ -2993,13 +3014,53 @@ class KazitaFirestoreRepository(context: Context) {
             m["offerLabel"] = item.offerLabel.trim().take(24)
             m["offerEndsAtMs"] = item.offerEndsAtMs.coerceAtLeast(0L)
         }
+        if (item.isCombo) {
+            m["isCombo"] = true
+            m["comboPromoId"] = item.comboPromoId.trim().take(120)
+            m["comboComponents"] = item.comboComponents.map { ci ->
+                mapOf(
+                    "productId" to ci.productId.trim().take(120),
+                    "quantity" to ci.quantity.coerceAtLeast(1),
+                    "productName" to ci.productName.trim().take(80)
+                )
+            }
+        }
+        if (item.promoTag.isNotBlank()) {
+            m["promoTag"] = item.promoTag.trim().take(32)
+        }
         return m
     }
+
+    private fun buildSingleDocPromotionMap(promo: KazitaPromotion): Map<String, Any> = mapOf(
+        "id" to promo.id.trim().take(120),
+        "name" to promo.name.trim().take(80),
+        "typeRaw" to promo.type.name,
+        "scopeRaw" to promo.scope.name,
+        "productIds" to promo.productIds.take(100),
+        "category" to promo.category.trim().take(40),
+        "comboItems" to promo.comboItems.take(20).map { ci ->
+            mapOf(
+                "productId" to ci.productId.trim().take(120),
+                "quantity" to ci.quantity.coerceAtLeast(1),
+                "productName" to ci.productName.trim().take(80)
+            )
+        },
+        "buyQuantity" to promo.buyQuantity.coerceIn(1, 100),
+        "payQuantity" to promo.payQuantity.coerceIn(0, 100),
+        "fixedPrice" to kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0),
+        "secondUnitDiscountPercent" to promo.secondUnitDiscountPercent.coerceIn(0.0, 100.0),
+        "startsAtMs" to promo.startsAtMs.coerceAtLeast(0L),
+        "endsAtMs" to promo.endsAtMs.coerceAtLeast(0L),
+        "maxUses" to promo.maxUses.coerceAtLeast(0),
+        "usedCount" to promo.usedCount.coerceAtLeast(0),
+        "allowDiscountCode" to promo.allowDiscountCode
+    )
 
     private fun buildSingleDocPublicCatalog(
         store: StoreSummary,
         members: List<StoreMember>,
         products: List<KazitaProduct>,
+        promotions: List<KazitaPromotion> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Map<String, Any>, CatalogPublishResult> {
         val cleanName = store.name.trim().ifBlank { "Kazita" }.take(60)
@@ -3015,14 +3076,63 @@ class KazitaFirestoreRepository(context: Context) {
             )
         }
 
-        val candidateItems = products
-            .filter { it.active && it.visible }
+        val activePromos = promotions
+            .filter { it.isCurrentlyValid(nowMs) }
+            .sortedBy { it.createdAtMs }
+            .take(MAX_PUBLIC_CATALOG_PROMOTIONS)
+
+        val visibleProducts = products.filter { it.active && it.visible }
+        val visibleById = visibleProducts.associateBy { it.id }
+
+        val comboCatalogItems = activePromos
+            .filter { it.type == PromotionType.COMBO && it.comboItems.isNotEmpty() }
+            .mapNotNull { promo ->
+                val matched = promo.comboItems.mapNotNull { ci ->
+                    visibleById[ci.productId]?.let { ci to it }
+                }
+                if (matched.size != promo.comboItems.size) return@mapNotNull null
+                val avail = availableComboUnits(promo, matched.map { it.second }).coerceIn(0, 1_000_000)
+                val regular = kotlin.math.round(comboRegularPrice(promo, matched.map { it.second }, nowMs))
+                val fixedRounded = kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0)
+                val heroPhoto = matched.firstOrNull { it.second.photoUrl.isNotBlank() }
+                    ?.second?.photoUrl.orEmpty().trim().take(600)
+                PublicCatalogSnapshotItem(
+                    id = "combo_${promo.id}",
+                    name = promo.name.trim().ifBlank { "Combo" }.take(80),
+                    category = "Combos",
+                    photoUrl = heroPhoto,
+                    salePrice = fixedRounded,
+                    stock = avail,
+                    availabilityStatus = if (avail > 0) "DISPONIBLE" else "AGOTADO",
+                    visible = true,
+                    allowPreOrderWithoutStock = false,
+                    originalPrice = if (regular > fixedRounded + 0.005) regular else 0.0,
+                    offerLabel = "COMBO",
+                    offerEndsAtMs = promo.endsAtMs.coerceAtLeast(0L),
+                    isCombo = true,
+                    comboPromoId = promo.id,
+                    comboComponents = matched.map { (ci, prod) ->
+                        PromotionComboItem(
+                            productId = prod.id,
+                            quantity = ci.quantity.coerceAtLeast(1),
+                            productName = ci.productName.ifBlank { prod.name }.take(80)
+                        )
+                    },
+                    promoTag = "COMBO"
+                )
+            }
+
+        val regularItems = visibleProducts
             .sortedBy { it.name.lowercase() }
-            .take(MAX_PUBLIC_CATALOG_ITEMS)
             .map { product ->
                 val cleanStock = product.stock.coerceIn(0, 1_000_000)
                 val normalizedProd = product.copy(stock = cleanStock, inStock = cleanStock > 0)
                 val resolvedPrice = normalizedProd.resolveEffectivePrice(nowMs)
+                val matchingPromoTag = activePromos
+                    .firstOrNull { it.type != PromotionType.COMBO && it.matchesProduct(normalizedProd) }
+                    ?.shortBadgeLabel()
+                    ?.take(32)
+                    .orEmpty()
                 PublicCatalogSnapshotItem(
                     id = product.id,
                     name = product.name.trim().ifBlank { "Producto" }.take(80),
@@ -3035,24 +3145,28 @@ class KazitaFirestoreRepository(context: Context) {
                     allowPreOrderWithoutStock = product.allowPreOrderWithoutStock,
                     originalPrice = if (resolvedPrice.hasActiveOffer) resolvedPrice.basePrice else 0.0,
                     offerLabel = if (resolvedPrice.hasActiveOffer) resolvedPrice.activeLabel else "",
-                    offerEndsAtMs = if (resolvedPrice.hasActiveOffer) resolvedPrice.endsAtMs else 0L
+                    offerEndsAtMs = if (resolvedPrice.hasActiveOffer) resolvedPrice.endsAtMs else 0L,
+                    promoTag = matchingPromoTag
                 )
             }
 
-        fun buildPayloadWith(itemsList: List<PublicCatalogSnapshotItem>): Map<String, Any> = mapOf(
-            "storeId" to store.id,
-            "storeCode" to cleanCode,
-            "name" to cleanName,
-            "active" to store.active,
-            "blockedReason" to store.blockedReason.trim().take(40),
-            "publicCatalogEnabled" to true,
-            "expiresAtMs" to store.expiresAtMs.coerceAtLeast(0L),
-            "ownerWhatsapp" to ownerWhatsapp,
-            "publicSellers" to publicSellersMap,
-            "items" to itemsList.map(::buildSingleDocItemMap),
-            "updatedAtMs" to nowMs,
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
+        val candidateItems = (comboCatalogItems + regularItems).take(MAX_PUBLIC_CATALOG_ITEMS)
+
+        fun buildPayloadWith(itemsList: List<PublicCatalogSnapshotItem>): Map<String, Any> = buildMap {
+            put("storeId", store.id)
+            put("storeCode", cleanCode)
+            put("name", cleanName)
+            put("active", store.active)
+            put("blockedReason", store.blockedReason.trim().take(40))
+            put("publicCatalogEnabled", true)
+            put("expiresAtMs", store.expiresAtMs.coerceAtLeast(0L))
+            put("ownerWhatsapp", ownerWhatsapp)
+            put("publicSellers", publicSellersMap)
+            put("items", itemsList.map(::buildSingleDocItemMap))
+            put("promotions", activePromos.map(::buildSingleDocPromotionMap))
+            put("updatedAtMs", nowMs)
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
 
         var workingItems = candidateItems
         var payload = buildPayloadWith(workingItems)
@@ -3099,6 +3213,7 @@ class KazitaFirestoreRepository(context: Context) {
             ownerWhatsapp = ownerWhatsapp,
             publicSellers = publicSellersModels,
             items = workingItems,
+            promotions = activePromos,
             updatedAtMs = nowMs,
             isFromLegacySubcollection = false
         )
@@ -3115,7 +3230,8 @@ class KazitaFirestoreRepository(context: Context) {
     suspend fun publishPublicCatalogSnapshot(
         store: StoreSummary,
         members: List<StoreMember>,
-        products: List<KazitaProduct>
+        products: List<KazitaProduct>,
+        promotions: List<KazitaPromotion> = emptyList()
     ): Result<CatalogPublishResult> {
         val storeRef = db.collection("stores").document(store.id)
         val pubRef = db.collection("public_catalog").document(store.id)
@@ -3135,6 +3251,7 @@ class KazitaFirestoreRepository(context: Context) {
                 store = store,
                 members = resolvedMembers,
                 products = products,
+                promotions = promotions,
                 nowMs = nowMs
             )
             pubRef.set(payload).await()
@@ -3169,6 +3286,46 @@ class KazitaFirestoreRepository(context: Context) {
                 }
             }
 
+            val parsedPromos = (snap.get("promotions") as? List<*>)?.mapNotNull { entry ->
+                val pm = entry as? Map<*, *> ?: return@mapNotNull null
+                val pid = pm["id"]?.toString()?.trim().orEmpty()
+                val pname = pm["name"]?.toString()?.trim().orEmpty()
+                if (pid.isBlank() || pname.isBlank()) return@mapNotNull null
+                val comboRaw = (pm["comboItems"] as? List<*>)?.mapNotNull { ce ->
+                    val cm = ce as? Map<*, *> ?: return@mapNotNull null
+                    val cid = cm["productId"]?.toString()?.trim().orEmpty()
+                    if (cid.isBlank()) return@mapNotNull null
+                    PromotionComboItem(
+                        productId = cid,
+                        quantity = (cm["quantity"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1,
+                        productName = cm["productName"]?.toString().orEmpty()
+                    )
+                }.orEmpty()
+                val prodIds = (pm["productIds"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
+                KazitaPromotion(
+                    id = pid,
+                    storeId = storeId,
+                    name = pname,
+                    typeRaw = PromotionType.fromRaw(pm["typeRaw"]?.toString()).name,
+                    scopeRaw = PromotionScope.fromRaw(pm["scopeRaw"]?.toString()).name,
+                    productIds = prodIds,
+                    category = pm["category"]?.toString().orEmpty(),
+                    comboItems = comboRaw,
+                    buyQuantity = (pm["buyQuantity"] as? Number)?.toInt() ?: 2,
+                    payQuantity = (pm["payQuantity"] as? Number)?.toInt() ?: 1,
+                    fixedPrice = (pm["fixedPrice"] as? Number)?.toDouble() ?: 0.0,
+                    secondUnitDiscountPercent = (pm["secondUnitDiscountPercent"] as? Number)?.toDouble() ?: 50.0,
+                    active = true,
+                    startsAtMs = (pm["startsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                    endsAtMs = (pm["endsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                    maxUses = (pm["maxUses"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+                    usedCount = (pm["usedCount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+                    allowDiscountCode = (pm["allowDiscountCode"] as? Boolean) ?: false
+                )
+            }.orEmpty()
+
             val hasItemsArray = snap.contains("items")
             val parsedItems: List<PublicCatalogSnapshotItem>
             var isLegacy = false
@@ -3183,6 +3340,16 @@ class KazitaFirestoreRepository(context: Context) {
                     val priceVal = (m["salePrice"] as? Number)?.toDouble() ?: 0.0
                     val visibleVal = (m["visible"] as? Boolean) ?: true
                     val allowPreOrderVal = (m["allowPreOrderWithoutStock"] as? Boolean) ?: false
+                    val comboComps = (m["comboComponents"] as? List<*>)?.mapNotNull { ce ->
+                        val cm = ce as? Map<*, *> ?: return@mapNotNull null
+                        val cid = cm["productId"]?.toString()?.trim().orEmpty()
+                        if (cid.isBlank()) return@mapNotNull null
+                        PromotionComboItem(
+                            productId = cid,
+                            quantity = (cm["quantity"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1,
+                            productName = cm["productName"]?.toString().orEmpty()
+                        )
+                    }.orEmpty()
                     PublicCatalogSnapshotItem(
                         id = id,
                         name = name,
@@ -3197,7 +3364,11 @@ class KazitaFirestoreRepository(context: Context) {
                         allowPreOrderWithoutStock = allowPreOrderVal,
                         originalPrice = (m["originalPrice"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
                         offerLabel = m["offerLabel"]?.toString().orEmpty(),
-                        offerEndsAtMs = (m["offerEndsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                        offerEndsAtMs = (m["offerEndsAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                        isCombo = (m["isCombo"] as? Boolean) ?: false,
+                        comboPromoId = m["comboPromoId"]?.toString().orEmpty(),
+                        comboComponents = comboComps,
+                        promoTag = m["promoTag"]?.toString().orEmpty()
                     )
                 }
             } else {
@@ -3237,6 +3408,7 @@ class KazitaFirestoreRepository(context: Context) {
                     ownerWhatsapp = snap.getString("ownerWhatsapp").orEmpty(),
                     publicSellers = sellers,
                     items = parsedItems,
+                    promotions = parsedPromos,
                     updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                     isFromLegacySubcollection = isLegacy
                 )
@@ -3336,6 +3508,30 @@ class KazitaFirestoreRepository(context: Context) {
             db.document(docPath).update(
                 mapOf(
                     "kazitaBrandHidden" to hidden,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.UPDATE, docPath))
+        }
+    }
+
+    suspend fun updateStoreReturnSettings(
+        storeId: String,
+        sellersCanRegisterReturns: Boolean,
+        returnWindowDays: Int
+    ): Result<Unit> {
+        val docPath = "stores/$storeId"
+        return try {
+            requireUserId()
+            db.document(docPath).update(
+                mapOf(
+                    "sellersCanRegisterReturns" to sellersCanRegisterReturns,
+                    "returnWindowDays" to returnWindowDays.coerceIn(1, 365),
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -4951,6 +5147,7 @@ class KazitaFirestoreRepository(context: Context) {
         sellerMember: StoreMember?,
         sale: KazitaSale,
         isManager: Boolean = true,
+        appliedPromoUsageCounts: Map<String, Int> = emptyMap(),
         isOfflineHint: Boolean = false,
         onDeferredCommitSuccess: () -> Unit = {},
         onDeferredCommitFailure: (String) -> Unit = {}
@@ -4963,18 +5160,25 @@ class KazitaFirestoreRepository(context: Context) {
             val nowMs = System.currentTimeMillis()
             val batch = db.batch()
 
+            val qtyByProductId = linkedMapOf<String, Int>()
+            val prodById = linkedMapOf<String, KazitaProduct>()
             cartLines.forEach { line ->
                 if (line.quantity <= 0) {
                     throw IllegalStateException("Cantidad inválida para ${line.product.name}.")
                 }
-                if (line.product.stock < line.quantity) {
-                    throw IllegalStateException("Stock insuficiente para ${line.product.name} (disponible: ${line.product.stock}).")
+                prodById.putIfAbsent(line.product.id, line.product)
+                qtyByProductId[line.product.id] = (qtyByProductId[line.product.id] ?: 0) + line.quantity
+            }
+            qtyByProductId.forEach { (pid, totalQty) ->
+                val prod = prodById.getValue(pid)
+                if (prod.stock < totalQty) {
+                    throw IllegalStateException("Stock insuficiente para ${prod.name} (disponible: ${prod.stock}).")
                 }
-                val prodRef = storeRef.collection("products").document(line.product.id)
+                val prodRef = storeRef.collection("products").document(pid)
                 batch.update(
                     prodRef,
                     mapOf(
-                        "stock" to FieldValue.increment(-line.quantity.toLong()),
+                        "stock" to FieldValue.increment(-totalQty.toLong()),
                         "updatedAtMs" to nowMs,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -5051,13 +5255,25 @@ class KazitaFirestoreRepository(context: Context) {
 
             // IMPORTANTE: Nunca incluir unitCost ni costos en `sales` ni en `lineItems`.
             val safeLineMaps = sale.resolvedLineItems().map { line ->
-                mapOf(
-                    "productId" to line.productId.take(120),
-                    "productName" to line.productName.trim().take(100),
-                    "quantity" to line.quantity.coerceAtLeast(1),
-                    "unitPrice" to line.unitPrice.coerceAtLeast(0.0),
-                    "subtotal" to line.subtotal.coerceAtLeast(0.0)
-                )
+                buildMap<String, Any> {
+                    put("productId", line.productId.take(120))
+                    put("productName", line.productName.trim().take(100))
+                    put("quantity", line.quantity.coerceAtLeast(1))
+                    put("unitPrice", line.unitPrice.coerceAtLeast(0.0))
+                    put("subtotal", line.subtotal.coerceAtLeast(0.0))
+                    if (line.promoId.isNotBlank()) {
+                        put("promoId", line.promoId.trim().take(120))
+                    }
+                    if (line.promoDiscount > 0.0) {
+                        put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
+                    }
+                    if (line.returnedQuantity > 0) {
+                        put("returnedQuantity", line.returnedQuantity)
+                    }
+                    if (line.commissionAmount > 0.0) {
+                        put("commissionAmount", line.commissionAmount.coerceAtLeast(0.0))
+                    }
+                }
             }
 
             val normalizedCode = normalizeDiscountCode(sale.discountCode)
@@ -5072,6 +5288,22 @@ class KazitaFirestoreRepository(context: Context) {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+            }
+
+            appliedPromoUsageCounts.forEach { (promoId, times) ->
+                val cleanPromoId = promoId.trim()
+                val safeTimes = times.coerceIn(0, 50)
+                if (cleanPromoId.isNotBlank() && safeTimes > 0) {
+                    val promoRef = storeRef.collection("promotions").document(cleanPromoId)
+                    batch.update(
+                        promoRef,
+                        mapOf(
+                            "usedCount" to FieldValue.increment(safeTimes.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
             }
 
             val salePayload = mutableMapOf<String, Any>(
@@ -5097,12 +5329,24 @@ class KazitaFirestoreRepository(context: Context) {
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (sale.promoDiscountAmount > 0.0) {
+                salePayload["promoDiscountAmount"] = sale.promoDiscountAmount.coerceAtLeast(0.0)
+            }
+            if (sale.promoSummary.isNotBlank()) {
+                salePayload["promoSummary"] = sale.promoSummary.trim().take(160)
+            }
             if (sale.source.isNotBlank()) {
                 salePayload["source"] = sale.source.trim().take(32)
             }
             if (sale.sourceRef.isNotBlank()) {
                 salePayload["sourceRef"] = sale.sourceRef.trim().take(120)
             }
+            if (sale.hasCommissionSnapshot) {
+                salePayload["hasCommissionSnapshot"] = true
+                salePayload["commissionTotal"] = sale.commissionTotal.coerceAtLeast(0.0)
+            }
+            salePayload["returnedTotal"] = sale.returnedTotal.coerceAtLeast(0.0)
+            salePayload["returnStatusRaw"] = sale.resolvedReturnStatus().name
             batch.set(saleRef, salePayload)
 
             val handled = AtomicBoolean(false)
@@ -5137,6 +5381,158 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, saleRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Registra una devolución parcial sobre una venta (solo gerencia) manteniendo prorrateo de
+     * promociones (`promoDiscount`), comisiones del vendedor y reposición de stock.
+     */
+    suspend fun applyPartialSaleReturnBatch(
+        storeId: String,
+        originalSale: KazitaSale,
+        returnCalc: SaleReturnCalculation,
+        sellerMember: StoreMember?,
+        returnStockToInventory: Boolean
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val saleRef = storeRef.collection("sales").document(originalSale.id)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+
+            val nextTotal = returnCalc.remainingTotalAmount.coerceAtLeast(0.0)
+            val prevPaid = originalSale.resolvedAmountPaid()
+            val nextPaid = minOf(prevPaid, nextTotal).coerceAtLeast(0.0)
+            val nextPending = (nextTotal - nextPaid).coerceAtLeast(0.0)
+            val nextStatus = when {
+                nextPending <= 0.01 -> SalePaymentStatus.PAGADA
+                nextPaid > 0.01 -> SalePaymentStatus.PARCIAL
+                else -> SalePaymentStatus.PENDIENTE
+            }
+            val nextLinesSummary = returnCalc.remainingLines.joinToString(", ") { "${it.quantity}x ${it.productName}" }
+                .ifBlank { "Devolución" }
+                .take(240)
+            val safeRemainingLineMaps = returnCalc.remainingLines.map { line ->
+                buildMap<String, Any> {
+                    put("productId", line.productId.take(120))
+                    put("productName", line.productName.trim().take(100))
+                    put("quantity", line.quantity.coerceAtLeast(1))
+                    put("unitPrice", line.unitPrice.coerceAtLeast(0.0))
+                    put("subtotal", line.subtotal.coerceAtLeast(0.0))
+                    if (line.promoId.isNotBlank()) put("promoId", line.promoId.trim().take(120))
+                    if (line.promoDiscount > 0.0) put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
+                }
+            }
+            val nextPromoDiscount = returnCalc.remainingLines.sumOf { it.promoDiscount.coerceAtLeast(0.0) }
+            val nextCodeDiscount = if (originalSale.totalAmount > 0.01 && originalSale.discountAmount > 0.01) {
+                kotlin.math.round((originalSale.discountAmount * (nextTotal / originalSale.totalAmount)) * 100.0) / 100.0
+            } else 0.0
+
+            batch.update(
+                saleRef,
+                mapOf(
+                    "lineItems" to safeRemainingLineMaps,
+                    "itemsSummary" to nextLinesSummary,
+                    "totalAmount" to nextTotal,
+                    "amountPaid" to nextPaid,
+                    "balancePending" to nextPending,
+                    "paymentStatusRaw" to nextStatus.name,
+                    "sellerProfitEarned" to returnCalc.remainingSellerProfit.coerceAtLeast(0.0),
+                    "promoDiscountAmount" to nextPromoDiscount.coerceAtLeast(0.0),
+                    "discountAmount" to nextCodeDiscount.coerceAtLeast(0.0),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (returnStockToInventory) {
+                val qtyByProd = linkedMapOf<String, Int>()
+                returnCalc.lineSummaries.forEach { summary ->
+                    val pid = summary.line.productId.trim()
+                    if (pid.isNotBlank() && summary.returnQuantity > 0) {
+                        qtyByProd[pid] = (qtyByProd[pid] ?: 0) + summary.returnQuantity
+                    }
+                }
+                qtyByProd.forEach { (pid, addQty) ->
+                    val prodSnap = storeRef.collection("products").document(pid).get().await()
+                    if (prodSnap.exists()) {
+                        val currStock = (prodSnap.getLong("stock") ?: 0L).toInt().coerceAtLeast(0)
+                        val nextStock = (currStock + addQty).coerceIn(0, 1_000_000)
+                        batch.update(
+                            storeRef.collection("products").document(pid),
+                            mapOf(
+                                "stock" to nextStock,
+                                "inStock" to (nextStock > 0),
+                                "updatedAtMs" to nowMs,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (sellerMember != null && sellerMember.id != GENERAL_POOL_SELLER_ID) {
+                val sellerSnap = storeRef.collection("members").document(sellerMember.id).get().await()
+                if (sellerSnap.exists()) {
+                    val curSales = (sellerSnap.getDouble("todaySalesTotal") ?: 0.0).coerceAtLeast(0.0)
+                    val curProfit = (sellerSnap.getDouble("todayFixedProfitTotal") ?: 0.0).coerceAtLeast(0.0)
+                    batch.update(
+                        storeRef.collection("members").document(sellerMember.id),
+                        mapOf(
+                            "todaySalesTotal" to (curSales - returnCalc.totalRefundAmount).coerceAtLeast(0.0),
+                            "todayFixedProfitTotal" to (curProfit - returnCalc.totalSellerProfitDelta).coerceAtLeast(0.0),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            if (originalSale.clientId.isNotBlank()) {
+                val clientSnap = storeRef.collection("clients").document(originalSale.clientId).get().await()
+                if (clientSnap.exists()) {
+                    val prevPending = originalSale.resolvedBalancePending()
+                    val creditDelta = (prevPending - nextPending).coerceAtLeast(0.0)
+                    val curCredit = (clientSnap.getDouble("creditBalance") ?: 0.0).coerceAtLeast(0.0)
+                    val curSpent = (clientSnap.getDouble("totalSpent") ?: 0.0).coerceAtLeast(0.0)
+                    batch.update(
+                        storeRef.collection("clients").document(originalSale.clientId),
+                        mapOf(
+                            "creditBalance" to (curCredit - creditDelta).coerceAtLeast(0.0),
+                            "totalSpent" to (curSpent - returnCalc.totalRefundAmount).coerceAtLeast(0.0),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            val dayKey = formatDayKey(originalSale.createdAtMs.takeIf { it > 0L } ?: nowMs)
+            val dailyRef = storeRef.collection("daily").document(dayKey)
+            val paidDelta = (prevPaid - nextPaid).coerceAtLeast(0.0)
+            val creditDelta = (originalSale.resolvedBalancePending() - nextPending).coerceAtLeast(0.0)
+            batch.set(
+                dailyRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "dayKey" to dayKey,
+                    "totalSold" to FieldValue.increment(-returnCalc.totalRefundAmount.coerceAtLeast(0.0)),
+                    "totalCollected" to FieldValue.increment(-paidDelta),
+                    "totalCreditCreated" to FieldValue.increment(-creditDelta),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, saleRef.path)
             Result.failure(e)
         }
     }
@@ -6118,6 +6514,188 @@ class KazitaFirestoreRepository(context: Context) {
     ): Result<Unit> {
         val cleanCode = normalizeDiscountCode(code)
         val docRef = db.collection("stores").document(storeId).collection("discount_codes").document(cleanCode)
+        return try {
+            requireUserId()
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== COMBOS Y PROMOCIONES ====================
+
+    fun observePromotions(storeId: String): Flow<List<KazitaPromotion>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/promotions"
+        val col = db.collection("stores").document(storeId).collection("promotions")
+        emitAll(
+            col.snapshots()
+                .map { snap ->
+                    snap.documents.map { doc ->
+                        val prodIds = (doc.get("productIds") as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim()?.takeIf { id -> id.isNotBlank() } }
+                            .orEmpty()
+                        val comboItems = (doc.get("comboItems") as? List<*>)
+                            ?.mapNotNull { entry ->
+                                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                                val pid = m["productId"]?.toString()?.trim().orEmpty()
+                                if (pid.isBlank()) return@mapNotNull null
+                                PromotionComboItem(
+                                    productId = pid,
+                                    quantity = (m["quantity"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1,
+                                    productName = m["productName"]?.toString().orEmpty()
+                                )
+                            }
+                            .orEmpty()
+                        KazitaPromotion(
+                            id = doc.id,
+                            storeId = doc.getString("storeId") ?: storeId,
+                            name = doc.getString("name").orEmpty(),
+                            typeRaw = PromotionType.fromRaw(doc.getString("typeRaw")).name,
+                            scopeRaw = PromotionScope.fromRaw(doc.getString("scopeRaw")).name,
+                            productIds = prodIds,
+                            category = doc.getString("category").orEmpty(),
+                            comboItems = comboItems,
+                            buyQuantity = (doc.getLong("buyQuantity") ?: 2L).toInt().coerceIn(1, 100),
+                            payQuantity = (doc.getLong("payQuantity") ?: 1L).toInt().coerceIn(0, 100),
+                            fixedPrice = (doc.getDouble("fixedPrice") ?: 0.0).coerceAtLeast(0.0),
+                            secondUnitDiscountPercent = (doc.getDouble("secondUnitDiscountPercent") ?: 50.0).coerceIn(0.0, 100.0),
+                            active = doc.getBoolean("active") ?: true,
+                            startsAtMs = (doc.getLong("startsAtMs") ?: 0L).coerceAtLeast(0L),
+                            endsAtMs = (doc.getLong("endsAtMs") ?: 0L).coerceAtLeast(0L),
+                            maxUses = (doc.getLong("maxUses") ?: 0L).toInt().coerceAtLeast(0),
+                            usedCount = (doc.getLong("usedCount") ?: 0L).toInt().coerceAtLeast(0),
+                            allowDiscountCode = doc.getBoolean("allowDiscountCode") ?: false,
+                            createdAtMs = doc.getLong("createdAtMs") ?: 0L,
+                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                        )
+                    }.sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun savePromotion(
+        storeId: String,
+        promotion: KazitaPromotion,
+        isNew: Boolean
+    ): Result<Unit> {
+        val cleanId = promotion.id.trim().ifBlank { "promo_${System.currentTimeMillis()}" }
+        val cleanName = promotion.name.trim().take(80)
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("El nombre debe tener al menos 2 caracteres."))
+        }
+        val docRef = db.collection("stores").document(storeId).collection("promotions").document(cleanId)
+        val nowMs = System.currentTimeMillis()
+        val cleanProductIds = if (promotion.type != PromotionType.COMBO && promotion.scope == PromotionScope.PRODUCTS) {
+            promotion.productIds.map { it.trim().take(120) }.filter { it.isNotBlank() }.distinct().take(100)
+        } else emptyList()
+        val cleanComboItems = if (promotion.type == PromotionType.COMBO) {
+            promotion.comboItems.take(20).mapNotNull { ci ->
+                val pid = ci.productId.trim().take(120)
+                if (pid.isBlank()) null
+                else mapOf(
+                    "productId" to pid,
+                    "quantity" to ci.quantity.coerceIn(1, 100),
+                    "productName" to ci.productName.trim().take(80)
+                )
+            }
+        } else emptyList()
+        return try {
+            requireUserId()
+            if (isNew) {
+                val payload = mapOf(
+                    "storeId" to storeId,
+                    "name" to cleanName,
+                    "typeRaw" to promotion.type.name,
+                    "scopeRaw" to promotion.scope.name,
+                    "productIds" to cleanProductIds,
+                    "category" to promotion.category.trim().take(40),
+                    "comboItems" to cleanComboItems,
+                    "buyQuantity" to promotion.buyQuantity.coerceIn(1, 100),
+                    "payQuantity" to promotion.payQuantity.coerceIn(0, 100),
+                    "fixedPrice" to kotlin.math.round(promotion.fixedPrice).coerceAtLeast(0.0),
+                    "secondUnitDiscountPercent" to promotion.secondUnitDiscountPercent.coerceIn(0.0, 100.0),
+                    "active" to promotion.active,
+                    "startsAtMs" to promotion.startsAtMs.coerceAtLeast(0L),
+                    "endsAtMs" to promotion.endsAtMs.coerceAtLeast(0L),
+                    "maxUses" to promotion.maxUses.coerceAtLeast(0),
+                    "usedCount" to 0,
+                    "allowDiscountCode" to promotion.allowDiscountCode,
+                    "createdAtMs" to (promotion.createdAtMs.takeIf { it > 0L } ?: nowMs),
+                    "updatedAtMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "typeRaw" to promotion.type.name,
+                        "scopeRaw" to promotion.scope.name,
+                        "productIds" to cleanProductIds,
+                        "category" to promotion.category.trim().take(40),
+                        "comboItems" to cleanComboItems,
+                        "buyQuantity" to promotion.buyQuantity.coerceIn(1, 100),
+                        "payQuantity" to promotion.payQuantity.coerceIn(0, 100),
+                        "fixedPrice" to kotlin.math.round(promotion.fixedPrice).coerceAtLeast(0.0),
+                        "secondUnitDiscountPercent" to promotion.secondUnitDiscountPercent.coerceIn(0.0, 100.0),
+                        "active" to promotion.active,
+                        "startsAtMs" to promotion.startsAtMs.coerceAtLeast(0L),
+                        "endsAtMs" to promotion.endsAtMs.coerceAtLeast(0L),
+                        "maxUses" to promotion.maxUses.coerceAtLeast(0),
+                        "allowDiscountCode" to promotion.allowDiscountCode,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePromotionActive(
+        storeId: String,
+        promoId: String,
+        active: Boolean
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("promotions").document(promoId)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "active" to active,
+                    "updatedAtMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePromotion(
+        storeId: String,
+        promoId: String
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId).collection("promotions").document(promoId)
         return try {
             requireUserId()
             docRef.delete().await()
@@ -7243,6 +7821,370 @@ class KazitaFirestoreRepository(context: Context) {
             }
         }
         return BulkStoreActionResultSummary("Enviar aviso de versión", succeeded, failures)
+    }
+
+    fun observeReturns(
+        storeId: String,
+        isSellerOnly: Boolean,
+        userEmail: String
+    ): Flow<List<KazitaReturn>> = flow {
+        val uid = requireUserId()
+        val cleanEmail = normalizeGoogleEmail(userEmail)
+        val col = db.collection("stores").document(storeId).collection("returns")
+        val query = if (isSellerOnly) {
+            col.whereEqualTo("sellerEmail", cleanEmail).limit(200)
+        } else {
+            col.orderBy("createdAtMs", Query.Direction.DESCENDING).limit(250)
+        }
+        val path = "stores/$storeId/returns"
+        emitAll(
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(KazitaReturn::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeCommissionPayouts(
+        storeId: String,
+        isSellerOnly: Boolean,
+        userEmail: String
+    ): Flow<List<CommissionPayout>> = flow {
+        val uid = requireUserId()
+        val cleanEmail = normalizeGoogleEmail(userEmail)
+        val col = db.collection("stores").document(storeId).collection("commission_payouts")
+        val query = if (isSellerOnly) {
+            col.whereEqualTo("sellerEmail", cleanEmail).limit(120)
+        } else {
+            col.orderBy("paidAtMs", Query.Direction.DESCENDING).limit(150)
+        }
+        val path = "stores/$storeId/commission_payouts"
+        emitAll(
+            query.snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.toObjects(CommissionPayout::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.paidAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    /**
+     * Registra una devolución o cambio en un único `WriteBatch` atómico (apto sin conexión con
+     * `FieldValue.increment`):
+     * 1) crea `stores/{storeId}/returns/{returnId}` (inmutable)
+     * 2) actualiza parcialmente la venta (`lineItems`, `returnedTotal`, `returnStatusRaw`, y saldo pendiente si aplica)
+     * 3) repone stock con `FieldValue.increment(+qty)` en productos marcados para volver al stock
+     * 4) descuenta stock con `FieldValue.increment(-qty)` en productos entregados por cambio
+     * 5) ajusta saldo/gasto/saldo a favor del cliente con `FieldValue.increment`
+     * 6) si el movimiento es en EFECTIVO y hay caja abierta (y el usuario es gerencia), crea el `CashMovement`
+     */
+    suspend fun registerReturnOrExchangeBatch(
+        storeId: String,
+        returnRecord: KazitaReturn,
+        originalSale: KazitaSale,
+        calc: SaleReturnOrExchangeCalculation,
+        clientSnapshot: StoreClient?,
+        openCashSessionId: String,
+        isManager: Boolean,
+        cashMovementId: String? = null
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val returnRef = storeRef.collection("returns").document(returnRecord.id)
+        val saleRef = storeRef.collection("sales").document(originalSale.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+
+            val returnLinesPayload = returnRecord.lines.map { rl ->
+                mapOf(
+                    "lineIndex" to rl.lineIndex,
+                    "productId" to rl.productId.take(120),
+                    "productName" to rl.productName.trim().take(100),
+                    "quantity" to rl.quantity.coerceAtLeast(1),
+                    "unitPricePaid" to rl.unitPricePaid.coerceAtLeast(0.0),
+                    "paidSubtotal" to rl.paidSubtotal.coerceAtLeast(0.0),
+                    "commissionReversed" to rl.commissionReversed.coerceAtLeast(0.0),
+                    "returnToStock" to rl.returnToStock
+                )
+            }
+            val exchangeLinesPayload = returnRecord.exchangeLines.map { el ->
+                mapOf(
+                    "productId" to el.productId.take(120),
+                    "productName" to el.productName.trim().take(100),
+                    "quantity" to el.quantity.coerceAtLeast(1),
+                    "unitPrice" to el.unitPrice.coerceAtLeast(0.0),
+                    "subtotal" to el.subtotal.coerceAtLeast(0.0)
+                )
+            }
+            val returnPayload = mapOf(
+                "storeId" to storeId,
+                "saleId" to originalSale.id,
+                "saleReceiptCode" to returnRecord.saleReceiptCode.take(40),
+                "sellerId" to returnRecord.sellerId.take(80),
+                "sellerEmail" to returnRecord.sellerEmail.trim().lowercase().ifBlank { email }.take(120),
+                "sellerName" to returnRecord.sellerName.trim().take(60),
+                "clientId" to returnRecord.clientId.take(120),
+                "clientName" to returnRecord.clientName.trim().take(80),
+                "clientPhone" to returnRecord.clientPhone.trim().take(40),
+                "lines" to returnLinesPayload,
+                "exchangeLines" to exchangeLinesPayload,
+                "totalReturnedAmount" to returnRecord.totalReturnedAmount.coerceAtLeast(0.0),
+                "exchangeTotalAmount" to returnRecord.exchangeTotalAmount.coerceAtLeast(0.0),
+                "netDifference" to returnRecord.netDifference,
+                "receivableReductionAmount" to returnRecord.receivableReductionAmount.coerceAtLeast(0.0),
+                "storeCreditGranted" to returnRecord.storeCreditGranted.coerceAtLeast(0.0),
+                "cashRefundAmount" to returnRecord.cashRefundAmount.coerceAtLeast(0.0),
+                "customerChargeAmount" to returnRecord.customerChargeAmount.coerceAtLeast(0.0),
+                "resolutionRaw" to returnRecord.resolution.name,
+                "paymentMethodRaw" to returnRecord.paymentMethod.name,
+                "reasonRaw" to returnRecord.reason.name,
+                "reasonNote" to returnRecord.reasonNote.trim().take(240),
+                "returnToStock" to returnRecord.returnToStock,
+                "commissionReversed" to returnRecord.commissionReversed.coerceAtLeast(0.0),
+                "exceededReturnWindow" to returnRecord.exceededReturnWindow,
+                "recordedByUid" to uid,
+                "recordedByEmail" to email.take(120),
+                "recordedByName" to returnRecord.recordedByName.trim().take(60),
+                "createdAtMs" to returnRecord.createdAtMs.coerceAtLeast(0L),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            batch.set(returnRef, returnPayload)
+
+            val updatedSaleLineMaps = calc.updatedSaleLines.map { line ->
+                buildMap<String, Any> {
+                    put("productId", line.productId.take(120))
+                    put("productName", line.productName.trim().take(100))
+                    put("quantity", line.quantity.coerceAtLeast(1))
+                    put("unitPrice", line.unitPrice.coerceAtLeast(0.0))
+                    put("subtotal", line.subtotal.coerceAtLeast(0.0))
+                    if (line.promoId.isNotBlank()) put("promoId", line.promoId.trim().take(120))
+                    if (line.promoDiscount > 0.0) put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
+                    if (line.returnedQuantity > 0) put("returnedQuantity", line.returnedQuantity)
+                    if (line.commissionAmount > 0.0) put("commissionAmount", line.commissionAmount.coerceAtLeast(0.0))
+                }
+            }
+            val saleUpdates = mutableMapOf<String, Any>(
+                "lineItems" to updatedSaleLineMaps,
+                "returnedTotal" to calc.nextSaleReturnedTotal.coerceIn(0.0, originalSale.totalAmount),
+                "returnStatusRaw" to calc.nextSaleReturnStatus.name,
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (calc.receivableReductionAmount > 0.005) {
+                saleUpdates["balancePending"] = calc.nextSaleBalancePending.coerceAtLeast(0.0)
+                saleUpdates["paymentStatusRaw"] = calc.nextSalePaymentStatus.name
+            }
+            batch.update(saleRef, saleUpdates)
+
+            val netStockDeltaByProduct = linkedMapOf<String, Int>()
+            returnRecord.lines.forEach { rl ->
+                val pid = rl.productId.trim()
+                if (rl.returnToStock && pid.isNotBlank() && rl.quantity > 0) {
+                    netStockDeltaByProduct[pid] = (netStockDeltaByProduct[pid] ?: 0) + rl.quantity
+                }
+            }
+            returnRecord.exchangeLines.forEach { el ->
+                val pid = el.productId.trim()
+                if (pid.isNotBlank() && el.quantity > 0) {
+                    netStockDeltaByProduct[pid] = (netStockDeltaByProduct[pid] ?: 0) - el.quantity
+                }
+            }
+            netStockDeltaByProduct.forEach { (pid, delta) ->
+                if (delta != 0) {
+                    batch.update(
+                        storeRef.collection("products").document(pid),
+                        mapOf(
+                            "stock" to FieldValue.increment(delta.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            if (originalSale.clientId.isNotBlank() && clientSnapshot != null) {
+                val clientUpdates = mutableMapOf<String, Any>()
+                val creditDec = minOf(clientSnapshot.creditBalance.coerceAtLeast(0.0), calc.receivableReductionAmount.coerceAtLeast(0.0))
+                if (creditDec > 0.005) {
+                    clientUpdates["creditBalance"] = FieldValue.increment(-creditDec)
+                }
+                val netSpentDelta = (calc.exchangeTotalAmount - calc.totalReturnedAmount)
+                val safeSpentIncrement = if (netSpentDelta < 0.0) {
+                    -minOf(clientSnapshot.totalSpent.coerceAtLeast(0.0), kotlin.math.abs(netSpentDelta))
+                } else {
+                    netSpentDelta
+                }
+                if (kotlin.math.abs(safeSpentIncrement) > 0.005) {
+                    clientUpdates["totalSpent"] = FieldValue.increment(safeSpentIncrement)
+                }
+                if (calc.storeCreditGranted > 0.005) {
+                    clientUpdates["storeCreditBalance"] = FieldValue.increment(calc.storeCreditGranted)
+                }
+                if (clientUpdates.isNotEmpty()) {
+                    clientUpdates["updatedAtMs"] = nowMs
+                    clientUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                    batch.update(storeRef.collection("clients").document(originalSale.clientId), clientUpdates)
+                }
+            }
+
+            if (isManager && openCashSessionId.isNotBlank() && !cashMovementId.isNullOrBlank() &&
+                returnRecord.paymentMethod == SalePaymentMethod.EFECTIVO
+            ) {
+                val movType: CashMovementType?
+                val movAmt: Double
+                val movNote: String
+                when {
+                    calc.cashRefundAmount > 0.01 -> {
+                        movType = CashMovementType.RETIRO
+                        movAmt = calc.cashRefundAmount
+                        movNote = "Reembolso devolución ${returnRecord.shortReturnCode()} (${returnRecord.saleReceiptCode})".take(240)
+                    }
+                    calc.customerChargeAmount > 0.01 -> {
+                        movType = CashMovementType.INGRESO
+                        movAmt = calc.customerChargeAmount
+                        movNote = "Diferencia cambio ${returnRecord.shortReturnCode()} (${returnRecord.saleReceiptCode})".take(240)
+                    }
+                    else -> {
+                        movType = null
+                        movAmt = 0.0
+                        movNote = ""
+                    }
+                }
+                if (movType != null && movAmt > 0.01) {
+                    batch.set(
+                        storeRef.collection("cash_movements").document(cashMovementId),
+                        mapOf(
+                            "storeId" to storeId,
+                            "sessionId" to openCashSessionId.take(120),
+                            "typeRaw" to movType.name,
+                            "amount" to movAmt,
+                            "note" to movNote,
+                            "recordedByUid" to uid,
+                            "recordedByEmail" to email.take(120),
+                            "recordedByName" to returnRecord.recordedByName.trim().take(60),
+                            "createdAtMs" to returnRecord.createdAtMs.coerceAtLeast(0L),
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, returnRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun registerCommissionPayoutBatches(
+        storeId: String,
+        payout: CommissionPayout,
+        openCashSessionId: String = "",
+        cashMovementId: String? = null
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val payoutRef = storeRef.collection("commission_payouts").document(payout.id)
+        return try {
+            val uid = requireUserId()
+            val email = requireVerifiedEmail()
+            val nowMs = System.currentTimeMillis()
+            val saleChunks = payout.saleIds.chunked(380)
+            val firstSaleChunk = saleChunks.firstOrNull().orEmpty()
+
+            val firstBatch = db.batch()
+            firstBatch.set(
+                payoutRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "sellerId" to payout.sellerId.take(80),
+                    "sellerEmail" to payout.sellerEmail.trim().lowercase().take(120),
+                    "sellerName" to payout.sellerName.trim().ifBlank { "Equipo" }.take(60),
+                    "periodStartMs" to payout.periodStartMs.coerceAtLeast(0L),
+                    "periodEndMs" to payout.periodEndMs.coerceAtLeast(payout.periodStartMs),
+                    "periodLabel" to payout.periodLabel.trim().take(80),
+                    "saleIds" to payout.saleIds.take(200),
+                    "returnIds" to payout.returnIds.take(200),
+                    "grossCommission" to payout.grossCommission.coerceAtLeast(0.0),
+                    "returnsDeduction" to payout.returnsDeduction.coerceAtLeast(0.0),
+                    "netAmount" to payout.netAmount.coerceAtLeast(0.0),
+                    "paymentMethodRaw" to payout.paymentMethod.name,
+                    "note" to payout.note.trim().take(240),
+                    "paidAtMs" to payout.paidAtMs.coerceAtLeast(0L),
+                    "recordedByUid" to uid,
+                    "recordedByEmail" to email.take(120),
+                    "recordedByName" to payout.recordedByName.trim().take(60),
+                    "createdAtMs" to payout.createdAtMs.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            firstSaleChunk.forEach { saleId ->
+                firstBatch.update(
+                    storeRef.collection("sales").document(saleId),
+                    mapOf(
+                        "commissionPayoutId" to payout.id.take(80),
+                        "commissionPaidAtMs" to payout.paidAtMs.coerceAtLeast(1L),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (openCashSessionId.isNotBlank() && !cashMovementId.isNullOrBlank() &&
+                payout.paymentMethod == SalePaymentMethod.EFECTIVO && payout.netAmount > 0.01
+            ) {
+                firstBatch.set(
+                    storeRef.collection("cash_movements").document(cashMovementId),
+                    mapOf(
+                        "storeId" to storeId,
+                        "sessionId" to openCashSessionId.take(120),
+                        "typeRaw" to CashMovementType.RETIRO.name,
+                        "amount" to payout.netAmount,
+                        "note" to "Liquidación comisiones ${payout.sellerName} (${payout.shortPayoutCode()})".take(240),
+                        "recordedByUid" to uid,
+                        "recordedByEmail" to email.take(120),
+                        "recordedByName" to payout.recordedByName.trim().take(60),
+                        "createdAtMs" to payout.paidAtMs.coerceAtLeast(0L),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            firstBatch.commit().await()
+
+            for (extraChunk in saleChunks.drop(1)) {
+                val batch = db.batch()
+                extraChunk.forEach { saleId ->
+                    batch.update(
+                        storeRef.collection("sales").document(saleId),
+                        mapOf(
+                            "commissionPayoutId" to payout.id.take(80),
+                            "commissionPaidAtMs" to payout.paidAtMs.coerceAtLeast(1L),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, payoutRef.path)
+            Result.failure(e)
+        }
     }
 
     private fun logFlowError(error: Throwable, op: OperationType, path: String, uid: String) {

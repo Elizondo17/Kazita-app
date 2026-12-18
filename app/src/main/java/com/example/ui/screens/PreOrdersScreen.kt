@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.CartLineItem
 import com.example.data.model.CleanupSaleCandidate
 import com.example.data.model.ClientReactivationRange
 import com.example.data.model.GENERAL_POOL_SELLER_ID
@@ -122,6 +123,7 @@ import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.computeReactivationCandidates
 import com.example.data.model.filterUnsoldPreOrdersForCleanup
 import com.example.data.model.formatCurrency
+import com.example.data.model.formatDateTimeShort
 import com.example.data.model.formatShortDate
 import com.example.data.model.isValidCleanupConfirmationText
 import com.example.data.model.requiresTypedCleanupConfirmation
@@ -163,14 +165,19 @@ fun PreOrdersScreen(
     val store by viewModel.activeStore.collectAsState()
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
     val sales by viewModel.activeStoreSales.collectAsState()
+    val products by viewModel.activeStoreProducts.collectAsState()
     val clients by viewModel.activeStoreClients.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val publicCatalogOrders by viewModel.activePublicCatalogOrders.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
+    val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
+    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
     val isSeller = session?.role == KazitaRole.SELLER
+    val canSellerRegisterReturn = !isManager && isSeller && store?.sellersCanRegisterReturns == true
+    val showCommissionInReturnDialog = if (isManager) !isSensitiveHidden else !isSellerProfitHidden
     val activeMembers = remember(members) { members.filter { it.active } }
     val pendingWebOrders = remember(publicCatalogOrders, preOrders) {
         val importedIds = preOrders.map { it.id }.toSet()
@@ -200,6 +207,7 @@ fun PreOrdersScreen(
     var clientPendingDelete by remember { mutableStateOf<StoreClient?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
+    var returnTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
     var showPreOrdersOverflowMenu by remember { mutableStateOf(false) }
     var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
     var preOrderPendingDelete by remember { mutableStateOf<KazitaPreOrder?>(null) }
@@ -1013,6 +1021,21 @@ fun PreOrdersScreen(
                 color = brand.textMuted,
                 fontSize = 12.sp
             )
+            if (targetClient.storeCreditBalance > 0.01) {
+                Surface(
+                    color = brand.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.testTag("client_store_credit_${targetClient.id}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.store_credit_balance_pill, formatCurrency(targetClient.storeCreditBalance)),
+                        color = brand.primaryContent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
             if (targetClient.notes.isNotBlank()) {
                 Text(targetClient.notes, color = brand.textSecondary, fontSize = 13.sp)
             }
@@ -1171,6 +1194,72 @@ fun PreOrdersScreen(
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Eliminar", color = brand.errorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+            if (isManager || canSellerRegisterReturn) {
+                val returnableClientSales = sales.filter { s ->
+                    s.clientId == targetClient.id &&
+                        s.hasReturnableItems() &&
+                        (isManager || s.sellerEmail.equals(session?.email, ignoreCase = true))
+                }.take(5)
+                if (returnableClientSales.isNotEmpty()) {
+                    HorizontalDivider(color = brand.border)
+                    Text(
+                        text = stringResource(R.string.return_or_exchange_cta),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    returnableClientSales.forEach { saleItem ->
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${saleItem.shortReceiptCode()} • ${formatCurrency(saleItem.totalAmount)}",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp
+                                    )
+                                    Text(
+                                        text = formatDateTimeShort(saleItem.createdAtMs),
+                                        color = brand.textMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onCloseDetail()
+                                        returnTargetSale = saleItem
+                                    },
+                                    border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("client_return_sale_btn_${saleItem.id}")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.return_or_exchange_cta),
+                                        color = brand.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1406,6 +1495,34 @@ fun PreOrdersScreen(
             onConfirm = { disposition ->
                 viewModel.deleteSinglePreOrder(deletingPreOrder.id, disposition)
                 preOrderPendingDelete = null
+            }
+        )
+    }
+
+    val targetReturnSale = returnTargetSale
+    if (targetReturnSale != null && (isManager || canSellerRegisterReturn)) {
+        SaleReturnOrExchangeDialog(
+            sale = targetReturnSale,
+            products = products,
+            returnWindowDays = store?.returnWindowDays ?: 30,
+            showCommissionAdjustment = showCommissionInReturnDialog,
+            onDismiss = { returnTargetSale = null },
+            onConfirm = { returnedQtyMap, returnToStockMap, resolution, exchangeItems, paymentMethod, reason, reasonNote ->
+                val created = viewModel.registerSaleReturnOrExchange(
+                    saleId = targetReturnSale.id,
+                    returnedQtyByLineIndex = returnedQtyMap,
+                    returnToStockByLineIndex = returnToStockMap,
+                    resolution = resolution,
+                    exchangeCartLines = exchangeItems.mapNotNull { ex ->
+                        products.firstOrNull { it.id == ex.productId }?.let { CartLineItem(it, ex.quantity) }
+                    },
+                    paymentMethod = paymentMethod,
+                    reason = reason,
+                    reasonNote = reasonNote
+                )
+                if (created != null) {
+                    returnTargetSale = null
+                }
             }
         )
     }

@@ -623,4 +623,73 @@
     <string name="whatsapp_order_store_code_mismatch">Este mensaje es de la tienda %1$s y tenés abierta %2$s.</string>
     <string name="whatsapp_order_max_lines_notice">Se leyeron hasta %1$d líneas del mensaje.</string>
     <string name="whatsapp_order_preorder_destination_tag">Encargo</string>
+
+    <!-- Combos y Promociones -->
+    <string name="nav_promotions">Promociones</string>
+    <string name="promotions_screen_title">Promociones</string>
+    <string name="promotions_subtitle">Creá combos fijos, 2x1, 3x2, segunda unidad con descuento y precios por cantidad.</string>
+    <string name="promotions_readonly_banner">Podés ver las promociones activas y aplicarlas al vender. Solo dueños y administradores las crean o editan.</string>
+    <string name="promotions_empty_title">Todavía no creaste promociones</string>
+    <string name="promotions_empty_body">Armá combos o descuentos por cantidad y se aplican solos al vender y en tu catálogo web.</string>
+    <string name="promotions_create_cta">Crear promoción</string>
+    <string name="promotion_new_title">Nueva promoción</string>
+    <string name="promotion_edit_title">Editar promoción</string>
+    <string name="promotion_name_label">Nombre de la promoción</string>
+    <string name="promotion_allow_code_label">Acumulable con códigos de descuento</string>
+    <string name="promotion_allow_code_hint">Por defecto no se suma con códigos de descuento.</string>
+    <string name="sale_combos_tab">Combos</string>
+    <string name="sale_add_combo_cta">+ Agregar combo</string>
+    <string name="sale_return_menu_item">Devolución parcial</string>
+    <string name="sale_return_dialog_title">Devolución de venta</string>
+    <string name="social_post_featured_promo_label">Promoción o combo destacado</string>
+
+    <!-- Devoluciones y cambios -->
+    <string name="return_or_exchange_cta">Devolver o cambiar</string>
+    <string name="return_or_exchange_title">Devolución o cambio</string>
+    <string name="return_window_exceeded_warning">Pasaron %1$d días desde la venta (límite configurado: %2$d días). Podés continuar igual si corresponde.</string>
+    <string name="return_to_stock_label">Volver al stock</string>
+    <string name="return_discard_shrinkage_label">Descartar (merma)</string>
+    <string name="return_reason_section">Motivo</string>
+    <string name="return_reason_note_label">Detalle o nota (opcional)</string>
+    <string name="return_resolution_section">Resolución</string>
+    <string name="return_exchange_search_label">Elegir producto para el cambio</string>
+    <string name="return_exchange_selected_title">Productos nuevos que se lleva</string>
+    <string name="return_confirm_cta">Confirmar operación</string>
+    <string name="return_receipt_title">Comprobante listo para compartir</string>
+    <string name="return_receipt_share_wa">Compartir por WhatsApp</string>
+    <string name="return_receipt_share_pdf">Compartir comprobante PDF</string>
+    <string name="return_receipt_whatsapp_chooser">Compartir comprobante de devolución</string>
+    <string name="return_receipt_pdf_chooser">Compartir PDF de devolución</string>
+    <string name="return_receipt_pdf_subject">Comprobante %1$s — %2$s</string>
+    <string name="store_credit_balance_pill">Saldo a favor: %1$s</string>
+
+    <!-- Ajustes de devoluciones -->
+    <string name="settings_returns_section_title">Devoluciones y cambios</string>
+    <string name="settings_sellers_can_return_label">Los vendedores pueden registrar devoluciones</string>
+    <string name="settings_sellers_can_return_hint">Apagado por defecto. Si lo activás, cada vendedor puede devolver o cambiar productos de sus propias ventas.</string>
+    <string name="settings_return_window_days_label">Días de aviso para devoluciones</string>
+    <string name="settings_return_window_save_cta">Guardar ajuste de devoluciones</string>
+
+    <!-- Cierre del día / Resumen -->
+    <string name="closing_kpi_returns">Devoluciones</string>
+    <string name="closing_kpi_net_sales">Ventas netas</string>
+
+    <!-- Liquidación de comisiones -->
+    <string name="nav_commissions_manager">Comisiones</string>
+    <string name="nav_commissions_seller">Mis comisiones</string>
+    <string name="commissions_screen_title_manager">Liquidación de comisiones</string>
+    <string name="commissions_screen_title_seller">Mis comisiones</string>
+    <string name="commissions_estimated_badge">Estimado</string>
+    <string name="commissions_gross_label">Comisión bruta</string>
+    <string name="commissions_returns_deduction_label">Descuentos por devoluciones</string>
+    <string name="commissions_net_to_pay_label">Neto a pagar</string>
+    <string name="commissions_register_payout_cta">Registrar pago de comisiones</string>
+    <string name="commissions_payout_history_title">Historial de liquidaciones</string>
+    <string name="commissions_share_receipt_cta">Compartir recibo</string>
+    <string name="commissions_share_wa_cta">WhatsApp</string>
+    <string name="commissions_share_pdf_cta">PDF</string>
+    <string name="commissions_receipt_whatsapp_chooser">Compartir recibo de comisiones</string>
+    <string name="commissions_receipt_pdf_chooser">Compartir PDF de comisiones</string>
+    <string name="commissions_receipt_pdf_subject">Recibo de comisiones %1$s — %2$s</string>
+    <string name="commissions_seller_hidden_notice">Tenés activado ocultar tu ganancia en pantalla.</string>
 </resources>

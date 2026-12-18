@@ -64,6 +64,7 @@ service cloud.firestore {
                'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
                'logoPresetId', 'customLogoUri', 'paletteId',
                'primaryColorHex', 'accentColorHex', 'useLogoColors', 'kazitaBrandHidden',
+               'sellersCanRegisterReturns', 'returnWindowDays',
                'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
@@ -99,6 +100,8 @@ service cloud.firestore {
              data.accentColorHex is int &&
              data.useLogoColors is bool &&
              (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
+             (!('sellersCanRegisterReturns' in data) || data.sellersCanRegisterReturns is bool) &&
+             (!('returnWindowDays' in data) || (data.returnWindowDays is int && data.returnWindowDays >= 1 && data.returnWindowDays <= 365)) &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -315,6 +318,10 @@ service cloud.firestore {
                 (!('primaryColorHex' in changed) || next.primaryColorHex is int) &&
                 (!('accentColorHex' in changed) || next.accentColorHex is int) &&
                 (!('useLogoColors' in changed) || next.useLogoColors is bool)) ||
+               (changed.hasOnly(['sellersCanRegisterReturns', 'returnWindowDays', 'updatedAtMs', 'updatedAt']) &&
+                changed.hasAny(['sellersCanRegisterReturns', 'returnWindowDays']) &&
+                (!('sellersCanRegisterReturns' in changed) || next.sellersCanRegisterReturns is bool) &&
+                (!('returnWindowDays' in changed) || (next.returnWindowDays is int && next.returnWindowDays >= 1 && next.returnWindowDays <= 365))) ||
                (changed.hasAny(['pinCode', 'showStockQuantityInCatalog']) &&
                 changed.hasOnly(['pinCode', 'showStockQuantityInCatalog', 'updatedAtMs', 'updatedAt']) &&
                 !('pinCode' in next) &&
@@ -471,6 +478,7 @@ service cloud.firestore {
                (changed.hasOnly([
                   'name', 'ownerName', 'logoPresetId', 'customLogoUri', 'paletteId',
                   'primaryColorHex', 'accentColorHex', 'useLogoColors',
+                  'sellersCanRegisterReturns', 'returnWindowDays',
                   'pinCode', 'showStockQuantityInCatalog',
                   'updatedAtMs', 'updatedAt'
                 ]) && canManagerUpdateStoreAppearanceBody(changed, next, prev)) ||
@@ -781,7 +789,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'storeId', 'storeCode', 'name', 'active', 'blockedReason', 'publicCatalogEnabled',
-               'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items',
+               'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'promotions',
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
@@ -806,10 +814,13 @@ service cloud.firestore {
                (!('originalPrice' in data.items[0]) || (data.items[0].originalPrice is number && data.items[0].originalPrice >= 0)) &&
                (!('offerLabel' in data.items[0]) || (data.items[0].offerLabel is string && data.items[0].offerLabel.size() <= 24)) &&
                (!('offerEndsAtMs' in data.items[0]) || (data.items[0].offerEndsAtMs is int && data.items[0].offerEndsAtMs >= 0)) &&
+               (!('isCombo' in data.items[0]) || data.items[0].isCombo is bool) &&
+               (!('promoTag' in data.items[0]) || (data.items[0].promoTag is string && data.items[0].promoTag.size() <= 32)) &&
                !('unitCost' in data.items[0]) &&
                !('stockValue' in data.items[0]) &&
                !('commission' in data.items[0]) &&
                !('fixedSellerProfit' in data.items[0]))) &&
+             (!('promotions' in data) || (data.promotions is list && data.promotions.size() <= 20)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -826,7 +837,10 @@ service cloud.firestore {
                'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending',
                'clientId', 'clientName', 'clientPhone',
                'discountCode', 'discountAmount',
+               'promoDiscountAmount', 'promoSummary',
                'source', 'sourceRef',
+               'returnedTotal', 'returnStatusRaw',
+               'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs',
                'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
              ]) &&
@@ -858,8 +872,16 @@ service cloud.firestore {
              (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
              (!('discountCode' in data) || (data.discountCode is string && data.discountCode.size() <= 12)) &&
              (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
+             (!('promoDiscountAmount' in data) || (data.promoDiscountAmount is number && data.promoDiscountAmount >= 0)) &&
+             (!('promoSummary' in data) || (data.promoSummary is string && data.promoSummary.size() <= 160)) &&
              (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
              (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120)) &&
+             (!('returnedTotal' in data) || (data.returnedTotal is number && data.returnedTotal >= 0 && data.returnedTotal <= data.totalAmount + 0.01)) &&
+             (!('returnStatusRaw' in data) || data.returnStatusRaw in ['NINGUNA', 'PARCIAL', 'TOTAL']) &&
+             (!('commissionTotal' in data) || (data.commissionTotal is number && data.commissionTotal >= 0)) &&
+             (!('hasCommissionSnapshot' in data) || data.hasCommissionSnapshot is bool) &&
+             (!('commissionPayoutId' in data) || (data.commissionPayoutId is string && data.commissionPayoutId.size() <= 80)) &&
+             (!('commissionPaidAtMs' in data) || (data.commissionPaidAtMs is int && data.commissionPaidAtMs >= 0)) &&
              data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0)) &&
@@ -894,6 +916,43 @@ service cloud.firestore {
              data.scopeRaw in ['ALL', 'SELECTED_PRODUCTS'] &&
              data.productIds is list && data.productIds.size() <= 100 &&
              data.allowStacking is bool &&
+              data.createdAtMs is int && data.createdAtMs >= 0 &&
+              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+              data.createdAt is timestamp && data.createdAt <= request.time &&
+              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPromotionDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems',
+               'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent',
+               'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems',
+               'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent',
+               'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode',
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.typeRaw in ['COMBO', 'BUY_X_PAY_Y', 'SECOND_UNIT_DISCOUNT', 'QUANTITY_PRICE'] &&
+             data.scopeRaw in ['PRODUCTS', 'CATEGORY'] &&
+             data.productIds is list && data.productIds.size() <= 100 &&
+             data.category is string && data.category.size() <= 40 &&
+             data.comboItems is list && data.comboItems.size() <= 20 &&
+             data.buyQuantity is int && data.buyQuantity >= 1 && data.buyQuantity <= 100 &&
+             data.payQuantity is int && data.payQuantity >= 0 && data.payQuantity <= 100 &&
+             data.fixedPrice is number && data.fixedPrice >= 0 &&
+             data.secondUnitDiscountPercent is number && data.secondUnitDiscountPercent >= 0 && data.secondUnitDiscountPercent <= 100 &&
+             data.active is bool &&
+             data.startsAtMs is int && data.startsAtMs >= 0 &&
+             data.endsAtMs is int && data.endsAtMs >= 0 &&
+             (data.endsAtMs == 0 || data.startsAtMs == 0 || data.endsAtMs >= data.startsAtMs) &&
+             data.maxUses is int && data.maxUses >= 0 &&
+             data.usedCount is int && data.usedCount >= 0 &&
+             data.allowDiscountCode is bool &&
              data.createdAtMs is int && data.createdAtMs >= 0 &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -1005,7 +1064,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
-               'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'lastOrderAtMs',
+               'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'storeCreditBalance', 'lastOrderAtMs',
                'lastPurchaseAtMs', 'purchaseCount', 'totalSpent', 'lastProductName', 'lastContactedAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
                'createdAt', 'updatedAt'
@@ -1021,6 +1080,7 @@ service cloud.firestore {
              data.notes is string && data.notes.size() <= 300 &&
              data.preOrderCount is int && data.preOrderCount >= 0 &&
              (!('creditBalance' in data) || (data.creditBalance is number && data.creditBalance >= -0.01)) &&
+             (!('storeCreditBalance' in data) || (data.storeCreditBalance is number && data.storeCreditBalance >= 0)) &&
              data.lastOrderAtMs is int && data.lastOrderAtMs >= 0 &&
              (!('lastPurchaseAtMs' in data) || (data.lastPurchaseAtMs is int && data.lastPurchaseAtMs >= 0)) &&
              (!('purchaseCount' in data) || (data.purchaseCount is int && data.purchaseCount >= 0)) &&
@@ -1115,6 +1175,119 @@ service cloud.firestore {
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function lineRemainingQty(sl) {
+      return sl.quantity - (('returnedQuantity' in sl && sl.returnedQuantity is int) ? sl.returnedQuantity : 0);
+    }
+
+    function isValidSingleReturnLine(line, saleLines) {
+      return line is map &&
+             line.keys().hasAll(['lineIndex', 'productId', 'productName', 'quantity', 'unitPricePaid', 'paidSubtotal', 'commissionReversed', 'returnToStock']) &&
+             !('unitCost' in line) && !('costo' in line) &&
+             line.lineIndex is int &&
+             line.productId is string && line.productId.size() <= 120 &&
+             line.productName is string && line.productName.size() >= 1 && line.productName.size() <= 100 &&
+             line.quantity is int && line.quantity >= 1 &&
+             line.unitPricePaid is number && line.unitPricePaid >= 0 &&
+             line.paidSubtotal is number && line.paidSubtotal >= 0 &&
+             line.commissionReversed is number && line.commissionReversed >= 0 &&
+             line.returnToStock is bool &&
+             (
+               (saleLines.size() == 0 && line.lineIndex == 0 && line.quantity <= 10000) ||
+               (line.lineIndex >= 0 &&
+                line.lineIndex < saleLines.size() &&
+                line.quantity <= lineRemainingQty(saleLines[line.lineIndex]))
+             );
+    }
+
+    function isValidReturnLinesAgainstSale(lines, saleData) {
+      let saleLines = ('lineItems' in saleData && saleData.lineItems is list) ? saleData.lineItems : [];
+      return lines is list &&
+             lines.size() >= 1 &&
+             lines.size() <= 100 &&
+             isValidSingleReturnLine(lines[0], saleLines) &&
+             (lines.size() < 2 || isValidSingleReturnLine(lines[1], saleLines)) &&
+             (lines.size() < 3 || isValidSingleReturnLine(lines[2], saleLines));
+    }
+
+    function isValidReturnDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'saleId', 'saleReceiptCode', 'sellerId', 'sellerEmail', 'sellerName',
+               'clientId', 'clientName', 'clientPhone', 'lines', 'exchangeLines',
+               'totalReturnedAmount', 'exchangeTotalAmount', 'netDifference',
+               'receivableReductionAmount', 'storeCreditGranted', 'cashRefundAmount', 'customerChargeAmount',
+               'resolutionRaw', 'paymentMethodRaw', 'reasonRaw', 'reasonNote', 'returnToStock',
+               'commissionReversed', 'exceededReturnWindow',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'saleId', 'saleReceiptCode', 'sellerId', 'sellerEmail', 'sellerName',
+               'clientId', 'clientName', 'clientPhone', 'lines', 'exchangeLines',
+               'totalReturnedAmount', 'exchangeTotalAmount', 'netDifference',
+               'receivableReductionAmount', 'storeCreditGranted', 'cashRefundAmount', 'customerChargeAmount',
+               'resolutionRaw', 'paymentMethodRaw', 'reasonRaw', 'reasonNote', 'returnToStock',
+               'commissionReversed', 'commissionPayoutId', 'commissionPaidAtMs', 'exceededReturnWindow',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             !('unitCost' in data) && !('costo' in data) &&
+             data.storeId == storeId &&
+             data.saleId is string && data.saleId.size() >= 1 && data.saleId.size() <= 120 &&
+             data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
+             data.exchangeLines is list && data.exchangeLines.size() <= 50 &&
+             data.totalReturnedAmount is number && data.totalReturnedAmount >= 0 &&
+             data.exchangeTotalAmount is number && data.exchangeTotalAmount >= 0 &&
+             data.cashRefundAmount is number && data.cashRefundAmount >= 0 &&
+             data.resolutionRaw in ['REEMBOLSO', 'SALDO_A_FAVOR', 'CAMBIO'] &&
+             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             data.reasonRaw in ['TALLE', 'FALLA', 'ARREPENTIMIENTO', 'OTRO'] &&
+             data.reasonNote is string && data.reasonNote.size() <= 240 &&
+             data.returnToStock is bool &&
+             data.commissionReversed is number && data.commissionReversed >= 0 &&
+             data.exceededReturnWindow is bool &&
+             data.recordedByUid == request.auth.uid &&
+             data.recordedByEmail == authEmail() &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCommissionPayoutDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'sellerId', 'sellerEmail', 'sellerName',
+               'periodStartMs', 'periodEndMs', 'periodLabel',
+               'saleIds', 'returnIds', 'grossCommission', 'returnsDeduction', 'netAmount',
+               'paymentMethodRaw', 'note', 'paidAtMs',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'sellerId', 'sellerEmail', 'sellerName',
+               'periodStartMs', 'periodEndMs', 'periodLabel',
+               'saleIds', 'returnIds', 'grossCommission', 'returnsDeduction', 'netAmount',
+               'paymentMethodRaw', 'note', 'paidAtMs',
+               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
+             ]) &&
+             !('unitCost' in data) && !('costo' in data) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.sellerId is string && data.sellerId.size() <= 80 &&
+             data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
+             data.periodStartMs is int && data.periodStartMs >= 0 &&
+             data.periodEndMs is int && data.periodEndMs >= data.periodStartMs &&
+             data.periodLabel is string && data.periodLabel.size() <= 80 &&
+             data.saleIds is list && data.saleIds.size() <= 200 &&
+             data.returnIds is list && data.returnIds.size() <= 200 &&
+             (data.saleIds.size() > 0 || data.returnIds.size() > 0) &&
+             data.grossCommission is number && data.grossCommission >= 0 &&
+             data.returnsDeduction is number && data.returnsDeduction >= 0 &&
+             data.netAmount is number && data.netAmount >= 0 &&
+             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             data.note is string && data.note.size() <= 240 &&
+             data.paidAtMs is int && data.paidAtMs >= 0 &&
+             data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
+             data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
+             data.recordedByName is string && data.recordedByName.size() <= 60 &&
+             data.createdAtMs is int && data.createdAtMs >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidAuditLogDoc(data, expectedStoreId) {
@@ -1443,7 +1616,11 @@ service cloud.firestore {
                    (next.stock < prev.stock &&
                     (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.visible == true))) ||
                    (next.stock > prev.stock &&
-                    (isSuper() || isActiveStoreManager(storeId)))
+                    (isSuper() ||
+                     isActiveStoreManager(storeId) ||
+                     (isActiveStoreSellerList(storeId) &&
+                      ('sellersCanRegisterReturns' in storeDoc(storeId)) &&
+                      storeDoc(storeId).sellersCanRegisterReturns == true)))
                  )
                ) ||
                (
@@ -1502,28 +1679,91 @@ service cloud.firestore {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         let next = request.resource.data;
         let prev = resource.data;
-        return (
+        let isPayUpdate = changed.hasOnly(['amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt']);
+        let isClientUpdate = !isPayUpdate && changed.hasOnly(['clientId', 'clientName', 'clientPhone', 'updatedAtMs', 'updatedAt']);
+        let isReturnUpdate = !isPayUpdate && !isClientUpdate &&
+                             changed.hasOnly(['lineItems', 'itemsSummary', 'totalAmount', 'amountPaid', 'balancePending', 'paymentStatusRaw', 'sellerProfitEarned', 'promoDiscountAmount', 'promoSummary', 'discountAmount', 'updatedAtMs', 'updatedAt']) &&
+                             changed.hasAll(['lineItems', 'totalAmount', 'updatedAt']);
+        let isNewReturnUpdate = !isPayUpdate && !isClientUpdate && !isReturnUpdate &&
+                                changed.hasOnly(['lineItems', 'returnedTotal', 'returnStatusRaw', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt']) &&
+                                changed.hasAll(['lineItems', 'returnedTotal', 'returnStatusRaw', 'updatedAt']);
+        let isCommissionSettleUpdate = !isPayUpdate && !isClientUpdate && !isReturnUpdate && !isNewReturnUpdate &&
+                                       changed.hasOnly(['commissionPayoutId', 'commissionPaidAtMs', 'updatedAtMs', 'updatedAt']) &&
+                                       changed.hasAll(['commissionPayoutId', 'commissionPaidAtMs', 'updatedAt']);
+        return (isPayUpdate || isClientUpdate || isReturnUpdate || isNewReturnUpdate || isCommissionSettleUpdate) &&
+               (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+               next.updatedAt is timestamp &&
+               next.updatedAt <= request.time &&
+               (
                  (
-                   changed.hasOnly(['amountPaid', 'balancePending', 'paymentStatusRaw', 'updatedAtMs', 'updatedAt']) &&
+                   isPayUpdate &&
                    next.amountPaid is number &&
                    next.amountPaid >= 0 &&
                    next.amountPaid <= prev.totalAmount + 0.01 &&
                    next.balancePending is number &&
                    next.balancePending >= 0 &&
                    next.balancePending <= prev.totalAmount + 0.01 &&
-                   next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']
+                   next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE'] &&
+                   (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.sellerEmail == authEmail()))
                  ) ||
                  (
-                   changed.hasOnly(['clientId', 'clientName', 'clientPhone', 'updatedAtMs', 'updatedAt']) &&
+                   isClientUpdate &&
                    next.clientId is string && next.clientId.size() <= 120 &&
                    next.clientName is string && next.clientName.size() <= 80 &&
-                   next.clientPhone is string && next.clientPhone.size() <= 40
+                   next.clientPhone is string && next.clientPhone.size() <= 40 &&
+                   (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.sellerEmail == authEmail()))
+                 ) ||
+                 (
+                   isReturnUpdate &&
+                   next.itemsSummary is string && next.itemsSummary.size() >= 1 && next.itemsSummary.size() <= 240 &&
+                   next.lineItems is list && next.lineItems.size() <= 100 &&
+                   !('unitCost' in next) && !('costo' in next) &&
+                   next.totalAmount is number && next.totalAmount >= 0 && next.totalAmount <= prev.totalAmount + 0.01 &&
+                   (!('amountPaid' in changed) || 'amountPaid' in next) &&
+                   (!('amountPaid' in next) || (next.amountPaid is number && next.amountPaid >= 0 && next.amountPaid <= next.totalAmount + 0.01)) &&
+                   (!('balancePending' in changed) || 'balancePending' in next) &&
+                   (!('balancePending' in next) || (next.balancePending is number && next.balancePending >= 0 && next.balancePending <= next.totalAmount + 0.01)) &&
+                   (!('paymentStatusRaw' in changed) || 'paymentStatusRaw' in next) &&
+                   (!('paymentStatusRaw' in next) || next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
+                   next.sellerProfitEarned is number && next.sellerProfitEarned >= 0 &&
+                   (!('promoDiscountAmount' in changed) || (next.promoDiscountAmount is number && next.promoDiscountAmount >= 0)) &&
+                   (!('promoSummary' in changed) || (next.promoSummary is string && next.promoSummary.size() <= 160)) &&
+                   (!('discountAmount' in changed) || (next.discountAmount is number && next.discountAmount >= 0)) &&
+                   (isSuper() || isActiveStoreManager(storeId))
+                 ) ||
+                 (
+                   isNewReturnUpdate &&
+                   !('unitCost' in next) && !('costo' in next) &&
+                   next.lineItems is list && next.lineItems.size() <= 100 &&
+                   (!('lineItems' in prev) || !(prev.lineItems is list) || prev.lineItems.size() == 0 || next.lineItems.size() == prev.lineItems.size()) &&
+                   next.returnedTotal is number &&
+                   next.returnedTotal >= (('returnedTotal' in prev && prev.returnedTotal is number) ? prev.returnedTotal : 0) &&
+                   next.returnedTotal <= prev.totalAmount + 0.01 &&
+                   next.returnStatusRaw in ['NINGUNA', 'PARCIAL', 'TOTAL'] &&
+                   (!('balancePending' in changed) ||
+                    (next.balancePending is number &&
+                     next.balancePending >= 0 &&
+                     next.balancePending <= prev.totalAmount + 0.01 &&
+                     (!('balancePending' in prev) || !(prev.balancePending is number) || next.balancePending <= prev.balancePending + 0.01))) &&
+                   (!('paymentStatusRaw' in changed) || next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
+                   (isSuper() ||
+                    isActiveStoreManager(storeId) ||
+                    (isActiveStoreSellerList(storeId) &&
+                     ('sellersCanRegisterReturns' in storeDoc(storeId)) &&
+                     storeDoc(storeId).sellersCanRegisterReturns == true &&
+                     prev.sellerEmail == authEmail()))
+                 ) ||
+                 (
+                   isCommissionSettleUpdate &&
+                   (!('commissionPayoutId' in prev) || prev.commissionPayoutId == '') &&
+                   next.commissionPayoutId is string &&
+                   next.commissionPayoutId.size() >= 1 &&
+                   next.commissionPayoutId.size() <= 80 &&
+                   next.commissionPaidAtMs is int &&
+                   next.commissionPaidAtMs > 0 &&
+                   (isSuper() || isActiveStoreManager(storeId))
                  )
-               ) &&
-               (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-               next.updatedAt is timestamp &&
-               next.updatedAt <= request.time &&
-               (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.sellerEmail == authEmail()));
+               );
       }
 
       match /sales/{saleId} {
@@ -1592,7 +1832,7 @@ service cloud.firestore {
         let next = request.resource.data;
         let prev = resource.data;
         let isPartial = changed.hasOnly([
-          'creditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
+          'creditBalance', 'storeCreditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
           'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
         ]);
         return (
@@ -1600,10 +1840,11 @@ service cloud.firestore {
                  (isSuper() || isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(prev))) &&
                  changed.hasAll(['updatedAt']) &&
                  changed.hasAny([
-                   'creditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs',
+                   'creditBalance', 'storeCreditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs',
                    'purchaseCount', 'totalSpent', 'lastProductName', 'lastOrderAtMs'
                  ]) &&
                  (!('creditBalance' in changed) || (next.creditBalance is number && next.creditBalance >= -0.01)) &&
+                 (!('storeCreditBalance' in changed) || (next.storeCreditBalance is number && next.storeCreditBalance >= 0)) &&
                  (!('lastOrderAtMs' in changed) || (next.lastOrderAtMs is int && next.lastOrderAtMs >= 0)) &&
                  (!('lastPurchaseAtMs' in changed) || (next.lastPurchaseAtMs is int && next.lastPurchaseAtMs >= 0)) &&
                  (!('purchaseCount' in changed) || (next.purchaseCount is int && next.purchaseCount >= 0)) &&
@@ -1708,6 +1949,56 @@ service cloud.firestore {
         allow delete: if codeId.matches('^[A-Z0-9]{4,12}$') && (isSuper() || isActiveStoreManager(storeId));
       }
 
+      function canUpdatePromotionDoc(storeId) {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        let prev = resource.data;
+        return (
+                 !changed.hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                 !changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                 isValidPromotionDoc(next, storeId) &&
+                 next.storeId == prev.storeId &&
+                 next.createdAt == prev.createdAt &&
+                 next.createdAtMs == prev.createdAtMs &&
+                 next.usedCount == prev.usedCount &&
+                 (isSuper() || isActiveStoreManager(storeId))
+               ) ||
+               (
+                 changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
+                 changed.hasAll(['active', 'updatedAt']) &&
+                 next.active is bool &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time &&
+                 (isSuper() || isActiveStoreManager(storeId))
+               ) ||
+               (
+                 changed.hasOnly(['usedCount', 'updatedAtMs', 'updatedAt']) &&
+                 changed.hasAll(['usedCount', 'updatedAt']) &&
+                 prev.active == true &&
+                 next.usedCount is int &&
+                 next.usedCount >= prev.usedCount + 1 &&
+                 next.usedCount <= prev.usedCount + 50 &&
+                 (prev.maxUses == 0 || next.usedCount <= prev.maxUses) &&
+                 (!('startsAtMs' in prev) || prev.startsAtMs == 0 || request.time.toMillis() >= prev.startsAtMs) &&
+                 (!('endsAtMs' in prev) || prev.endsAtMs == 0 || request.time.toMillis() <= prev.endsAtMs) &&
+                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                 next.updatedAt is timestamp &&
+                 next.updatedAt <= request.time &&
+                 (isSuper() || isActiveStoreTeamMember(storeId))
+               );
+      }
+
+      match /promotions/{promoId} {
+        allow get, list: if isSuper() || isActiveStoreTeamMember(storeId);
+        allow create: if isValidId(promoId) &&
+                         isValidPromotionDoc(request.resource.data, storeId) &&
+                         request.resource.data.usedCount == 0 &&
+                         (isSuper() || isActiveStoreManager(storeId));
+        allow update: if isValidId(promoId) && canUpdatePromotionDoc(storeId);
+        allow delete: if isValidId(promoId) && (isSuper() || isActiveStoreManager(storeId));
+      }
+
       match /payments/{paymentId} {
         allow get, list: if isSuper();
         allow create: if isValidId(paymentId) &&
@@ -1769,6 +2060,45 @@ service cloud.firestore {
                          request.resource.data.closedByEmail == authEmail() &&
                          request.resource.data.closedAtMs > 0;
         allow delete: if isValidId(sessionId) && isSuper();
+      }
+
+      function canCreateStoreReturn(storeId) {
+        let data = request.resource.data;
+        let sale = get(/databases/$(database)/documents/stores/$(storeId)/sales/$(data.saleId)).data;
+        let prevReturned = ('returnedTotal' in sale && sale.returnedTotal is number) ? sale.returnedTotal : 0;
+        let s = storeDoc(storeId);
+        let sellerAllowed = ('sellersCanRegisterReturns' in s) &&
+                            s.sellersCanRegisterReturns == true &&
+                            sale.sellerEmail == authEmail() &&
+                            data.sellerEmail == authEmail();
+        return (isSuper() ||
+                (isSignedIn() &&
+                 exists(/databases/$(database)/documents/stores/$(storeId)) &&
+                 isActiveStoreManagerOrFlagData(s, sellerAllowed))) &&
+               isValidReturnDoc(data, storeId) &&
+               exists(/databases/$(database)/documents/stores/$(storeId)/sales/$(data.saleId)) &&
+               sale.storeId == storeId &&
+               data.totalReturnedAmount <= (sale.totalAmount - prevReturned) + 0.01 &&
+               isValidReturnLinesAgainstSale(data.lines, sale);
+      }
+
+      match /returns/{returnId} {
+        allow get, list: if isSuper() ||
+                            isActiveStoreManagerOrFlag(storeId, resource.data.sellerEmail == authEmail());
+        allow create: if isValidId(returnId) && canCreateStoreReturn(storeId);
+        allow update: if false;
+        allow delete: if isValidId(returnId) && isSuper();
+      }
+
+      match /commission_payouts/{payoutId} {
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
+                            (isActiveStoreSellerList(storeId) && resource.data.sellerEmail == authEmail());
+        allow create: if isValidId(payoutId) &&
+                         (isSuper() || isActiveStoreManager(storeId)) &&
+                         isValidCommissionPayoutDoc(request.resource.data, storeId);
+        allow update: if false;
+        allow delete: if isValidId(payoutId) && isSuper();
       }
 
       // ==================== C. SALUD DE TIENDA (stats/summary) ====================

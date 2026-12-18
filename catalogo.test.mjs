@@ -124,3 +124,56 @@ test('buildOrderWhatsappMessage appends discrete Ref: K1 line when product IDs a
   const noDiscountLines = msgNoDiscount.split('\n');
   assert.equal(noDiscountLines[noDiscountLines.length - 1], 'Ref: K1·KAZ01·prod_a1×3');
 });
+
+test('evaluateCatalogPricing matches app rules for 2x1, 2da 50%, combos, offers and upsells', () => {
+  const gorra = { id: 'g1', name: 'Gorra', category: 'Gorras', salePrice: 8000, stock: 10, visible: true };
+  const gorraBigOffer = { id: 'g2', name: 'Gorra Oferta', category: 'Gorras', salePrice: 2000, originalPrice: 8000, stock: 10, visible: true };
+  const comboItem = {
+    id: 'combo_c1',
+    name: 'Kit Matero',
+    category: 'Combos',
+    salePrice: 24000,
+    originalPrice: 30000,
+    stock: 2,
+    visible: true,
+    isCombo: true,
+    comboPromoId: 'c1',
+    comboComponents: [{ productId: 't1', quantity: 1, productName: 'Termo' }]
+  };
+  const promo2x1 = {
+    id: 'p1',
+    name: '2x1 Gorras',
+    typeRaw: 'BUY_X_PAY_Y',
+    scopeRaw: 'CATEGORY',
+    category: 'Gorras',
+    buyQuantity: 2,
+    payQuantity: 1,
+    allowDiscountCode: false
+  };
+  const promoCombo = {
+    id: 'c1',
+    name: 'Kit Matero',
+    typeRaw: 'COMBO',
+    fixedPrice: 24000,
+    allowDiscountCode: false
+  };
+
+  // 3 gorras with 2x1 => $16.000 + upsell "Agregá 1 más y pagás 2x1"
+  const res1 = Helpers.evaluateCatalogPricing({ g1: 3 }, [gorra], [promo2x1], 1000);
+  assert.equal(res1.promoDiscountTotal, 8000);
+  assert.equal(res1.total, 16000);
+  assert.equal(res1.allowDiscountCode, false);
+  assert.ok(res1.upsellHints.some((h) => h.includes('2x1')));
+
+  // Product offer ($2.000 each -> $4.000 for 2) beats 2x1 ($8.000 for 2), no stacking
+  const res2 = Helpers.evaluateCatalogPricing({ g2: 2 }, [gorraBigOffer], [promo2x1], 1000);
+  assert.equal(res2.promoDiscountTotal, 0);
+  assert.equal(res2.total, 4000);
+
+  // Combo item in cart includes savings summary in appliedPromotions and blocks code by default
+  const res3 = Helpers.evaluateCatalogPricing({ combo_c1: 1 }, [comboItem], [promoCombo], 1000);
+  assert.equal(res3.total, 24000);
+  assert.equal(res3.allowDiscountCode, false);
+  assert.ok(res3.appliedPromotions.some((p) => p.discountAmount === 6000));
+});
+

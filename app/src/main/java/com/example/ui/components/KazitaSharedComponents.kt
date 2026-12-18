@@ -1682,19 +1682,21 @@ fun WhatsappOrderReviewDialog(
     val clients by viewModel.activeStoreClients.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+    val promotions by viewModel.activeStorePromotions.collectAsState()
     val sales by viewModel.activeStoreSales.collectAsState()
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
     val activeMembers = remember(members) { members.filter { it.active } }
 
-    val parsedOrder = remember(rawText, store?.id) {
+    val parsedOrder = remember(rawText, store?.id, promotions) {
         parseWhatsappCatalogOrder(
             rawText = rawText,
             products = products,
             clients = clients,
             discountCodes = discountCodes,
-            currentStoreCode = store?.storeCode.orEmpty()
+            currentStoreCode = store?.storeCode.orEmpty(),
+            promotions = promotions
         )
     }
 
@@ -1755,18 +1757,11 @@ fun WhatsappOrderReviewDialog(
             CartLineItem(product = prod, quantity = line.parsedQty.coerceAtLeast(1))
         }
     }
-    val discountEval = remember(discountCodeInput, allMatchedCartLines, discountCodes) {
-        if (discountCodeInput.isBlank() || allMatchedCartLines.isEmpty()) {
-            null
-        } else {
-            viewModel.evaluateDiscountCode(discountCodeInput, allMatchedCartLines)
-        }
+    val cartPricing = remember(discountCodeInput, allMatchedCartLines, discountCodes, promotions) {
+        viewModel.evaluatePricingForCart(allMatchedCartLines, discountCodeInput)
     }
-
-    val rawSubtotal = recognizedLines.sumOf { (line, prod) ->
-        prod.effectiveSalePrice(nowMs) * line.parsedQty.coerceAtLeast(1)
-    }
-    val appTotal = (discountEval as? DiscountEvaluationResult.Applied)?.finalTotal ?: rawSubtotal
+    val discountEval = if (discountCodeInput.isBlank() || allMatchedCartLines.isEmpty()) null else cartPricing.discountEvaluation
+    val appTotal = cartPricing.finalTotal
 
     val hasOverstockConflictOnSale = recognizedLines.any { (line, prod) ->
         line.destination == WhatsappLineDestination.SALE && line.parsedQty > prod.stock
@@ -2442,6 +2437,36 @@ fun WhatsappOrderReviewDialog(
                 )
             }
             null -> Unit
+        }
+
+        if (cartPricing.appliedPromotions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                cartPricing.appliedPromotions.forEach { ap ->
+                    Surface(
+                        color = brand.positiveGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = ap.label,
+                            color = brand.positiveGreen,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (cartPricing.upsellHints.isNotEmpty()) {
+            Text(
+                text = cartPricing.upsellHints.joinToString(" • ") { it.message },
+                color = brand.accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
         if (orderNote.isNotBlank()) {

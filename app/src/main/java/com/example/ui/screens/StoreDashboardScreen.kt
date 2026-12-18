@@ -22,9 +22,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdded
@@ -39,10 +43,14 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,9 +59,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -63,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,25 +84,38 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.CartLineItem
 import com.example.data.model.ClosingPeriod
 import com.example.data.model.GettingStartedChecklistState
 import com.example.data.model.GettingStartedStepId
+import com.example.data.model.KazitaExchangeLine
+import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaReturn
+import com.example.data.model.KazitaReturnReason
+import com.example.data.model.KazitaReturnResolution
+import com.example.data.model.KazitaReturnStatus
+import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.SalePaymentMethod
+import com.example.data.model.computeSaleReturnOrExchange
 import com.example.data.model.countUnpublishedCatalogChanges
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.CollapsibleLowStockAlertRow
+import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentStatusPill
 import com.example.ui.components.SalePaymentsHistoryDialog
@@ -99,7 +125,9 @@ import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.LocalKazitaWindowWidthClass
+import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.SaleReceiptGenerator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -125,6 +153,7 @@ fun StoreDashboardScreen(
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val sales by viewModel.activeStoreSales.collectAsState()
+    val returns by viewModel.activeStoreReturns.collectAsState()
     val preOrders by viewModel.activeStorePreOrders.collectAsState()
     val activeSeller by viewModel.activeSellerMember.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
@@ -147,6 +176,7 @@ fun StoreDashboardScreen(
     var dashboardMenuExpanded by remember { mutableStateOf(false) }
     var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
     var deleteTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var returnTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
 
     LaunchedEffect(store?.id) {
         val currentStore = store
@@ -159,14 +189,19 @@ fun StoreDashboardScreen(
     }
 
     val isAdminView = session?.role?.isStoreManager == true
+    val canSellerRegisterReturn = !isAdminView &&
+        session?.role == KazitaRole.SELLER &&
+        store?.sellersCanRegisterReturns == true
     val showSensitive = !isSensitiveHidden
     val showSellerProfit = if (isAdminView) !isSensitiveHidden else !isSellerProfitHidden
 
-    val todayClosing = remember(sales, closingRangeSales, products, session, activeSeller) {
+    val todayClosing = remember(sales, returns, closingRangeSales, products, session, activeSeller) {
         viewModel.computeClosingForPeriod(ClosingPeriod.TODAY)
     }
     val todaySalesCount = todayClosing?.salesCount ?: 0
     val todaySalesTotal = todayClosing?.totalSold ?: 0.0
+    val todayReturnsTotal = todayClosing?.totalReturns ?: 0.0
+    val todayNetSales = todayClosing?.netSales ?: todaySalesTotal
     val todayCollected = todayClosing?.totalCollected ?: 0.0
     val todayOnCredit = todayClosing?.totalOnCredit ?: 0.0
     val todayNetProfit = todayClosing?.netProfit ?: 0.0
@@ -206,7 +241,8 @@ fun StoreDashboardScreen(
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(max = 1040.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("dashboard_lazy_column"),
             contentPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -792,6 +828,33 @@ fun StoreDashboardScreen(
                     }
                 }
             }
+            if (todayReturnsTotal > 0.01) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricTileCard(
+                        title = stringResource(R.string.closing_kpi_returns),
+                        value = "−${formatCurrency(todayReturnsTotal)}",
+                        accentColor = brand.errorRed,
+                        icon = Icons.AutoMirrored.Filled.Undo,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_today_returns_metric")
+                    )
+                    MetricTileCard(
+                        title = stringResource(R.string.closing_kpi_net_sales),
+                        value = formatCurrency(todayNetSales),
+                        accentColor = brand.primaryContent,
+                        icon = Icons.Default.ShoppingBag,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_today_net_sales_metric")
+                    )
+                }
+            }
         }
 
         if (checklist?.shouldShowCard == true) {
@@ -1003,6 +1066,22 @@ fun StoreDashboardScreen(
                                     status = sale.resolvedPaymentStatus(),
                                     balancePending = balancePending
                                 )
+                                val retStatus = sale.resolvedReturnStatus()
+                                if (retStatus != KazitaReturnStatus.NINGUNA) {
+                                    Surface(
+                                        color = brand.errorRed.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.testTag("sale_return_status_${sale.id}")
+                                    ) {
+                                        Text(
+                                            text = if (retStatus == KazitaReturnStatus.TOTAL) "Devuelta" else "Dev. parcial",
+                                            color = brand.errorRed,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 if (isPendingSync) {
                                     Surface(
                                         color = warningColor.copy(alpha = 0.16f),
@@ -1048,6 +1127,14 @@ fun StoreDashboardScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp
                             )
+                            if (sale.promoDiscountAmount > 0.01) {
+                                Text(
+                                    text = "Promo −${formatCurrency(sale.promoDiscountAmount)}",
+                                    color = brand.positiveGreen,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             if (showSellerProfit) {
                                 Text(
                                     text = "Gan. ${formatCurrency(sale.sellerProfitEarned)}",
@@ -1111,6 +1198,27 @@ fun StoreDashboardScreen(
                                             paymentsHistorySale = sale
                                         },
                                         modifier = Modifier.testTag("sale_payments_btn_${sale.id}")
+                                    )
+                                }
+                                val canReturnThisSale = sale.hasReturnableItems() && (
+                                    isAdminView ||
+                                        (canSellerRegisterReturn && sale.sellerEmail.equals(session?.email, ignoreCase = true))
+                                    )
+                                if (canReturnThisSale) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.return_or_exchange_cta)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                                contentDescription = null,
+                                                tint = brand.primaryContent
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            returnTargetSale = sale
+                                        },
+                                        modifier = Modifier.testTag("return_sale_btn_${sale.id}")
                                     )
                                 }
                                 if (isAdminView) {
@@ -1196,6 +1304,34 @@ fun StoreDashboardScreen(
         )
     }
 
+    val targetReturnSale = returnTargetSale
+    if (targetReturnSale != null && (isAdminView || canSellerRegisterReturn)) {
+        SaleReturnOrExchangeDialog(
+            sale = targetReturnSale,
+            products = products,
+            returnWindowDays = store?.returnWindowDays ?: 30,
+            showCommissionAdjustment = showSellerProfit,
+            onDismiss = { returnTargetSale = null },
+            onConfirm = { returnedQtyMap, returnToStockMap, resolution, exchangeItems, paymentMethod, reason, reasonNote ->
+                val created = viewModel.registerSaleReturnOrExchange(
+                    saleId = targetReturnSale.id,
+                    returnedQtyByLineIndex = returnedQtyMap,
+                    returnToStockByLineIndex = returnToStockMap,
+                    resolution = resolution,
+                    exchangeCartLines = exchangeItems.mapNotNull { ex ->
+                        products.firstOrNull { it.id == ex.productId }?.let { CartLineItem(it, ex.quantity) }
+                    },
+                    paymentMethod = paymentMethod,
+                    reason = reason,
+                    reasonNote = reasonNote
+                )
+                if (created != null) {
+                    returnTargetSale = null
+                }
+            }
+        )
+    }
+
     if (showCleanupSheet && isAdminView) {
         CleanupPendingModalSheet(
             viewModel = viewModel,
@@ -1203,6 +1339,534 @@ fun StoreDashboardScreen(
             onDismiss = { showCleanupSheet = false }
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SaleReturnOrExchangeDialog(
+    sale: KazitaSale,
+    products: List<KazitaProduct>,
+    returnWindowDays: Int,
+    showCommissionAdjustment: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        returnedQtyByLineIndex: Map<Int, Int>,
+        returnToStockByLineIndex: Map<Int, Boolean>,
+        resolution: KazitaReturnResolution,
+        exchangeItems: List<KazitaExchangeLine>,
+        paymentMethod: SalePaymentMethod,
+        reason: KazitaReturnReason,
+        reasonNote: String
+    ) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val lines = remember(sale) { sale.resolvedLineItems() }
+    val returnQtyMap = remember(sale.id) { mutableStateMapOf<Int, Int>() }
+    val returnToStockMap = remember(sale.id) { mutableStateMapOf<Int, Boolean>() }
+    var selectedReason by rememberSaveable(sale.id) { mutableStateOf(KazitaReturnReason.TALLE) }
+    var reasonNote by rememberSaveable(sale.id) { mutableStateOf("") }
+    var selectedResolution by rememberSaveable(sale.id) { mutableStateOf(KazitaReturnResolution.REEMBOLSO) }
+    var selectedMethod by rememberSaveable(sale.id) { mutableStateOf(SalePaymentMethod.EFECTIVO) }
+    var exchangeSearch by rememberSaveable(sale.id) { mutableStateOf("") }
+    val exchangeQtyByProdId = remember(sale.id) { mutableStateMapOf<String, Int>() }
+
+    val exchangeLines = remember(exchangeQtyByProdId.toMap(), products) {
+        exchangeQtyByProdId.entries.mapNotNull { (pid, qty) ->
+            if (qty <= 0) return@mapNotNull null
+            val prod = products.firstOrNull { it.id == pid } ?: return@mapNotNull null
+            val unitPrice = prod.effectiveSalePrice()
+            KazitaExchangeLine(
+                productId = prod.id,
+                productName = prod.name,
+                quantity = qty,
+                unitPrice = unitPrice,
+                subtotal = kotlin.math.round((unitPrice * qty) * 100.0) / 100.0
+            )
+        }
+    }
+
+    val calc = remember(
+        sale,
+        products,
+        returnQtyMap.toMap(),
+        returnToStockMap.toMap(),
+        selectedResolution,
+        exchangeLines,
+        returnWindowDays
+    ) {
+        computeSaleReturnOrExchange(
+            sale = sale,
+            products = products,
+            returnedQtyByLineIndex = returnQtyMap,
+            returnToStockByLineIndex = returnToStockMap,
+            resolution = selectedResolution,
+            exchangeLines = exchangeLines,
+            returnWindowDays = returnWindowDays
+        )
+    }
+
+    val hasClientForCredit = sale.clientId.isNotBlank()
+    val filteredExchangeProducts = remember(products, exchangeSearch) {
+        val q = exchangeSearch.trim().lowercase()
+        products.filter { p ->
+            p.active && p.stock > 0 && (q.isBlank() || p.name.lowercase().contains(q) || p.category.lowercase().contains(q))
+        }.take(6)
+    }
+    val canSubmit = calc.lineCalcs.isNotEmpty() &&
+        (selectedResolution != KazitaReturnResolution.CAMBIO || exchangeLines.isNotEmpty()) &&
+        (selectedResolution != KazitaReturnResolution.SALDO_A_FAVOR || hasClientForCredit)
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "${stringResource(R.string.return_or_exchange_title)} • ${sale.shortReceiptCode()}",
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        content = {
+            if (calc.exceededReturnWindow) {
+                Surface(
+                    color = brand.warningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.warningAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("return_window_warning_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = brand.warningAmber, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = stringResource(R.string.return_window_exceeded_warning, calc.daysSinceSale, returnWindowDays.coerceIn(1, 365)),
+                            color = brand.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            lines.forEachIndexed { idx, line ->
+                val remaining = line.remainingReturnableQuantity()
+                val curRet = (returnQtyMap[idx] ?: 0).coerceIn(0, remaining)
+                val toStock = returnToStockMap[idx] ?: true
+                if (remaining > 0) {
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (curRet > 0) brand.accent else brand.border)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${line.quantity}x ${line.productName}",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Disponible p/ devolver: $remaining • ${formatCurrency(line.subtotal)}",
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            if (curRet > 1) returnQtyMap[idx] = curRet - 1
+                                            else returnQtyMap.remove(idx)
+                                        },
+                                        enabled = curRet > 0,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("sale_return_minus_$idx")
+                                    ) {
+                                        Icon(Icons.Default.Remove, contentDescription = "Menos", tint = brand.secondaryContent)
+                                    }
+                                    Text(
+                                        text = "$curRet/$remaining",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            if (curRet < remaining) returnQtyMap[idx] = curRet + 1
+                                        },
+                                        enabled = curRet < remaining,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("sale_return_plus_$idx")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Más", tint = brand.accent)
+                                    }
+                                }
+                            }
+                            if (curRet > 0) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = toStock,
+                                        onClick = { returnToStockMap[idx] = true },
+                                        label = { Text(stringResource(R.string.return_to_stock_label), fontSize = 11.5.sp) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("return_line_stock_on_$idx")
+                                    )
+                                    FilterChip(
+                                        selected = !toStock,
+                                        onClick = { returnToStockMap[idx] = false },
+                                        label = { Text(stringResource(R.string.return_discard_shrinkage_label), fontSize = 11.5.sp) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("return_line_stock_off_$idx")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.return_reason_section),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                KazitaReturnReason.entries.forEach { reason ->
+                    FilterChip(
+                        selected = selectedReason == reason,
+                        onClick = { selectedReason = reason },
+                        label = { Text(reason.label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = brand.primary,
+                            selectedLabelColor = brand.onPrimary
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("return_reason_${reason.name.lowercase()}")
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = reasonNote,
+                onValueChange = { reasonNote = it.take(240) },
+                label = { Text(stringResource(R.string.return_reason_note_label)) },
+                maxLines = 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("return_reason_note_input")
+            )
+
+            Text(
+                text = stringResource(R.string.return_resolution_section),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                KazitaReturnResolution.entries.forEach { res ->
+                    val enabled = res != KazitaReturnResolution.SALDO_A_FAVOR || hasClientForCredit
+                    FilterChip(
+                        selected = selectedResolution == res,
+                        onClick = { if (enabled) selectedResolution = res },
+                        enabled = enabled,
+                        label = { Text(res.label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = brand.accent,
+                            selectedLabelColor = brand.onAccent
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("return_resolution_${res.name.lowercase()}")
+                    )
+                }
+            }
+            if (!hasClientForCredit) {
+                Text(
+                    text = "Saldo a favor requiere que la venta tenga cliente asignado.",
+                    color = brand.textMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            if (selectedResolution == KazitaReturnResolution.CAMBIO) {
+                OutlinedTextField(
+                    value = exchangeSearch,
+                    onValueChange = { exchangeSearch = it },
+                    label = { Text(stringResource(R.string.return_exchange_search_label)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("return_exchange_search_input")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    filteredExchangeProducts.forEach { prod ->
+                        val curExQty = exchangeQtyByProdId[prod.id] ?: 0
+                        Surface(
+                            color = brand.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (curExQty > 0) brand.accent else brand.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(prod.name, color = brand.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${formatCurrency(prod.effectiveSalePrice())} • Stock ${prod.stock}", color = brand.textMuted, fontSize = 11.sp)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (curExQty > 0) {
+                                        IconButton(
+                                            onClick = {
+                                                if (curExQty > 1) exchangeQtyByProdId[prod.id] = curExQty - 1
+                                                else exchangeQtyByProdId.remove(prod.id)
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Remove, contentDescription = "Quitar cambio", tint = brand.secondaryContent)
+                                        }
+                                        Text("$curExQty", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (curExQty < prod.stock) exchangeQtyByProdId[prod.id] = curExQty + 1
+                                        },
+                                        enabled = curExQty < prod.stock,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("exchange_add_${prod.id}")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Sumar cambio", tint = brand.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectedResolution == KazitaReturnResolution.REEMBOLSO ||
+                (selectedResolution == KazitaReturnResolution.CAMBIO && kotlin.math.abs(calc.netDifference) > 0.01)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        SalePaymentMethod.EFECTIVO,
+                        SalePaymentMethod.TRANSFERENCIA,
+                        SalePaymentMethod.TARJETA,
+                        SalePaymentMethod.OTRO
+                    ).forEach { m ->
+                        FilterChip(
+                            selected = selectedMethod == m,
+                            onClick = { selectedMethod = m },
+                            label = { Text(m.label, fontSize = 11.5.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("return_method_${m.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = brand.primary.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("return_summary_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Pagado devuelto: ${formatCurrency(calc.totalReturnedAmount)}",
+                        color = brand.accent,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp,
+                        modifier = Modifier.testTag("sale_return_refund_preview")
+                    )
+                    if (calc.receivableReductionAmount > 0.01) {
+                        Text(
+                            text = "Descuenta saldo pendiente: −${formatCurrency(calc.receivableReductionAmount)}",
+                            color = brand.positiveGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (calc.cashRefundAmount > 0.01) {
+                        Text(
+                            text = "A reembolsar (${selectedMethod.label}): ${formatCurrency(calc.cashRefundAmount)}",
+                            color = brand.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (calc.storeCreditGranted > 0.01) {
+                        Text(
+                            text = "Saldo a favor del cliente: ${formatCurrency(calc.storeCreditGranted)}",
+                            color = brand.positiveGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (calc.customerChargeAmount > 0.01) {
+                        Text(
+                            text = "Diferencia a cobrar (${selectedMethod.label}): ${formatCurrency(calc.customerChargeAmount)}",
+                            color = brand.warningAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (showCommissionAdjustment && calc.totalCommissionReversed > 0.01) {
+                        Text(
+                            text = "Comisión a revertir: −${formatCurrency(calc.totalCommissionReversed)}",
+                            color = brand.textSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = {
+                    onConfirm(
+                        returnQtyMap.toMap(),
+                        returnToStockMap.toMap(),
+                        selectedResolution,
+                        exchangeLines,
+                        selectedMethod,
+                        selectedReason,
+                        reasonNote
+                    )
+                },
+                enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_sale_return_button")
+            ) {
+                Text(stringResource(R.string.return_confirm_cta), color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun ReturnReceiptShareDialog(
+    returnRecord: KazitaReturn,
+    storeName: String,
+    kazitaBrandHidden: Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.return_receipt_title),
+                fontWeight = FontWeight.Bold,
+                color = brand.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.testTag("return_receipt_share_dialog"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${returnRecord.shortReturnCode()} • ${returnRecord.resolution.label} (${formatCurrency(returnRecord.totalReturnedAmount)})",
+                    color = brand.accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp
+                )
+                Button(
+                    onClick = {
+                        SaleReceiptGenerator.shareReturnReceiptWhatsappText(context, returnRecord, storeName)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("return_receipt_share_wa_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.return_receipt_share_wa), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val file = SaleReceiptGenerator.generateReturnReceiptPdf(
+                            context = context,
+                            returnRecord = returnRecord,
+                            storeName = storeName,
+                            kazitaBrandHidden = kazitaBrandHidden
+                        )
+                        SaleReceiptGenerator.shareReturnReceiptPdf(context, file, returnRecord, storeName)
+                    },
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("return_receipt_share_pdf_btn")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.return_receipt_share_pdf), color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted)
+            }
+        }
+    )
 }
 
 @Composable

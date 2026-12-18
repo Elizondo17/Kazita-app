@@ -62,6 +62,8 @@ data class SocialPostRenderRequest(
     val contactWhatsapp: String = "",
     val hiddenPriceProductIds: Set<String> = emptySet(),
     val offerOverrides: Map<String, ProductOffer> = emptyMap(),
+    val promoBadgesByProductId: Map<String, String> = emptyMap(),
+    val featuredPromoBanner: String = "",
     val nowMs: Long = System.currentTimeMillis()
 )
 
@@ -415,6 +417,27 @@ object SocialPostGenerator {
                 valTextPaint
             )
             cursorY += 34f
+        }
+
+        val featuredPromoBanner = request.featuredPromoBanner.trim()
+        if (featuredPromoBanner.isNotBlank()) {
+            val bannerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 21f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val bannerRect = RectF(marginH, cursorY + 2f, w - marginH, cursorY + 40f)
+            val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#0F766E")
+            }
+            canvas.drawRoundRect(bannerRect, 14f, 14f, bannerBg)
+            canvas.drawText(
+                ellipsize("🔥 $featuredPromoBanner", bannerTextPaint, bannerRect.width() - 28f),
+                bannerRect.left + 14f,
+                bannerRect.centerY() + 7f,
+                bannerTextPaint
+            )
+            cursorY += 46f
         }
 
         // 3. Reserve existing Footer height (adjusted cleanly for >= 15% QR and H6 stamp)
@@ -847,9 +870,11 @@ object SocialPostGenerator {
 
         val edgePad = (minSide * 0.045f).coerceIn(8f, 16f)
 
-        // 3. Top-left Stock Ribbon (never numeric count)
+        // 3. Top-left Stock Ribbon (never numeric count) & optional Promo Badge
         var stockPillBottom = cellRect.top + edgePad
+        var hasTopLeftBadge = false
         if (!stockText.isNullOrBlank()) {
+            hasTopLeftBadge = true
             val isAgotado = stockText.equals("Agotado", ignoreCase = true)
             val isLast = stockText.contains("Últimas", ignoreCase = true)
             val isPreOrder = stockText.contains("encargo", ignoreCase = true)
@@ -883,6 +908,35 @@ object SocialPostGenerator {
                 stockTextPaint
             )
             stockPillBottom = stockRect.bottom
+        }
+
+        val promoBadge = request.promoBadgesByProductId[product.id]?.trim().orEmpty()
+        if (promoBadge.isNotBlank()) {
+            val promoTop = if (hasTopLeftBadge) stockPillBottom + 6f else cellRect.top + edgePad
+            hasTopLeftBadge = true
+            val promoTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = (minSide * 0.058f).coerceIn(13f, 22f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val maxW = cellRect.width() * 0.58f
+            val clippedPromo = ellipsize(promoBadge, promoTextPaint, maxW - 18f)
+            val pillW = (promoTextPaint.measureText(clippedPromo) + 18f).coerceAtMost(maxW)
+            val pillH = promoTextPaint.textSize + 12f
+            val promoRect = RectF(
+                cellRect.left + edgePad,
+                promoTop,
+                cellRect.left + edgePad + pillW,
+                promoTop + pillH
+            )
+            canvas.drawRoundRect(promoRect, 9f, 9f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F766E") })
+            canvas.drawText(
+                clippedPromo,
+                promoRect.left + 9f,
+                promoRect.centerY() + promoTextPaint.textSize * 0.34f,
+                promoTextPaint
+            )
+            stockPillBottom = promoRect.bottom
         }
 
         // 4. Top-right Offer % badge (if offer active)
@@ -960,7 +1014,7 @@ object SocialPostGenerator {
         // 7. H5 Per-cell anti-theft watermark with smart corner collision avoidance
         if (request.prefs.watermarkEnabled) {
             val corner = chooseWatermarkCorner(
-                hasStockTopLeft = !stockText.isNullOrBlank(),
+                hasStockTopLeft = hasTopLeftBadge,
                 hasOfferTopRight = eff.hasActiveOffer,
                 hasPriceBottomRight = showProductPrice,
                 hasNameBottom = showName

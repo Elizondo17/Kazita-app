@@ -296,6 +296,74 @@
       box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
     }
 
+    .combo-stamp {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #0F766E;
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+    }
+
+    .promo-corner-tag {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #0F766E;
+      color: #FFFFFF;
+      font-size: 10.5px;
+      font-weight: 800;
+      max-width: 65%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+    }
+
+    .combo-parts {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.3;
+      margin-top: 2px;
+    }
+
+    .promo-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--ok-bg);
+      color: var(--ok-text);
+      font-size: 12.5px;
+      font-weight: 700;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .upsell-box {
+      margin-top: 8px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      background: var(--low-bg);
+      color: var(--low-text);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .promo-warn-note {
+      margin-top: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--low-text);
+    }
+
     .card-body {
       padding: 10px 12px 6px;
       display: flex;
@@ -684,6 +752,7 @@
         <button type="button" id="closeOrderBtn" class="close-btn" aria-label="Cerrar pedido">✕</button>
       </div>
       <div id="orderItemsList"></div>
+      <div id="orderPromoSummary"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:17px;font-weight:900;">
         <span>Total estimado</span>
         <span id="orderTotalText">$0</span>
@@ -694,6 +763,7 @@
       <input class="input-field" id="cartBuyerPhone" type="tel" inputmode="tel" placeholder="Ej: 11 5555 1234" autocomplete="tel">
       <label class="field-label" for="cartPromoCode">¿Tenés un código?</label>
       <input class="input-field" id="cartPromoCode" maxlength="16" placeholder="Ej: PROMO10" style="text-transform:uppercase;">
+      <div id="orderCodeNotice" class="promo-warn-note" style="display:none;"></div>
       <label class="field-label" for="cartOrderNote">Nota para el pedido (opcional)</label>
       <input class="input-field" id="cartOrderNote" maxlength="180" placeholder="Ej: Color negro o retiro hoy a la tarde">
       <div class="sheet-actions">
@@ -835,7 +905,438 @@
         });
       }
 
-      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName, storeCode) {
+      function isPromotionValid(promo, nowMs) {
+        if (!promo || promo.active === false) return false;
+        var refNow = typeof nowMs === "number" ? nowMs : Date.now();
+        var starts = Number(promo.startsAtMs || 0);
+        var ends = Number(promo.endsAtMs || 0);
+        var maxUses = Number(promo.maxUses || 0);
+        var usedCount = Number(promo.usedCount || 0);
+        if (starts > 0 && refNow < starts) return false;
+        if (ends > 0 && refNow > ends) return false;
+        if (maxUses > 0 && usedCount >= maxUses) return false;
+        return true;
+      }
+
+      function promotionMatchesItem(promo, item) {
+        if (!promo || !item || item.isCombo) return false;
+        var pType = String(promo.typeRaw || "");
+        if (pType === "COMBO") {
+          var list = Array.isArray(promo.comboItems) ? promo.comboItems : [];
+          return list.some(function (ci) { return ci && ci.productId === item.id; });
+        }
+        var pScope = String(promo.scopeRaw || "PRODUCTS");
+        if (pScope === "CATEGORY") {
+          var promoCat = String(promo.category || "").trim().toLowerCase();
+          var itemCat = String(item.category || "").trim().toLowerCase();
+          return promoCat.length > 0 && itemCat === promoCat;
+        }
+        var ids = Array.isArray(promo.productIds) ? promo.productIds : [];
+        return ids.indexOf(item.id) >= 0;
+      }
+
+      function shortPromoBadgeLabel(promo) {
+        if (!promo) return "";
+        var pType = String(promo.typeRaw || "");
+        if (pType === "COMBO") return "COMBO";
+        if (pType === "BUY_X_PAY_Y") {
+          var bq = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+          var pq = Math.max(1, Math.floor(Number(promo.payQuantity || 1)));
+          return bq + "x" + pq;
+        }
+        if (pType === "SECOND_UNIT_DISCOUNT") {
+          var pct = Math.max(1, Math.min(99, Math.round(Number(promo.secondUnitDiscountPercent || 50))));
+          return "2da al " + pct + "%";
+        }
+        if (pType === "QUANTITY_PRICE") {
+          var q = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+          var fp = Math.max(0, Math.round(Number(promo.fixedPrice || 0)));
+          return q + " por " + formatMoney(fp);
+        }
+        return String(promo.name || "Promo");
+      }
+
+      function promoScopeLabel(promo) {
+        if (!promo) return "Productos";
+        if (promo.typeRaw === "COMBO") return "Combo";
+        if (promo.scopeRaw === "CATEGORY" && String(promo.category || "").trim()) {
+          return String(promo.category).trim();
+        }
+        var ids = Array.isArray(promo.productIds) ? promo.productIds : [];
+        if (ids.length === 1) return "1 producto";
+        if (ids.length > 1) return ids.length + " productos";
+        return "Productos";
+      }
+
+      function evaluateCatalogPricing(cartInput, itemsList, promotionsList, nowMs) {
+        var refNow = typeof nowMs === "number" ? nowMs : Date.now();
+        var itemById = {};
+        (itemsList || []).forEach(function (it) {
+          if (it && it.id) itemById[it.id] = it;
+        });
+
+        var cartEntries = [];
+        if (Array.isArray(cartInput)) {
+          cartInput.forEach(function (entry) {
+            if (entry && entry.item && entry.qty > 0) {
+              cartEntries.push({ item: entry.item, qty: Math.floor(entry.qty) });
+            }
+          });
+        } else if (cartInput && typeof cartInput === "object") {
+          (itemsList || []).forEach(function (it) {
+            var q = Math.floor(Number(cartInput[it.id] || 0));
+            if (q > 0) cartEntries.push({ item: it, qty: q });
+          });
+        }
+
+        if (cartEntries.length === 0) {
+          return {
+            lines: [],
+            prePromoSubtotal: 0,
+            promoDiscountTotal: 0,
+            total: 0,
+            units: 0,
+            appliedPromotions: [],
+            upsellHints: [],
+            allowDiscountCode: true
+          };
+        }
+
+        var activePromos = (promotionsList || [])
+          .filter(function (p) { return isPromotionValid(p, refNow); })
+          .slice()
+          .sort(function (a, b) {
+            var ac = a.typeRaw === "COMBO" ? 0 : 1;
+            var bc = b.typeRaw === "COMBO" ? 0 : 1;
+            if (ac !== bc) return ac - bc;
+            return String(a.id || "").localeCompare(String(b.id || ""));
+          });
+
+        var promoById = {};
+        activePromos.forEach(function (p) { if (p && p.id) promoById[p.id] = p; });
+
+        var promoUsesThisCart = {};
+        var consumedUnitIndices = {};
+        var linePromoDiscount = cartEntries.map(function () { return 0; });
+        var lineConsumedCount = cartEntries.map(function () { return 0; });
+        var lineAppliedPromos = cartEntries.map(function () { return []; });
+        var promoSavingsTotal = {};
+        var promoTimesMap = {};
+
+        // Pre-credit explicit combo catalog cards
+        cartEntries.forEach(function (entry, lIdx) {
+          if (entry.item.isCombo) {
+            var linkedPromoId = String(entry.item.comboPromoId || "");
+            if (linkedPromoId) {
+              promoUsesThisCart[linkedPromoId] = (promoUsesThisCart[linkedPromoId] || 0) + entry.qty;
+              var pObj = promoById[linkedPromoId];
+              if (pObj) lineAppliedPromos[lIdx].push(pObj);
+            }
+          }
+        });
+
+        var units = [];
+        cartEntries.forEach(function (entry, lIdx) {
+          if (entry.item.isCombo) return;
+          var pInfo = resolveCatalogItemPrice(entry.item, refNow);
+          var baseP = pInfo.hasActiveOffer ? Math.max(0, Number(pInfo.originalPrice || 0)) : Math.max(0, Number(pInfo.effectivePrice || 0));
+          var offerP = Math.max(0, Number(pInfo.effectivePrice || 0));
+          for (var u = 0; u < entry.qty; u++) {
+            units.push({
+              unitIndex: units.length,
+              lineIndex: lIdx,
+              item: entry.item,
+              basePrice: baseP,
+              offerPrice: offerP
+            });
+          }
+        });
+
+        function canUsePromoAgain(promo) {
+          var maxU = Number(promo.maxUses || 0);
+          if (maxU <= 0) return true;
+          var used = Number(promo.usedCount || 0) + (promoUsesThisCart[promo.id] || 0);
+          return used < maxU;
+        }
+
+        while (true) {
+          var bestCandidate = null;
+          var remainingUnits = units.filter(function (u) { return !consumedUnitIndices[u.unitIndex]; });
+          if (remainingUnits.length === 0) break;
+
+          for (var pi = 0; pi < activePromos.length; pi++) {
+            var promo = activePromos[pi];
+            if (!canUsePromoAgain(promo)) continue;
+            var candidate = null;
+
+            if (promo.typeRaw === "COMBO") {
+              var reqItems = Array.isArray(promo.comboItems) ? promo.comboItems : [];
+              var fixedCombo = Math.round(Number(promo.fixedPrice || 0));
+              if (reqItems.length > 0 && fixedCombo >= 0) {
+                var chosen = [];
+                var usedLocal = {};
+                var missing = false;
+                for (var ri = 0; ri < reqItems.length; ri++) {
+                  var req = reqItems[ri];
+                  var reqQty = Math.max(0, Math.floor(Number(req && req.quantity || 0)));
+                  var reqPid = String(req && req.productId || "");
+                  if (!reqPid || reqQty <= 0) { missing = true; break; }
+                  var matches = remainingUnits
+                    .filter(function (u) { return u.item.id === reqPid && !usedLocal[u.unitIndex]; })
+                    .sort(function (a, b) { return b.offerPrice - a.offerPrice; })
+                    .slice(0, reqQty);
+                  if (matches.length < reqQty) { missing = true; break; }
+                  matches.forEach(function (m) {
+                    chosen.push(m);
+                    usedLocal[m.unitIndex] = true;
+                  });
+                }
+                if (!missing && chosen.length > 0) {
+                  var baseSum = chosen.reduce(function (s, u) { return s + u.basePrice; }, 0);
+                  var offerSum = chosen.reduce(function (s, u) { return s + u.offerPrice; }, 0);
+                  var sav = offerSum - fixedCombo;
+                  if (baseSum > fixedCombo + 0.005 && sav > 0.005) {
+                    candidate = { promo: promo, units: chosen, groupBaseSum: baseSum, groupPromoTotal: fixedCombo, savingsVsOffer: sav };
+                  }
+                }
+              }
+            } else if (promo.typeRaw === "BUY_X_PAY_Y") {
+              var buyQ = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+              var payQ = Math.max(1, Math.min(buyQ - 1, Math.floor(Number(promo.payQuantity || 1))));
+              var elig = remainingUnits
+                .filter(function (u) { return promotionMatchesItem(promo, u.item); })
+                .sort(function (a, b) { return b.basePrice - a.basePrice; });
+              if (elig.length >= buyQ) {
+                var ch = elig.slice(0, buyQ);
+                var bSum = ch.reduce(function (s, u) { return s + u.basePrice; }, 0);
+                var oSum = ch.reduce(function (s, u) { return s + u.offerPrice; }, 0);
+                var pSum = ch.slice(0, payQ).reduce(function (s, u) { return s + u.basePrice; }, 0);
+                var discW = Math.round(Math.max(0, bSum - pSum));
+                var pTot = Math.max(0, bSum - discW);
+                var sv = oSum - pTot;
+                if (discW >= 1 && sv > 0.005) {
+                  candidate = { promo: promo, units: ch, groupBaseSum: bSum, groupPromoTotal: pTot, savingsVsOffer: sv };
+                }
+              }
+            } else if (promo.typeRaw === "SECOND_UNIT_DISCOUNT") {
+              var pct = Math.max(1, Math.min(99, Number(promo.secondUnitDiscountPercent || 50)));
+              var elig2 = remainingUnits
+                .filter(function (u) { return promotionMatchesItem(promo, u.item); })
+                .sort(function (a, b) { return b.basePrice - a.basePrice; });
+              if (elig2.length >= 2) {
+                var ch2 = elig2.slice(0, 2);
+                var bSum2 = ch2.reduce(function (s, u) { return s + u.basePrice; }, 0);
+                var oSum2 = ch2.reduce(function (s, u) { return s + u.offerPrice; }, 0);
+                var discW2 = Math.round(ch2[1].basePrice * (pct / 100));
+                var pTot2 = Math.max(0, bSum2 - discW2);
+                var sv2 = oSum2 - pTot2;
+                if (discW2 >= 1 && sv2 > 0.005) {
+                  candidate = { promo: promo, units: ch2, groupBaseSum: bSum2, groupPromoTotal: pTot2, savingsVsOffer: sv2 };
+                }
+              }
+            } else if (promo.typeRaw === "QUANTITY_PRICE") {
+              var qNeed = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+              var fPrice = Math.round(Number(promo.fixedPrice || 0));
+              var elig3 = remainingUnits
+                .filter(function (u) { return promotionMatchesItem(promo, u.item); })
+                .sort(function (a, b) { return b.basePrice - a.basePrice; });
+              if (elig3.length >= qNeed && fPrice >= 0) {
+                var ch3 = elig3.slice(0, qNeed);
+                var bSum3 = ch3.reduce(function (s, u) { return s + u.basePrice; }, 0);
+                var oSum3 = ch3.reduce(function (s, u) { return s + u.offerPrice; }, 0);
+                var sv3 = oSum3 - fPrice;
+                if (bSum3 > fPrice + 0.005 && sv3 > 0.005) {
+                  candidate = { promo: promo, units: ch3, groupBaseSum: bSum3, groupPromoTotal: fPrice, savingsVsOffer: sv3 };
+                }
+              }
+            }
+
+            if (candidate) {
+              var replace = !bestCandidate;
+              if (!replace) {
+                var diff = candidate.savingsVsOffer - bestCandidate.savingsVsOffer;
+                if (diff > 0.005) replace = true;
+                else if (diff >= -0.005) {
+                  if (candidate.promo.typeRaw === "COMBO" && bestCandidate.promo.typeRaw !== "COMBO") replace = true;
+                  else if (candidate.promo.typeRaw === bestCandidate.promo.typeRaw && String(candidate.promo.id) < String(bestCandidate.promo.id)) replace = true;
+                }
+              }
+              if (replace) bestCandidate = candidate;
+            }
+          }
+
+          if (!bestCandidate) break;
+
+          bestCandidate.units.forEach(function (u) { consumedUnitIndices[u.unitIndex] = true; });
+          var winId = bestCandidate.promo.id;
+          promoUsesThisCart[winId] = (promoUsesThisCart[winId] || 0) + 1;
+          var groupDiscWhole = Math.max(0, Math.round(bestCandidate.groupBaseSum - bestCandidate.groupPromoTotal));
+
+          var baseWeightByLine = {};
+          var lineKeys = [];
+          bestCandidate.units.forEach(function (u) {
+            lineConsumedCount[u.lineIndex] += 1;
+            if (lineAppliedPromos[u.lineIndex].indexOf(bestCandidate.promo) < 0) {
+              lineAppliedPromos[u.lineIndex].push(bestCandidate.promo);
+            }
+            if (!(u.lineIndex in baseWeightByLine)) {
+              baseWeightByLine[u.lineIndex] = 0;
+              lineKeys.push(u.lineIndex);
+            }
+            baseWeightByLine[u.lineIndex] += u.basePrice;
+          });
+
+          var totalWeight = lineKeys.reduce(function (s, k) { return s + baseWeightByLine[k]; }, 0);
+          if (groupDiscWhole > 0 && totalWeight > 0) {
+            var shares = lineKeys.map(function (k) {
+              var exact = groupDiscWhole * (baseWeightByLine[k] / totalWeight);
+              var fl = Math.floor(exact);
+              return { lineIndex: k, floorShare: fl, frac: exact - fl };
+            });
+            var assigned = shares.reduce(function (s, sh) { return s + sh.floorShare; }, 0);
+            var rem = Math.max(0, groupDiscWhole - assigned);
+            if (rem > 0) {
+              shares.slice().sort(function (a, b) {
+                if (Math.abs(b.frac - a.frac) > 1e-9) return b.frac - a.frac;
+                return a.lineIndex - b.lineIndex;
+              }).forEach(function (sh) {
+                if (rem <= 0) return;
+                sh.floorShare += 1;
+                rem -= 1;
+              });
+            }
+            shares.forEach(function (sh) {
+              linePromoDiscount[sh.lineIndex] += sh.floorShare;
+            });
+          }
+          promoSavingsTotal[winId] = (promoSavingsTotal[winId] || 0) + groupDiscWhole;
+          promoTimesMap[winId] = (promoTimesMap[winId] || 0) + 1;
+        }
+
+        var prePromoSubtotal = 0;
+        var promoDiscountTotal = 0;
+        var finalTotal = 0;
+        var totalUnits = 0;
+        var allowDiscountCode = true;
+
+        var pricedLines = cartEntries.map(function (entry, lIdx) {
+          totalUnits += entry.qty;
+          var pInfo = resolveCatalogItemPrice(entry.item, refNow);
+          if (entry.item.isCombo) {
+            var unitP = Math.max(0, Math.round(Number(entry.item.salePrice || 0)));
+            var subC = unitP * entry.qty;
+            prePromoSubtotal += subC;
+            finalTotal += subC;
+            lineAppliedPromos[lIdx].forEach(function (p) {
+              if (p.allowDiscountCode === false) allowDiscountCode = false;
+            });
+            return {
+              item: entry.item,
+              qty: entry.qty,
+              unitPrice: unitP,
+              subtotal: subC,
+              promoDiscount: 0
+            };
+          }
+          var promoQty = lineConsumedCount[lIdx];
+          var leftoverQty = Math.max(0, entry.qty - promoQty);
+          var baseP = pInfo.hasActiveOffer ? Math.max(0, Number(pInfo.originalPrice || 0)) : Math.max(0, Number(pInfo.effectivePrice || 0));
+          var offerP = Math.max(0, Number(pInfo.effectivePrice || 0));
+          var preSub = promoQty > 0
+            ? Math.round((promoQty * baseP + leftoverQty * offerP) * 100) / 100
+            : Math.round((entry.qty * offerP) * 100) / 100;
+          var pDisc = Math.min(preSub, Math.max(0, Math.round(linePromoDiscount[lIdx])));
+          var netSub = pDisc > 0 ? Math.max(0, Math.round(preSub - pDisc)) : preSub;
+          var unitDisp = entry.qty > 0
+            ? (promoQty === entry.qty ? baseP : (promoQty === 0 ? offerP : Math.round((preSub / entry.qty) * 100) / 100))
+            : offerP;
+          prePromoSubtotal += preSub;
+          promoDiscountTotal += pDisc;
+          finalTotal += netSub;
+          if (lineAppliedPromos[lIdx].length > 0 && lineAppliedPromos[lIdx].some(function (p) { return p.allowDiscountCode === false; })) {
+            allowDiscountCode = false;
+          }
+          return {
+            item: entry.item,
+            qty: entry.qty,
+            unitPrice: unitDisp,
+            subtotal: netSub,
+            promoDiscount: pDisc
+          };
+        });
+
+        var appliedPromotions = Object.keys(promoSavingsTotal).map(function (pid) {
+          var p = promoById[pid];
+          if (!p) return null;
+          var disc = Math.round(promoSavingsTotal[pid] || 0);
+          return {
+            promo: p,
+            timesApplied: promoTimesMap[pid] || 1,
+            discountAmount: disc,
+            label: shortPromoBadgeLabel(p) + " en " + promoScopeLabel(p) + ": −" + formatMoney(disc)
+          };
+        }).filter(Boolean);
+
+        // Include explicit combos in applied promotions list too if regularPrice > salePrice
+        cartEntries.forEach(function (entry) {
+          if (entry.item.isCombo) {
+            var orig = Number(entry.item.originalPrice || 0);
+            var sale = Number(entry.item.salePrice || 0);
+            var saveEach = Math.max(0, Math.round(orig - sale));
+            if (saveEach > 0) {
+              appliedPromotions.push({
+                promo: null,
+                timesApplied: entry.qty,
+                discountAmount: saveEach * entry.qty,
+                label: "COMBO " + String(entry.item.name || "") + ": ahorrás " + formatMoney(saveEach * entry.qty)
+              });
+            }
+          }
+        });
+
+        var upsellHints = [];
+        var leftoverUnits = units.filter(function (u) { return !consumedUnitIndices[u.unitIndex]; });
+        if (leftoverUnits.length > 0) {
+          activePromos.forEach(function (promo) {
+            if (!canUsePromoAgain(promo)) return;
+            if (promo.typeRaw === "BUY_X_PAY_Y") {
+              var bq = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+              var pq = Math.max(1, Math.min(bq - 1, Math.floor(Number(promo.payQuantity || 1))));
+              var ml = leftoverUnits.filter(function (u) { return promotionMatchesItem(promo, u.item); }).length;
+              var miss = bq - (ml % bq);
+              if (ml > 0 && miss >= 1 && miss <= 2 && miss < bq) {
+                upsellHints.push((miss === 1 ? "Agregá 1 más" : "Agregá " + miss + " más") + " y pagás " + bq + "x" + pq);
+              }
+            } else if (promo.typeRaw === "SECOND_UNIT_DISCOUNT") {
+              var ml2 = leftoverUnits.filter(function (u) { return promotionMatchesItem(promo, u.item); }).length;
+              if (ml2 % 2 === 1) {
+                var pct2 = Math.max(1, Math.min(99, Math.round(Number(promo.secondUnitDiscountPercent || 50))));
+                upsellHints.push("Agregá 1 más y llevás la 2da al " + pct2 + "%");
+              }
+            } else if (promo.typeRaw === "QUANTITY_PRICE") {
+              var bq3 = Math.max(2, Math.floor(Number(promo.buyQuantity || 2)));
+              var ml3 = leftoverUnits.filter(function (u) { return promotionMatchesItem(promo, u.item); }).length;
+              var miss3 = bq3 - (ml3 % bq3);
+              if (ml3 > 0 && miss3 >= 1 && miss3 <= 2 && miss3 < bq3) {
+                upsellHints.push((miss3 === 1 ? "Agregá 1 más" : "Agregá " + miss3 + " más") + " y pagás " + bq3 + " por " + formatMoney(Math.round(Number(promo.fixedPrice || 0))));
+              }
+            }
+          });
+        }
+
+        return {
+          lines: pricedLines,
+          prePromoSubtotal: prePromoSubtotal,
+          promoDiscountTotal: Math.round(promoDiscountTotal),
+          total: Math.round(finalTotal * 100) / 100,
+          units: totalUnits,
+          appliedPromotions: appliedPromotions,
+          upsellHints: upsellHints,
+          allowDiscountCode: allowDiscountCode
+        };
+      }
+
+      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName, storeCode, promoSummaryLines) {
         var attendantName = extractAttendantFirstName(seller);
         var cleanBuyer = String(buyerName || "").trim();
         var cleanPhone = String(buyerPhone || "").trim();
@@ -851,6 +1352,9 @@
           return "• " + entry.qty + " × " + String(entry.name || "").trim() + " — " + formatMoney(entry.subtotal);
         }).join("\n");
         var extras = [];
+        if (Array.isArray(promoSummaryLines) && promoSummaryLines.length > 0) {
+          extras.push("Promos: " + promoSummaryLines.join(" | "));
+        }
         if (cleanPhone) extras.push("Tel: " + cleanPhone);
         if (cleanCode) extras.push("Código: " + cleanCode);
         if (cleanNote) extras.push("Nota: " + cleanNote);
@@ -891,6 +1395,10 @@
         resolveItemStatus: resolveItemStatus,
         statusBadgeLabel: statusBadgeLabel,
         resolveCatalogItemPrice: resolveCatalogItemPrice,
+        evaluateCatalogPricing: evaluateCatalogPricing,
+        isPromotionValid: isPromotionValid,
+        promotionMatchesItem: promotionMatchesItem,
+        shortPromoBadgeLabel: shortPromoBadgeLabel,
         buildOrderWhatsappMessage: buildOrderWhatsappMessage,
         buildConsultWhatsappMessage: buildConsultWhatsappMessage,
         extractAttendantFirstName: extractAttendantFirstName,
@@ -967,9 +1475,13 @@
       if (versionSpan && versionSpan.textContent) CATALOG_VERSION = versionSpan.textContent;
       if (buildSpan && buildSpan.textContent) CATALOG_BUILD_DATE = buildSpan.textContent;
 
+      var orderPromoSummary = document.getElementById("orderPromoSummary");
+      var orderCodeNotice = document.getElementById("orderCodeNotice");
+
       var activeStore = null;
       var activeSeller = null;
       var allItems = [];
+      var allPromotions = [];
       var cart = {};
       var selectedCategory = initialCatParam || "Todos";
       var searchQuery = initialQParam || "";
@@ -1131,7 +1643,9 @@
       function renderCategoryChips() {
         var visibleItems = allItems.filter(isItemVisible);
         var catsMap = {};
-        var cats = ["Todos"];
+        var hasCombos = visibleItems.some(function (p) { return p.isCombo || String(p.category || "") === "Combos"; });
+        var cats = hasCombos ? ["Todos", "Combos"] : ["Todos"];
+        if (hasCombos) catsMap["combos"] = "Combos";
         visibleItems.forEach(function (p) {
           var c = String(p.category || "General").trim() || "General";
           if (!catsMap[c.toLowerCase()]) {
@@ -1162,20 +1676,7 @@
       }
 
       function computeCartLines() {
-        var lines = [];
-        var total = 0;
-        var units = 0;
-        allItems.forEach(function (item) {
-          var q = cart[item.id] || 0;
-          if (q > 0) {
-            var priceInfo = resolveCatalogItemPrice(item);
-            var sub = priceInfo.effectivePrice * q;
-            units += q;
-            total += sub;
-            lines.push({ item: item, qty: q, unitPrice: priceInfo.effectivePrice, subtotal: sub });
-          }
-        });
-        return { lines: lines, total: total, units: units };
+        return evaluateCatalogPricing(cart, allItems, allPromotions);
       }
 
       function renderCart() {
@@ -1191,8 +1692,9 @@
           return;
         }
         consultWaBtn.classList.remove("visible");
+        var promoTag = summary.promoDiscountTotal > 0 ? " (ahorrás " + formatMoney(summary.promoDiscountTotal) + ")" : "";
         var label = summary.units + (summary.units === 1 ? " producto" : " productos") +
-          " · " + formatMoney(summary.total) + " · Pedir por WhatsApp";
+          " · " + formatMoney(summary.total) + promoTag + " · Pedir por WhatsApp";
         openOrderSheetBtn.textContent = label;
         cartBar.classList.add("visible");
         if (orderModal.classList.contains("visible")) renderOrderSheet();
@@ -1203,13 +1705,18 @@
         orderTotalText.textContent = formatMoney(summary.total);
         if (summary.lines.length === 0) {
           orderItemsList.innerHTML = '<p style="padding:14px 0;color:var(--muted);">Tu pedido está vacío.</p>';
+          orderPromoSummary.innerHTML = "";
+          orderCodeNotice.style.display = "none";
           return;
         }
         orderItemsList.innerHTML = summary.lines.map(function (entry) {
+          var subLabel = entry.promoDiscount > 0
+            ? formatMoney(entry.unitPrice) + ' c/u · Promo −' + formatMoney(entry.promoDiscount) + ' · Subtotal ' + formatMoney(entry.subtotal)
+            : formatMoney(entry.unitPrice) + ' c/u · Subtotal ' + formatMoney(entry.subtotal);
           return '<div class="order-item">' +
             '<div class="order-item-info">' +
               '<div class="order-item-name">' + escapeHtml(entry.item.name || "Producto") + '</div>' +
-              '<div class="order-item-sub">' + formatMoney(entry.unitPrice) + ' c/u · Subtotal ' + formatMoney(entry.subtotal) + '</div>' +
+              '<div class="order-item-sub">' + subLabel + '</div>' +
             '</div>' +
             '<div class="stepper">' +
               '<button type="button" class="step-btn" data-act="dec" data-id="' + escapeHtml(entry.item.id) + '" aria-label="Quitar uno">−</button>' +
@@ -1218,17 +1725,75 @@
             '</div>' +
           '</div>';
         }).join("");
+
+        var summaryHtml = "";
+        if (summary.appliedPromotions.length > 0) {
+          summaryHtml += '<div class="promo-box">' + summary.appliedPromotions.map(function (ap) {
+            return '<div>🏷️ ' + escapeHtml(ap.label) + '</div>';
+          }).join("") + '</div>';
+        }
+        if (summary.upsellHints.length > 0) {
+          summaryHtml += '<div class="upsell-box">' + summary.upsellHints.map(function (hint) {
+            return '<div>✨ ' + escapeHtml(hint) + '</div>';
+          }).join("") + '</div>';
+        }
+        orderPromoSummary.innerHTML = summaryHtml;
+        if (!summary.allowDiscountCode && cartPromoCode.value.trim()) {
+          orderCodeNotice.textContent = "Las promos aplicadas no se acumulan con códigos de descuento.";
+          orderCodeNotice.style.display = "block";
+        } else {
+          orderCodeNotice.style.display = "none";
+        }
+      }
+
+      function computeMaxAllowedQuantity(targetItem) {
+        if (!targetItem) return 0;
+        var status = resolveItemStatus(targetItem);
+        if (status === "AGOTADO") return 0;
+        var itemById = {};
+        allItems.forEach(function (it) { if (it && it.id) itemById[it.id] = it; });
+
+        // Compute stock already committed by OTHER items in cart (per real product ID)
+        var reservedByOthers = {};
+        Object.keys(cart).forEach(function (cid) {
+          var cq = cart[cid] || 0;
+          if (cq <= 0 || cid === targetItem.id) return;
+          var cit = itemById[cid];
+          if (!cit) return;
+          if (cit.isCombo && Array.isArray(cit.comboComponents)) {
+            cit.comboComponents.forEach(function (comp) {
+              if (comp && comp.productId) {
+                reservedByOthers[comp.productId] = (reservedByOthers[comp.productId] || 0) + (cq * Math.max(1, Number(comp.quantity || 1)));
+              }
+            });
+          } else {
+            reservedByOthers[cid] = (reservedByOthers[cid] || 0) + cq;
+          }
+        });
+
+        if (targetItem.isCombo && Array.isArray(targetItem.comboComponents) && targetItem.comboComponents.length > 0) {
+          var minCombos = Math.max(0, Math.floor(Number(targetItem.stock || 0)));
+          targetItem.comboComponents.forEach(function (comp) {
+            var compProd = comp && comp.productId ? itemById[comp.productId] : null;
+            var needPer = Math.max(1, Math.floor(Number(comp && comp.quantity || 1)));
+            if (compProd && typeof compProd.stock === "number") {
+              var freeStock = Math.max(0, Math.floor(compProd.stock) - (reservedByOthers[compProd.id] || 0));
+              minCombos = Math.min(minCombos, Math.floor(freeStock / needPer));
+            }
+          });
+          return minCombos;
+        }
+        if (status === "POR_ENCARGO") return 50;
+        var rawStock = typeof targetItem.stock === "number" ? Math.max(0, Math.floor(targetItem.stock)) : 50;
+        return Math.max(0, rawStock - (reservedByOthers[targetItem.id] || 0));
       }
 
       function updateCartQuantity(id, delta) {
         var targetItem = allItems.find(function (x) { return x.id === id; });
         if (!targetItem) return;
-        var status = resolveItemStatus(targetItem);
         if (delta > 0) {
-          var maxAllowed = status === "POR_ENCARGO"
-            ? 50
-            : (typeof targetItem.stock === "number" ? Math.max(0, Math.floor(targetItem.stock)) : 50);
-          if (maxAllowed <= 0) return;
+          var maxAllowed = computeMaxAllowedQuantity(targetItem);
+          if (maxAllowed <= (cart[id] || 0)) return;
           cart[id] = Math.min(maxAllowed, (cart[id] || 0) + delta);
         } else {
           var next = Math.max(0, (cart[id] || 0) + delta);
@@ -1248,13 +1813,20 @@
         }
         var qty = cart[item.id] || 0;
         if (qty <= 0) {
-          return '<button type="button" class="add-btn" data-act="inc" data-id="' + escapeHtml(item.id) + '">+ Agregar</button>';
+          return '<button type="button" class="add-btn" data-act="inc" data-id="' + escapeHtml(item.id) + '">' + (item.isCombo ? '+ Agregar combo' : '+ Agregar') + '</button>';
         }
         return '<div class="stepper">' +
           '<button type="button" class="step-btn" data-act="dec" data-id="' + escapeHtml(item.id) + '" aria-label="Quitar uno">−</button>' +
           '<span class="step-qty">' + qty + '</span>' +
           '<button type="button" class="step-btn" data-act="inc" data-id="' + escapeHtml(item.id) + '" aria-label="Sumar uno">+</button>' +
         '</div>';
+      }
+
+      function formatComboPartsText(item) {
+        if (!item || !item.isCombo || !Array.isArray(item.comboComponents) || item.comboComponents.length === 0) return "";
+        return "Incluye: " + item.comboComponents.map(function (ci) {
+          return Math.max(1, Number(ci.quantity || 1)) + " " + String(ci.productName || "Producto");
+        }).join(" + ");
       }
 
       function openDetailSheet(item) {
@@ -1271,16 +1843,21 @@
           ? '<img src="' + escapeHtml(safePhotoUrl) + '" alt="' + safeName + '" width="480" height="480">'
           : '<div class="mono-avatar" style="background:' + avatarColorFor(item.name) + ';">' + initial + '</div>';
         var badgeCls = status === "DISPONIBLE" ? "badge-ok" : (status === "POCO_STOCK" ? "badge-low" : (status === "POR_ENCARGO" ? "badge-pre" : "badge-out"));
+        var promoTagText = item.isCombo ? "COMBO" : String(item.promoTag || "").trim();
+        var promoPill = promoTagText ? '<span class="badge badge-ok" style="background:#0F766E;color:#fff;margin-right:6px;">' + escapeHtml(promoTagText) + '</span>' : '';
+        var comboSummary = formatComboPartsText(item);
+        var comboHtml = comboSummary ? '<div class="combo-parts" style="font-size:13px;margin:4px 0 8px;">' + escapeHtml(comboSummary) + '</div>' : '';
         var priceHtml = priceInfo.hasActiveOffer
-          ? '<div class="price-row"><span class="price-original">' + formatMoney(priceInfo.originalPrice) + '</span><span class="prod-price" style="font-size:22px;">' + formatMoney(priceInfo.effectivePrice) + '</span><span class="badge badge-pre">-' + priceInfo.discountPercent + '%' + (priceInfo.offerLabel ? ' ' + escapeHtml(priceInfo.offerLabel) : '') + '</span></div>'
+          ? '<div class="price-row"><span class="price-original">' + formatMoney(priceInfo.originalPrice) + '</span><span class="prod-price" style="font-size:22px;">' + formatMoney(priceInfo.effectivePrice) + '</span><span class="badge badge-pre">-' + priceInfo.discountPercent + '%' + (!item.isCombo && priceInfo.offerLabel ? ' ' + escapeHtml(priceInfo.offerLabel) : '') + '</span></div>'
           : '<div class="price-row"><span class="prod-price" style="font-size:22px;">' + formatMoney(priceInfo.effectivePrice) + '</span></div>';
 
         detailTitle.textContent = item.name || "Producto";
         detailBody.innerHTML =
           '<div class="detail-img-wrap">' + imgHtml + '</div>' +
           '<div class="prod-cat" style="font-size:13px;">' + safeCat + '</div>' +
+          comboHtml +
           priceHtml +
-          '<div style="margin:8px 0 14px;"><span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span></div>' +
+          '<div style="margin:8px 0 14px;">' + promoPill + '<span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span></div>' +
           buildActionControlHtml(item, status);
         detailModal.classList.add("visible");
       }
@@ -1325,9 +1902,15 @@
           var imgHtml = isSafeImgUrl
             ? '<img src="' + escapeHtml(safePhotoUrl) + '" alt="' + safeName + '" loading="lazy" decoding="async" width="320" height="320">'
             : '<div class="mono-avatar" style="background:' + avatarColorFor(item.name) + ';">' + initial + '</div>';
-          var stampHtml = priceInfo.hasActiveOffer
-            ? '<span class="discount-stamp">-' + priceInfo.discountPercent + '%</span>'
+          var stampHtml = item.isCombo
+            ? '<span class="combo-stamp">COMBO</span>'
+            : (priceInfo.hasActiveOffer ? '<span class="discount-stamp">-' + priceInfo.discountPercent + '%</span>' : '');
+          var promoTagText = !item.isCombo ? String(item.promoTag || "").trim() : "";
+          var promoCornerHtml = promoTagText
+            ? '<span class="promo-corner-tag">' + escapeHtml(promoTagText) + '</span>'
             : '';
+          var comboPartsText = formatComboPartsText(item);
+          var comboHtml = comboPartsText ? '<div class="combo-parts">' + escapeHtml(comboPartsText) + '</div>' : '';
           var badgeCls = status === "DISPONIBLE" ? "badge-ok" : (status === "POCO_STOCK" ? "badge-low" : (status === "POR_ENCARGO" ? "badge-pre" : "badge-out"));
           var priceHtml = priceInfo.hasActiveOffer
             ? '<div class="price-row"><span class="price-original">' + formatMoney(priceInfo.originalPrice) + '</span><span class="prod-price">' + formatMoney(priceInfo.effectivePrice) + '</span></div>'
@@ -1335,10 +1918,11 @@
 
           return '<article class="prod-card' + (status === "AGOTADO" ? " card-out" : "") + '" data-item-id="' + escapeHtml(item.id) + '">' +
             '<div class="prod-open-area" data-open-id="' + escapeHtml(item.id) + '" role="button" tabindex="0">' +
-              '<div class="img-frame">' + imgHtml + stampHtml + '</div>' +
+              '<div class="img-frame">' + imgHtml + stampHtml + promoCornerHtml + '</div>' +
               '<div class="card-body">' +
                 '<div class="prod-cat">' + safeCat + '</div>' +
                 '<div class="prod-title">' + safeName + '</div>' +
+                comboHtml +
                 priceHtml +
                 '<span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span>' +
               '</div>' +
@@ -1374,6 +1958,7 @@
         }
 
         allItems = Array.isArray(activeStore.items) ? activeStore.items : [];
+        allPromotions = Array.isArray(activeStore.promotions) ? activeStore.promotions : [];
         renderHeaderMeta();
         renderCategoryChips();
         renderProducts();
@@ -1456,22 +2041,29 @@
         }
       }
 
+      cartPromoCode.addEventListener("input", function () {
+        if (orderModal.classList.contains("visible")) renderOrderSheet();
+      });
+
       document.getElementById("sendCartWaBtn").addEventListener("click", function () {
         var summary = computeCartLines();
         if (summary.lines.length === 0) return;
         var orderLines = summary.lines.map(function (entry) {
           return { id: entry.item.id, qty: entry.qty, name: entry.item.name, subtotal: entry.subtotal };
         });
+        var promoLabels = summary.appliedPromotions.map(function (ap) { return ap.label; });
+        var effectiveCode = summary.allowDiscountCode ? cartPromoCode.value : "";
         var msg = buildOrderWhatsappMessage(
           orderLines,
           summary.total,
           cartBuyerName.value,
           cartBuyerPhone.value,
-          cartPromoCode.value,
+          effectiveCode,
           cartOrderNote.value,
           activeSeller,
           activeStore && activeStore.name,
-          (activeStore && activeStore.storeCode) || storeCode
+          (activeStore && activeStore.storeCode) || storeCode,
+          promoLabels
         );
         openWhatsappOrShare(msg);
       });

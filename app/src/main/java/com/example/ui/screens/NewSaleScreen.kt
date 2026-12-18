@@ -91,10 +91,15 @@ import com.example.R
 import com.example.data.model.CartLineItem
 import com.example.data.model.DiscountEvaluationResult
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaPromotion
 import com.example.data.model.KazitaSale
+import com.example.data.model.PromotionType
 import com.example.data.model.SalePaymentMethod
 import com.example.data.model.SalePaymentStatus
+import com.example.data.model.availableComboUnits
+import com.example.data.model.comboRegularPrice
 import com.example.data.model.computePartialPaymentAllocation
+import com.example.data.model.computeProratedSellerProfit
 import com.example.data.model.formatCompactSaleStockLabel
 import com.example.data.model.formatCurrency
 import com.example.data.model.normalizeDiscountCode
@@ -157,6 +162,7 @@ fun NewSaleScreen(
     val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
     val pendingEditCart by viewModel.pendingEditSaleCart.collectAsState()
     val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
+    val promotions by viewModel.activeStorePromotions.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val isAdmin = session?.role?.isStoreManager == true
@@ -261,12 +267,25 @@ fun NewSaleScreen(
         products.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase() }
     }
 
-    val availableProducts = remember(products, sales, search, selectedCategory) {
+    val activePromotions = remember(promotions) {
+        val now = System.currentTimeMillis()
+        promotions.filter { it.isCurrentlyValid(now) }
+    }
+    val activeCombos = remember(activePromotions, search) {
+        val q = search.trim()
+        activePromotions.filter { it.type == PromotionType.COMBO }.filter { promo ->
+            q.isBlank() || promo.name.contains(q, ignoreCase = true) ||
+                promo.comboItems.any { it.productName.contains(q, ignoreCase = true) }
+        }
+    }
+    val isCombosTabSelected = selectedCategory == "__COMBOS__"
+
+    val availableProducts = remember(products, sales, search, selectedCategory, isCombosTabSelected) {
         sortProductsRecentlySoldFirst(
             products = products,
             sales = sales,
             query = search,
-            categoryFilter = selectedCategory
+            categoryFilter = if (isCombosTabSelected) "" else selectedCategory
         )
     }
 
@@ -284,22 +303,14 @@ fun NewSaleScreen(
         onDispose { onCartActiveChanged(false) }
     }
     val cartTotalUnits = cartLines.sumOf { it.quantity }
-    val cartSubtotal = cartLines.sumOf { it.subtotal }
-    val appliedDiscountEval = remember(appliedDiscountCodeStr, cartLines, discountCodes) {
-        if (appliedDiscountCodeStr.isBlank() || cartLines.isEmpty()) {
-            null
-        } else {
-            viewModel.evaluateDiscountCode(appliedDiscountCodeStr, cartLines)
-        }
+    val cartPricing = remember(cartLines, promotions, discountCodes, appliedDiscountCodeStr) {
+        viewModel.evaluatePricingForCart(cartLines, appliedDiscountCodeStr)
     }
-    val appliedDiscountAmount = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountAmount ?: 0.0
-    val totalAmount = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.finalTotal ?: cartSubtotal
-    val rawSellerProfit = cartLines.sumOf { it.sellerProfitSubtotal }
-    val totalSellerProfit = if (cartSubtotal > 0.01 && appliedDiscountAmount > 0.01) {
-        (kotlin.math.round((rawSellerProfit * (totalAmount / cartSubtotal)) * 100.0) / 100.0).coerceAtLeast(0.0)
-    } else {
-        rawSellerProfit
-    }
+    val cartSubtotal = cartPricing.prePromoSubtotal
+    val appliedDiscountEval = if (appliedDiscountCodeStr.isBlank()) null else cartPricing.discountEvaluation
+    val appliedDiscountAmount = cartPricing.codeDiscountAmount
+    val totalAmount = cartPricing.finalTotal
+    val totalSellerProfit = remember(cartPricing) { computeProratedSellerProfit(cartPricing) }
     val partialAllocation = computePartialPaymentAllocation(
         totalAmount = totalAmount,
         paidAmount = partialAmountText.toDoubleOrNull() ?: 0.0
@@ -643,7 +654,7 @@ fun NewSaleScreen(
                 )
             }
 
-            if (categories.size > 1) {
+            if (categories.size > 1 || activeCombos.isNotEmpty()) {
                 item {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -666,6 +677,25 @@ fun NewSaleScreen(
                                 selectedLabelColor = brand.onPrimary
                             )
                         )
+                        if (activeCombos.isNotEmpty()) {
+                            FilterChip(
+                                selected = isCombosTabSelected,
+                                onClick = { selectedCategory = if (isCombosTabSelected) "" else "__COMBOS__" },
+                                label = {
+                                    Text(
+                                        text = "${stringResource(R.string.sale_combos_tab)} (${activeCombos.size})",
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = brand.accent,
+                                    selectedLabelColor = brand.onAccent
+                                ),
+                                modifier = Modifier.testTag("sale_category_combos")
+                            )
+                        }
                         categories.forEach { cat ->
                             val selected = selectedCategory.equals(cat, ignoreCase = true)
                             FilterChip(
@@ -688,6 +718,147 @@ fun NewSaleScreen(
                     }
                 }
             }
+
+            if (isCombosTabSelected) {
+                if (activeCombos.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = brand.surface),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No hay combos activos que coincidan con la búsqueda.",
+                                color = brand.textMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(activeCombos, key = { "combo_${it.id}" }) { combo ->
+                        val totalAvail = availableComboUnits(combo, products)
+                        val remainingForCart = remember(combo, products, cartQtyMap) {
+                            val prodsWithCart = products.map { p ->
+                                val used = cartQtyMap[p.id] ?: 0
+                                p.copy(stock = (p.stock - used).coerceAtLeast(0))
+                            }
+                            availableComboUnits(combo, prodsWithCart)
+                        }
+                        val regularPrice = comboRegularPrice(combo, products)
+                        val comboPrice = kotlin.math.round(combo.fixedPrice).coerceAtLeast(0.0)
+                        val canAdd = remainingForCart > 0
+
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = brand.surface),
+                            border = BorderStroke(1.2.dp, if (canAdd) brand.accent.copy(alpha = 0.65f) else brand.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (totalAvail > 0) 1f else 0.65f)
+                                .testTag("sale_combo_card_${combo.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = brand.accent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "COMBO",
+                                            color = brand.accent,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (remainingForCart > 0) "Disponibles: $remainingForCart" else "Sin stock para más combos",
+                                        color = if (remainingForCart > 0) brand.positiveGreen else brand.errorRed,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Text(
+                                    text = combo.name,
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.5.sp
+                                )
+                                Text(
+                                    text = combo.ruleSummary(products),
+                                    color = brand.textSecondary,
+                                    fontSize = 12.5.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (regularPrice > comboPrice + 0.5) {
+                                            Text(
+                                                text = formatCurrency(regularPrice),
+                                                color = brand.textMuted,
+                                                fontSize = 12.5.sp,
+                                                textDecoration = TextDecoration.LineThrough
+                                            )
+                                        }
+                                        Text(
+                                            text = formatCurrency(comboPrice),
+                                            color = brand.accent,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 17.sp
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (canAdd) {
+                                                val next = cartQtyMap.toMutableMap()
+                                                val byId = products.associateBy { it.id }
+                                                combo.comboItems.forEach { ci ->
+                                                    val p = byId[ci.productId]
+                                                    if (p != null) {
+                                                        val cur = next[p.id] ?: 0
+                                                        next[p.id] = (cur + ci.quantity).coerceAtMost(p.stock)
+                                                    }
+                                                }
+                                                cartQtyEncoded = encodeCartQtyMap(next)
+                                            }
+                                        },
+                                        enabled = canAdd,
+                                        colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("sale_add_combo_${combo.id}")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.sale_add_combo_cta),
+                                            color = brand.onAccent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
 
             items(availableProducts, key = { it.id }) { prod ->
                 val qty = cartQtyMap[prod.id] ?: 0
@@ -788,6 +959,24 @@ fun NewSaleScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
+                                val matchingPromo = activePromotions.firstOrNull {
+                                    it.type != PromotionType.COMBO && it.matchesProduct(prod)
+                                }
+                                if (matchingPromo != null) {
+                                    Surface(
+                                        color = brand.accent.copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = matchingPromo.shortBadgeLabel(),
+                                            color = brand.accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             }
                             if (showProfit && !outOfStock) {
                                 Text(
@@ -852,6 +1041,7 @@ fun NewSaleScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -889,7 +1079,8 @@ fun NewSaleScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp
                 )
-                cartLines.forEach { line ->
+                cartPricing.lines.forEach { priced ->
+                    val line = priced.line
                     Surface(
                         color = brand.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
@@ -912,14 +1103,18 @@ fun NewSaleScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${formatCurrency(line.effectiveUnitPrice())} c/u • ${formatCurrency(line.subtotal)}",
-                                    color = brand.textMuted,
+                                    text = if (priced.promoDiscount > 0.01) {
+                                        "${formatCurrency(priced.prePromoUnitPrice)} c/u • ${formatCurrency(priced.netSubtotalBeforeCode)} (Promo −${formatCurrency(priced.promoDiscount)})"
+                                    } else {
+                                        "${formatCurrency(priced.prePromoUnitPrice)} c/u • ${formatCurrency(priced.netSubtotalBeforeCode)}"
+                                    },
+                                    color = if (priced.promoDiscount > 0.01) brand.positiveGreen else brand.textMuted,
                                     fontSize = 11.5.sp
                                 )
                             }
                             IconButton(
                                 onClick = { setCartQty(line.product.id, line.quantity - 1) },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Remove, contentDescription = "Restar", tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
                             }
@@ -937,9 +1132,60 @@ fun NewSaleScreen(
                                     }
                                 },
                                 enabled = line.quantity < line.product.stock,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = "Sumar", tint = brand.accent, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (cartPricing.appliedPromotions.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sale_applied_promos_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        cartPricing.appliedPromotions.forEach { ap ->
+                            Surface(
+                                color = brand.positiveGreen.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, brand.positiveGreen.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = ap.label,
+                                    color = brand.positiveGreen,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (cartPricing.upsellHints.isNotEmpty()) {
+                    Surface(
+                        color = brand.accent.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sale_promo_upsell_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            cartPricing.upsellHints.forEach { hint ->
+                                Text(
+                                    text = "Tip: ${hint.message}",
+                                    color = brand.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                     }
@@ -1188,10 +1434,18 @@ fun NewSaleScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val breakdownParts = buildList {
+                            if (cartPricing.promoDiscountTotal > 0.01) {
+                                add("Promos −${formatCurrency(cartPricing.promoDiscountTotal)}")
+                            }
+                            if (appliedDiscountAmount > 0.01) {
+                                add("Cód. −${formatCurrency(appliedDiscountAmount)}")
+                            }
+                        }
                         Text(
-                            text = if (appliedDiscountAmount > 0.01) {
-                                "Subtotal ${formatCurrency(cartSubtotal)} • Desc. -${formatCurrency(appliedDiscountAmount)}"
+                            text = if (breakdownParts.isNotEmpty()) {
+                                "Antes ${formatCurrency(cartSubtotal)} • ${breakdownParts.joinToString(" • ")}"
                             } else {
                                 "Total ($cartTotalUnits u.)"
                             },
@@ -1202,7 +1456,8 @@ fun NewSaleScreen(
                             text = formatCurrency(totalAmount),
                             color = brand.accent,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 21.sp
+                            fontSize = 21.sp,
+                            modifier = Modifier.testTag("sale_checkout_total_text")
                         )
                     }
                     if (showProfit) {
@@ -1312,11 +1567,21 @@ fun NewSaleScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val bottomInfo = buildString {
+                                append("$cartTotalUnits u.")
+                                if (cartPricing.promoDiscountTotal > 0.01) {
+                                    append(" • Promo −${formatCurrency(cartPricing.promoDiscountTotal)}")
+                                } else if (cartPricing.upsellHints.isNotEmpty()) {
+                                    append(" • ${cartPricing.upsellHints.first().message}")
+                                }
+                            }
                             Text(
-                                text = "$cartTotalUnits u. seleccionadas",
-                                color = brand.textSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1
+                                text = bottomInfo,
+                                color = if (cartPricing.promoDiscountTotal > 0.01) brand.positiveGreen else brand.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (cartPricing.promoDiscountTotal > 0.01) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = formatCurrency(totalAmount),

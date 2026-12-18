@@ -192,6 +192,12 @@ fun StoreSettingsScreen(
     var primaryHex by rememberSaveable(currentStore.id) { mutableLongStateOf(currentStore.primaryColorHex) }
     var accentHex by rememberSaveable(currentStore.id) { mutableLongStateOf(currentStore.accentColorHex) }
     var useLogoColors by rememberSaveable(currentStore.id) { mutableStateOf(currentStore.useLogoColors) }
+    var sellersCanReturn by rememberSaveable(currentStore.id, currentStore.sellersCanRegisterReturns) {
+        mutableStateOf(currentStore.sellersCanRegisterReturns)
+    }
+    var returnWindowDaysText by rememberSaveable(currentStore.id, currentStore.returnWindowDays) {
+        mutableStateOf(currentStore.returnWindowDays.toString())
+    }
 
     var showRolePickerDialog by remember { mutableStateOf(false) }
     var showMemberDialog by remember { mutableStateOf(false) }
@@ -1756,6 +1762,108 @@ fun StoreSettingsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isAdmin) {
+            item(key = "settings_returns_section") {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_returns_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_returns_section_title),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = brand.textPrimary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_sellers_can_return_label),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_sellers_can_return_hint),
+                                    color = brand.textMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Switch(
+                                checked = sellersCanReturn,
+                                onCheckedChange = { checked ->
+                                    sellersCanReturn = checked
+                                    val days = returnWindowDaysText.toIntOrNull()?.coerceIn(1, 365) ?: currentStore.returnWindowDays
+                                    viewModel.updateStoreReturnSettings(
+                                        sellersCanRegisterReturns = checked,
+                                        returnWindowDays = days
+                                    )
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = brand.onAccent,
+                                    checkedTrackColor = brand.accent
+                                ),
+                                modifier = Modifier.testTag("sellers_can_register_returns_switch")
+                            )
+                        }
+                        OutlinedTextField(
+                            value = returnWindowDaysText,
+                            onValueChange = { next ->
+                                val clean = next.filter { it.isDigit() }.take(3)
+                                returnWindowDaysText = clean
+                            },
+                            label = { Text(stringResource(R.string.settings_return_window_days_label)) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewOnFocus()
+                                .testTag("return_window_days_input")
+                        )
+                        Button(
+                            onClick = {
+                                val safeDays = (returnWindowDaysText.toIntOrNull() ?: 30).coerceIn(1, 365)
+                                returnWindowDaysText = safeDays.toString()
+                                viewModel.updateStoreReturnSettings(
+                                    sellersCanRegisterReturns = sellersCanReturn,
+                                    returnWindowDays = safeDays
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("save_return_settings_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.settings_return_window_save_cta),
+                                color = brand.onPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

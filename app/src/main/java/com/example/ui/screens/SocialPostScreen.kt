@@ -118,9 +118,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.KazitaProduct
+import com.example.data.model.KazitaPromotion
 import com.example.data.model.MAX_SOCIAL_POST_PRODUCTS
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
+import com.example.data.model.PromotionType
 import com.example.data.model.SOFT_WARN_SOCIAL_POST_PRODUCTS
 import com.example.data.model.SocialPhotoFraming
 import com.example.data.model.SocialPostFormat
@@ -169,6 +171,7 @@ fun SocialPostScreen(
     val session by viewModel.sessionUser.collectAsState()
     val members by viewModel.activeStoreMembers.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
+    val promotions by viewModel.activeStorePromotions.collectAsState()
     val savedPrefs by viewModel.socialPostPrefs.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
@@ -272,6 +275,37 @@ fun SocialPostScreen(
         val moved = mutable.removeAt(fromIndex)
         mutable.add(toIndex, moved)
         selectedIds = mutable
+    }
+
+    var featuredPromoId by rememberSaveable { mutableStateOf("") }
+    val validPromotions = remember(promotions) {
+        promotions.filter { it.isCurrentlyValid() }
+    }
+    val featuredPromotion = remember(validPromotions, featuredPromoId) {
+        validPromotions.firstOrNull { it.id == featuredPromoId }
+    }
+    val featuredPromoBanner = remember(featuredPromotion, products) {
+        featuredPromotion?.let { "${it.shortBadgeLabel()} · ${it.ruleSummary(products)}" }.orEmpty()
+    }
+    val promoBadgesByProductId = remember(selectedProducts, validPromotions, featuredPromotion) {
+        buildMap {
+            if (featuredPromotion != null) {
+                selectedProducts.forEach { prod ->
+                    if (featuredPromotion.matchesProduct(prod)) {
+                        put(prod.id, featuredPromotion.shortBadgeLabel())
+                    }
+                }
+            } else {
+                selectedProducts.forEach { prod ->
+                    val matchingPromo = validPromotions.firstOrNull { promo ->
+                        promo.type != PromotionType.COMBO && promo.matchesProduct(prod)
+                    }
+                    if (matchingPromo != null) {
+                        put(prod.id, matchingPromo.shortBadgeLabel())
+                    }
+                }
+            }
+        }
     }
 
     val headlineShortcuts = listOf(
@@ -392,7 +426,9 @@ fun SocialPostScreen(
                                     catalogUrl = catalogUrl,
                                     contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                     hiddenPriceIds = hiddenPriceIds.filterValues { it }.keys,
-                                    offerOverrides = postOfferOverrides
+                                    offerOverrides = postOfferOverrides,
+                                    promoBadgesByProductId = promoBadgesByProductId,
+                                    featuredPromoBanner = featuredPromoBanner
                                 )
                             }
                         }
@@ -417,7 +453,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    promoBadgesByProductId = promoBadgesByProductId,
+                                                    featuredPromoBanner = featuredPromoBanner
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val caption = buildSocialPostWhatsappText(
@@ -426,7 +464,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     showPrices = prefs.showPrices,
                                                     promoCodeNote = prefs.promoCodeNote,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    featuredPromotion = featuredPromotion,
+                                                    allProductsForPromo = products
                                                 )
                                                 SocialPostGenerator.shareSocialPostImages(context, files, caption)
                                             } finally {
@@ -473,7 +513,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    promoBadgesByProductId = promoBadgesByProductId,
+                                                    featuredPromoBanner = featuredPromoBanner
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(
                                                     context = context,
@@ -487,7 +529,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     showPrices = prefs.showPrices,
                                                     promoCodeNote = prefs.promoCodeNote,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    featuredPromotion = featuredPromotion,
+                                                    allProductsForPromo = products
                                                 )
                                                 SocialPostGenerator.shareSocialPostImages(context, files, caption)
                                             } finally {
@@ -526,7 +570,9 @@ fun SocialPostScreen(
                                                 catalogUrl = catalogUrl,
                                                 contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                                 hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
-                                                offerOverrides = postOfferOverrides.toMap()
+                                                offerOverrides = postOfferOverrides.toMap(),
+                                                promoBadgesByProductId = promoBadgesByProductId,
+                                                featuredPromoBanner = featuredPromoBanner
                                             )
                                             val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                             val (ok, msg) = SocialPostGenerator.saveImagesToGallery(context, files)
@@ -538,7 +584,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     showPrices = prefs.showPrices,
                                                     promoCodeNote = prefs.promoCodeNote,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    featuredPromotion = featuredPromotion,
+                                                    allProductsForPromo = products
                                                 )
                                                 SocialPostGenerator.shareSocialPostImages(context, files, caption)
                                             }
@@ -577,7 +625,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    promoBadgesByProductId = promoBadgesByProductId,
+                                                    featuredPromoBanner = featuredPromoBanner
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val caption = buildSocialPostWhatsappText(
@@ -586,7 +636,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     showPrices = prefs.showPrices,
                                                     promoCodeNote = prefs.promoCodeNote,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    featuredPromotion = featuredPromotion,
+                                                    allProductsForPromo = products
                                                 )
                                                 SocialPostGenerator.shareSocialPostImages(context, files, caption)
                                             } finally {
@@ -625,7 +677,9 @@ fun SocialPostScreen(
                                                     catalogUrl = catalogUrl,
                                                     contactWhatsapp = activeMember?.whatsappPhone.orEmpty(),
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
-                                                    offerOverrides = postOfferOverrides.toMap()
+                                                    offerOverrides = postOfferOverrides.toMap(),
+                                                    promoBadgesByProductId = promoBadgesByProductId,
+                                                    featuredPromoBanner = featuredPromoBanner
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val (ok, msg) = SocialPostGenerator.saveImagesToGallery(context, files)
@@ -637,7 +691,9 @@ fun SocialPostScreen(
                                                         catalogUrl = catalogUrl,
                                                         showPrices = prefs.showPrices,
                                                         promoCodeNote = prefs.promoCodeNote,
-                                                        offerOverrides = postOfferOverrides.toMap()
+                                                        offerOverrides = postOfferOverrides.toMap(),
+                                                        featuredPromotion = featuredPromotion,
+                                                        allProductsForPromo = products
                                                     )
                                                     SocialPostGenerator.shareSocialPostImages(context, files, caption)
                                                 }
@@ -670,7 +726,9 @@ fun SocialPostScreen(
                                     catalogUrl = catalogUrl,
                                     showPrices = prefs.showPrices,
                                     promoCodeNote = prefs.promoCodeNote,
-                                    offerOverrides = postOfferOverrides.toMap()
+                                    offerOverrides = postOfferOverrides.toMap(),
+                                    featuredPromotion = featuredPromotion,
+                                    allProductsForPromo = products
                                 )
                                 SocialPostGenerator.copyCaptionToClipboard(context, caption)
                                 viewModel.notifyFeedbackMessage(context.getString(R.string.social_post_copied_caption_ok))
@@ -860,6 +918,59 @@ fun SocialPostScreen(
                                     onClick = { updatePrefs { it.copy(headline = chip) } },
                                     label = { Text(chip, fontSize = 11.5.sp) }
                                 )
+                            }
+                        }
+
+                        if (validPromotions.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.social_post_featured_promo_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = featuredPromoId.isBlank(),
+                                    onClick = { featuredPromoId = "" },
+                                    label = { Text("Ninguna", fontSize = 11.5.sp) },
+                                    modifier = Modifier.testTag("social_featured_promo_none")
+                                )
+                                validPromotions.forEach { promo ->
+                                    val isChosen = featuredPromoId == promo.id
+                                    FilterChip(
+                                        selected = isChosen,
+                                        onClick = {
+                                            featuredPromoId = promo.id
+                                            if (promo.type == PromotionType.COMBO) {
+                                                val comboIds = promo.comboItems
+                                                    .mapNotNull { item -> visibleProducts.firstOrNull { it.id == item.productId }?.id }
+                                                    .distinct()
+                                                    .take(MAX_SOCIAL_POST_PRODUCTS)
+                                                if (comboIds.isNotEmpty()) {
+                                                    selectedIds = comboIds
+                                                }
+                                            }
+                                            if (prefs.headline.isBlank() || headlineShortcuts.any { it.equals(prefs.headline, ignoreCase = true) }) {
+                                                updatePrefs { it.copy(headline = promo.name.trim().take(48)) }
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                "${promo.shortBadgeLabel()} · ${promo.name.take(22)}",
+                                                fontSize = 11.5.sp
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFF0F766E),
+                                            selectedLabelColor = Color.White
+                                        ),
+                                        modifier = Modifier.testTag("social_featured_promo_${promo.id}")
+                                    )
+                                }
                             }
                         }
 
@@ -1603,7 +1714,9 @@ private fun SocialPostLivePreviewBox(
     catalogUrl: String,
     contactWhatsapp: String,
     hiddenPriceIds: Set<String>,
-    offerOverrides: Map<String, ProductOffer>
+    offerOverrides: Map<String, ProductOffer>,
+    promoBadgesByProductId: Map<String, String> = emptyMap(),
+    featuredPromoBanner: String = ""
 ) {
     val format = prefs.format()
     val template = prefs.template()
@@ -1724,6 +1837,23 @@ private fun SocialPostLivePreviewBox(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (featuredPromoBanner.isNotBlank()) {
+                    Surface(
+                        color = Color(0xFF0F766E),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🔥 $featuredPromoBanner",
+                            color = Color.White,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             // Middle: Tight Collage Box centered cleanly between Header & Footer
@@ -1807,6 +1937,7 @@ private fun SocialPostLivePreviewBox(
                                                     prefs = prefs,
                                                     hiddenPrice = rowItems[c].id in hiddenPriceIds,
                                                     overrideOffer = offerOverrides[rowItems[c].id],
+                                                    promoBadge = promoBadgesByProductId[rowItems[c].id].orEmpty(),
                                                     compact = spec.columns >= 3 || spec.rows >= 3
                                                 )
                                             }
@@ -1985,6 +2116,7 @@ private fun PreviewCollageProductCell(
     prefs: SocialPostPreferences,
     hiddenPrice: Boolean,
     overrideOffer: ProductOffer?,
+    promoBadge: String = "",
     compact: Boolean
 ) {
     val storePrimary = Color(store.primaryColorHex)
@@ -2049,29 +2181,48 @@ private fun PreviewCollageProductCell(
             )
         }
 
-        // Stock badge top-left
-        if (!stockBadge.isNullOrBlank()) {
-            val bg = when {
-                stockBadge.equals("Agotado", ignoreCase = true) -> Color(0xFFDC2626)
-                stockBadge.contains("Últimas", ignoreCase = true) -> Color(0xFFF59E0B)
-                stockBadge.contains("encargo", ignoreCase = true) -> Color(0xFF0F766E)
-                else -> Color(0xFF065F46)
+        // Stock badge + Promo badge top-left
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (!stockBadge.isNullOrBlank()) {
+                val bg = when {
+                    stockBadge.equals("Agotado", ignoreCase = true) -> Color(0xFFDC2626)
+                    stockBadge.contains("Últimas", ignoreCase = true) -> Color(0xFFF59E0B)
+                    stockBadge.contains("encargo", ignoreCase = true) -> Color(0xFF0F766E)
+                    else -> Color(0xFF065F46)
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = stockBadge,
+                        color = Color.White,
+                        fontSize = if (compact) 6.5.sp else 7.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
             }
-            Surface(
-                color = bg,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
-            ) {
-                Text(
-                    text = stockBadge,
-                    color = Color.White,
-                    fontSize = if (compact) 6.5.sp else 7.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                )
+            if (promoBadge.isNotBlank()) {
+                Surface(
+                    color = Color(0xFF0F766E),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = promoBadge,
+                        color = Color.White,
+                        fontSize = if (compact) 6.5.sp else 7.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
 
@@ -2097,7 +2248,7 @@ private fun PreviewCollageProductCell(
         // H5 per-cell watermark in collision-free corner
         if (prefs.watermarkEnabled) {
             val wmCorner = chooseWatermarkCorner(
-                hasStockTopLeft = !stockBadge.isNullOrBlank(),
+                hasStockTopLeft = !stockBadge.isNullOrBlank() || promoBadge.isNotBlank(),
                 hasOfferTopRight = eff.hasActiveOffer,
                 hasPriceBottomRight = showPrice,
                 hasNameBottom = showName

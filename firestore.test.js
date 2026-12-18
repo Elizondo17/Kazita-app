@@ -5233,6 +5233,503 @@ test("WhatsApp order source and sourceRef fields on sales and pre_orders pass va
   );
 });
 
+test("Promotions CRUD, seller usedCount increment, combo public_catalog, and manager-only partial sale returns", async () => {
+  const storeId = "store_promos_rules_1";
+  const ownerUid = "uid_pr_owner";
+  const ownerEmail = "prowner@gmail.com";
+  const adminUid = "uid_pr_admin";
+  const adminEmail = "pradmin@gmail.com";
+  const sellerUid = "uid_pr_seller";
+  const sellerEmail = "prseller@gmail.com";
+  const intruderUid = "uid_pr_intruder";
+  const intruderEmail = "printruder@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc({
+        id: storeId,
+        storeCode: "PROMOR1",
+        ownerUid,
+        ownerEmail,
+        ownerEmails: [ownerEmail],
+        adminEmails: [adminEmail],
+        sellerEmails: [sellerEmail],
+        memberEmails: [ownerEmail, adminEmail, sellerEmail],
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, { uid: ownerUid, email: ownerEmail, roleRaw: "OWNER", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin").set(
+      buildMemberDoc(storeId, { uid: adminUid, email: adminEmail, roleRaw: "ADMIN", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller").set(
+      buildMemberDoc(storeId, { uid: sellerUid, email: sellerEmail, roleRaw: "SELLER", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("sales").doc("sale_ret_1").set({
+      storeId,
+      sellerId: "mem_seller",
+      sellerEmail,
+      sellerName: "Seller",
+      itemsSummary: "2x Gorra",
+      totalAmount: 16000,
+      sellerProfitEarned: 1600,
+      promoDiscountAmount: 0,
+      promoSummary: "",
+      lineItems: [
+        { productId: "p1", productName: "Gorra", quantity: 2, unitPrice: 8000, subtotal: 16000, promoId: "", promoDiscount: 0 },
+      ],
+      createdAtMs: Date.now() - 10,
+      updatedAtMs: Date.now() - 10,
+      createdAt: pastDate(10),
+      updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(ownerUid, { email: ownerEmail, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(adminUid, { email: adminEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext(sellerUid, { email: sellerEmail, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext(intruderUid, { email: intruderEmail, email_verified: true }).firestore();
+
+  const promoDoc = {
+    storeId,
+    name: "2x1 en Gorras",
+    typeRaw: "BUY_X_PAY_Y",
+    scopeRaw: "CATEGORY",
+    productIds: [],
+    category: "Gorras",
+    comboItems: [],
+    buyQuantity: 2,
+    payQuantity: 1,
+    fixedPrice: 0,
+    secondUnitDiscountPercent: 50,
+    active: true,
+    startsAtMs: 0,
+    endsAtMs: 0,
+    maxUses: 5,
+    usedCount: 0,
+    allowDiscountCode: false,
+    createdAtMs: Date.now() - 10,
+    updatedAtMs: Date.now() - 10,
+    createdAt: pastDate(10),
+    updatedAt: pastDate(10),
+  };
+
+  // Owner & Admin can create/update/delete promotions; Seller and Intruder CANNOT create/delete
+  const promoRef = ownerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1");
+  await assertSucceeds(promoRef.set(promoDoc));
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_s").set(promoDoc));
+  await assertFails(intruderDb.collection("stores").doc(storeId).collection("promotions").doc("promo_i").set(promoDoc));
+  await assertSucceeds(sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").get());
+  await assertFails(intruderDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").get());
+
+  // Seller CAN increment usedCount by 1 within maxUses, CANNOT edit rule/name or exceed maxUses
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").update({
+      usedCount: 1,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").update({
+      usedCount: 2,
+      name: "Hack",
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").update({
+      usedCount: 6,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").update({
+      active: false,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("promotions").doc("promo_2x1").delete());
+
+  // Manager CAN apply partial return on sale; Seller CANNOT update sale
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("sales").doc("sale_ret_1").update({
+      totalAmount: 8000,
+      sellerProfitEarned: 800,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_ret_1").update({
+      itemsSummary: "1x Gorra",
+      totalAmount: 8000,
+      sellerProfitEarned: 800,
+      promoDiscountAmount: 0,
+      promoSummary: "",
+      lineItems: [
+        { productId: "p1", productName: "Gorra", quantity: 1, unitPrice: 8000, subtotal: 8000, promoId: "", promoDiscount: 0 },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+
+  // Public catalog single-doc with promotions + COMBO item passes rules
+  await assertSucceeds(
+    ownerDb.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "PROMOR1",
+      name: "Promo Shop",
+      active: true,
+      blockedReason: "",
+      publicCatalogEnabled: true,
+      expiresAtMs: 0,
+      ownerWhatsapp: "",
+      publicSellers: {},
+      items: [
+        {
+          id: "combo_c1",
+          name: "Kit Matero",
+          category: "Combos",
+          photoUrl: "",
+          salePrice: 24000,
+          stock: 3,
+          availabilityStatus: "DISPONIBLE",
+          visible: true,
+          allowPreOrderWithoutStock: false,
+          isCombo: true,
+          comboPromoId: "c1",
+          comboComponents: [{ productId: "p1", quantity: 1, productName: "Gorra" }],
+          promoTag: "COMBO",
+        },
+      ],
+      promotions: [
+        {
+          id: "promo_2x1",
+          name: "2x1 en Gorras",
+          typeRaw: "BUY_X_PAY_Y",
+          scopeRaw: "CATEGORY",
+          productIds: [],
+          category: "Gorras",
+          comboItems: [],
+          buyQuantity: 2,
+          payQuantity: 1,
+          fixedPrice: 0,
+          secondUnitDiscountPercent: 50,
+          startsAtMs: 0,
+          endsAtMs: 0,
+          maxUses: 5,
+          usedCount: 1,
+          allowDiscountCode: false,
+        },
+      ],
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(5),
+    })
+  );
+});
+
+test("Returns & exchanges rules, sellersCanRegisterReturns toggle, stock increments, and commission payouts", async () => {
+  const storeId = "store_returns_comm_1";
+  const ownerUid = "uid_rc_owner";
+  const ownerEmail = "rcowner@gmail.com";
+  const sellerUid = "uid_rc_seller";
+  const sellerEmail = "rcseller@gmail.com";
+  const otherSellerUid = "uid_rc_seller2";
+  const otherSellerEmail = "rcseller2@gmail.com";
+  const intruderUid = "uid_rc_intruder";
+  const intruderEmail = "rcintruder@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set({
+      ...buildStoreDoc({
+        id: storeId,
+        storeCode: "RETC1",
+        ownerUid,
+        ownerEmail,
+        ownerEmails: [ownerEmail],
+        sellerEmails: [sellerEmail, otherSellerEmail],
+        memberEmails: [ownerEmail, sellerEmail, otherSellerEmail],
+      }),
+      sellersCanRegisterReturns: false,
+      returnWindowDays: 30,
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set(
+      buildMemberDoc(storeId, { uid: ownerUid, email: ownerEmail, roleRaw: "OWNER", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller").set(
+      buildMemberDoc(storeId, { uid: sellerUid, email: sellerEmail, roleRaw: "SELLER", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller2").set(
+      buildMemberDoc(storeId, { uid: otherSellerUid, email: otherSellerEmail, roleRaw: "SELLER", active: true })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_rc_1").set({
+      storeId,
+      name: "Buzo Classic",
+      category: "Ropa",
+      salePrice: 12000,
+      stock: 5,
+      inStock: true,
+      visible: true,
+      active: true,
+      allowPreOrderWithoutStock: false,
+      createdAtMs: Date.now() - 10,
+      updatedAtMs: Date.now() - 10,
+      createdAt: pastDate(10),
+      updatedAt: pastDate(10),
+    });
+    await db.collection("stores").doc(storeId).collection("sales").doc("sale_rc_1").set({
+      storeId,
+      sellerId: "mem_seller",
+      sellerEmail,
+      sellerName: "Seller 1",
+      itemsSummary: "2x Buzo Classic",
+      totalAmount: 24000,
+      sellerProfitEarned: 2400,
+      commissionTotal: 2400,
+      hasCommissionSnapshot: true,
+      returnedTotal: 0,
+      returnStatusRaw: "NINGUNA",
+      balancePending: 0,
+      paymentStatusRaw: "PAGADA",
+      lineItems: [
+        {
+          productId: "prod_rc_1",
+          productName: "Buzo Classic",
+          quantity: 2,
+          returnedQuantity: 0,
+          unitPrice: 12000,
+          subtotal: 24000,
+          commissionAmount: 2400,
+          promoId: "",
+          promoDiscount: 0,
+        },
+      ],
+      createdAtMs: Date.now() - 10,
+      updatedAtMs: Date.now() - 10,
+      createdAt: pastDate(10),
+      updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(ownerUid, { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext(sellerUid, { email: sellerEmail, email_verified: true }).firestore();
+  const otherSellerDb = testEnv.authenticatedContext(otherSellerUid, { email: otherSellerEmail, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext(intruderUid, { email: intruderEmail, email_verified: true }).firestore();
+
+  const buildValidReturn = (overrides = {}) => ({
+    storeId,
+    saleId: "sale_rc_1",
+    saleReceiptCode: "V-0001",
+    sellerId: "mem_seller",
+    sellerEmail,
+    sellerName: "Seller 1",
+    clientId: "",
+    clientName: "",
+    clientPhone: "",
+    lines: [
+      {
+        lineIndex: 0,
+        productId: "prod_rc_1",
+        productName: "Buzo Classic",
+        quantity: 1,
+        unitPricePaid: 12000,
+        paidSubtotal: 12000,
+        commissionReversed: 1200,
+        returnToStock: true,
+      },
+    ],
+    exchangeLines: [],
+    totalReturnedAmount: 12000,
+    exchangeTotalAmount: 0,
+    netDifference: -12000,
+    receivableReductionAmount: 0,
+    storeCreditGranted: 0,
+    cashRefundAmount: 12000,
+    customerChargeAmount: 0,
+    resolutionRaw: "REEMBOLSO",
+    paymentMethodRaw: "EFECTIVO",
+    reasonRaw: "TALLE",
+    reasonNote: "",
+    returnToStock: true,
+    commissionReversed: 1200,
+    exceededReturnWindow: false,
+    recordedByUid: ownerUid,
+    recordedByEmail: ownerEmail,
+    recordedByName: "Owner",
+    createdAtMs: Date.now() - 5,
+    createdAt: pastDate(5),
+    ...overrides,
+  });
+
+  // 1) Seller CANNOT create return while sellersCanRegisterReturns == false
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("returns").doc("ret_s_blocked").set(
+      buildValidReturn({ recordedByUid: sellerUid, recordedByEmail: sellerEmail, recordedByName: "Seller 1" })
+    )
+  );
+
+  // 2) Return quantity exceeding sold quantity must FAIL even for owner
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("returns").doc("ret_over_qty").set(
+      buildValidReturn({
+        lines: [
+          {
+            lineIndex: 0,
+            productId: "prod_rc_1",
+            productName: "Buzo Classic",
+            quantity: 3,
+            unitPricePaid: 12000,
+            paidSubtotal: 36000,
+            commissionReversed: 3600,
+            returnToStock: true,
+          },
+        ],
+        totalReturnedAmount: 36000,
+        cashRefundAmount: 36000,
+      })
+    )
+  );
+
+  // 3) Owner creates valid return -> succeeds, cannot be updated or deleted by owner/seller
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("returns").doc("ret_o_1").set(buildValidReturn())
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("returns").doc("ret_o_1").update({ reasonNote: "Edit" })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("returns").doc("ret_o_1").delete()
+  );
+
+  // Owner updates sale returnedTotal/returnStatusRaw and increments stock upward
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_rc_1").update({
+      lineItems: [
+        {
+          productId: "prod_rc_1",
+          productName: "Buzo Classic",
+          quantity: 2,
+          returnedQuantity: 1,
+          unitPrice: 12000,
+          subtotal: 24000,
+          commissionAmount: 2400,
+          promoId: "",
+          promoDiscount: 0,
+        },
+      ],
+      returnedTotal: 12000,
+      returnStatusRaw: "PARCIAL",
+      updatedAtMs: Date.now() - 2,
+      updatedAt: pastDate(2),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_rc_1").update({
+      stock: 6,
+      inStock: true,
+      updatedAtMs: Date.now() - 2,
+      updatedAt: pastDate(2),
+    })
+  );
+
+  // 4) Enable sellersCanRegisterReturns == true -> Seller can return own remaining unit, NOT another seller's
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).update({
+      sellersCanRegisterReturns: true,
+      returnWindowDays: 15,
+      updatedAtMs: Date.now() - 1,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    otherSellerDb.collection("stores").doc(storeId).collection("returns").doc("ret_s2_denied").set(
+      buildValidReturn({ recordedByUid: otherSellerUid, recordedByEmail: otherSellerEmail, recordedByName: "Seller 2" })
+    )
+  );
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("returns").doc("ret_s_ok").set(
+      buildValidReturn({ recordedByUid: sellerUid, recordedByEmail: sellerEmail, recordedByName: "Seller 1" })
+    )
+  );
+
+  // 5) Commission payout rules: only manager creates, never updated/deleted by non-super, seller reads only own
+  const payoutDoc = {
+    storeId,
+    sellerId: "mem_seller",
+    sellerEmail,
+    sellerName: "Seller 1",
+    periodStartMs: Date.now() - 86400000,
+    periodEndMs: Date.now(),
+    periodLabel: "Este mes",
+    saleIds: ["sale_rc_1"],
+    returnIds: ["ret_o_1"],
+    grossCommission: 2400,
+    returnsDeduction: 1200,
+    netAmount: 1200,
+    paymentMethodRaw: "EFECTIVO",
+    note: "",
+    paidAtMs: Date.now() - 1,
+    recordedByUid: ownerUid,
+    recordedByEmail: ownerEmail,
+    recordedByName: "Owner",
+    createdAtMs: Date.now() - 1,
+    createdAt: pastDate(1),
+  };
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_s_bad").set({
+      ...payoutDoc,
+      recordedByUid: sellerUid,
+      recordedByEmail: sellerEmail,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").set(payoutDoc)
+  );
+  await assertSucceeds(
+    sellerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").get()
+  );
+  await assertFails(
+    otherSellerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").get()
+  );
+  await assertFails(
+    intruderDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").get()
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").update({ note: "edit" })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("commission_payouts").doc("cpay_1").delete()
+  );
+
+  // Mark sale commission settled once -> succeeds; second time -> fails
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_rc_1").update({
+      commissionPayoutId: "cpay_1",
+      commissionPaidAtMs: Date.now() - 1,
+      updatedAtMs: Date.now() - 1,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_rc_1").update({
+      commissionPayoutId: "cpay_2",
+      commissionPaidAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(1),
+    })
+  );
+});
+
+
+
 
 
 

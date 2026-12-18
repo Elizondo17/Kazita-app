@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
@@ -64,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,13 +100,19 @@ import com.example.data.model.CashRegisterBreakdown
 import com.example.data.model.CashSession
 import com.example.data.model.ClosingBarChartBucket
 import com.example.data.model.ClosingPeriod
+import com.example.data.model.CommissionPeriodOption
+import com.example.data.model.CommissionPayout
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.KazitaExpense
 import com.example.data.model.KazitaRole
 import com.example.data.model.SalePaymentMethod
+import com.example.data.model.SellerCommissionEntry
+import com.example.data.model.StoreMemberRole
 import com.example.data.model.computeCashDifference
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
+import com.example.data.model.formatShortDate
+import com.example.data.model.normalizeGoogleEmail
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.bringIntoViewOnFocus
@@ -110,6 +121,8 @@ import com.example.ui.components.sharePlainText
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.SaleReceiptGenerator
+import java.util.Calendar
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -121,6 +134,7 @@ fun DailyClosingScreen(
     val brand = LocalKazitaBrand.current
     val session by viewModel.sessionUser.collectAsState()
     val sales by viewModel.activeStoreSales.collectAsState()
+    val returns by viewModel.activeStoreReturns.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val expenses by viewModel.activeStoreExpenses.collectAsState()
     val closingExpenses by viewModel.closingRangeExpenses.collectAsState()
@@ -142,7 +156,7 @@ fun DailyClosingScreen(
 
     BackHandler(onBack = onBack)
 
-    val summary = remember(selectedPeriod, sales, products, expenses, closingExpenses, isLoading) {
+    val summary = remember(selectedPeriod, sales, returns, products, expenses, closingExpenses, isLoading) {
         viewModel.computeClosingForPeriod(selectedPeriod)
     }
 
@@ -282,6 +296,29 @@ fun DailyClosingScreen(
                                     .weight(1f)
                                     .testTag("closing_kpi_credit")
                             )
+                        }
+                        if (summary.totalReturns > 0.01 || summary.returnsCount > 0 || summary.salesCount > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ClosingStatTile(
+                                    label = stringResource(R.string.closing_kpi_returns),
+                                    value = if (summary.totalReturns > 0.01) "−${formatCurrency(summary.totalReturns)}" else formatCurrency(0.0),
+                                    accentColor = if (summary.totalReturns > 0.01) brand.errorRed else brand.textMuted,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("closing_kpi_returns")
+                                )
+                                ClosingStatTile(
+                                    label = stringResource(R.string.closing_kpi_net_sales),
+                                    value = formatCurrency(summary.netSales),
+                                    accentColor = brand.accent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("closing_kpi_net_sales")
+                                )
+                            }
                         }
                         if (showManagerProfit) {
                             Row(
@@ -1975,4 +2012,689 @@ private fun CloseCashSessionDialog(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CommissionsScreen(
+    viewModel: KazitaViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val session by viewModel.sessionUser.collectAsState()
+    val store by viewModel.activeStore.collectAsState()
+    val members by viewModel.activeStoreMembers.collectAsState()
+    val sales by viewModel.activeStoreSales.collectAsState()
+    val returns by viewModel.activeStoreReturns.collectAsState()
+    val products by viewModel.activeStoreProducts.collectAsState()
+    val payouts by viewModel.activeStoreCommissionPayouts.collectAsState()
+    val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
+
+    val isManager = session?.role?.isStoreManager == true
+    val isSeller = session?.role == KazitaRole.SELLER
+
+    BackHandler(onBack = onBack)
+
+    if (isSeller && isSellerProfitHidden) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(brand.background)
+                .padding(16.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .testTag("commissions_seller_hidden_card")
+            ) {
+                Text(
+                    text = stringResource(R.string.commissions_seller_hidden_notice),
+                    color = brand.textSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(20.dp)
+                )
+            }
+        }
+        return
+    }
+
+    val sellerOptions = remember(members, sales, session, isManager) {
+        if (!isManager) {
+            val email = session?.email.orEmpty()
+            val name = sanitizeMemberDisplayName(session?.displayName.orEmpty(), fallback = email.substringBefore("@"))
+            listOf(Triple(email, name, session?.activeMemberId.orEmpty()))
+        } else {
+            val fromMembers = members
+                .filter { it.active && (it.role == StoreMemberRole.SELLER || it.role == StoreMemberRole.ADMIN || it.role == StoreMemberRole.OWNER) }
+                .map { Triple(normalizeGoogleEmail(it.email), sanitizeMemberDisplayName(it.name, fallback = it.email.substringBefore("@")), it.id) }
+            val knownEmails = fromMembers.map { it.first }.toSet()
+            val fromSales = sales
+                .map { normalizeGoogleEmail(it.sellerEmail) to sanitizeMemberDisplayName(it.sellerName, fallback = it.sellerEmail.substringBefore("@")) }
+                .distinctBy { it.first }
+                .filter { it.first.isNotBlank() && it.first !in knownEmails }
+                .map { Triple(it.first, it.second, "") }
+            (fromMembers + fromSales).distinctBy { it.first }
+        }
+    }
+
+    var selectedSellerEmail by rememberSaveable(isManager, session?.email) {
+        mutableStateOf(
+            if (isManager) sellerOptions.firstOrNull()?.first.orEmpty()
+            else normalizeGoogleEmail(session?.email.orEmpty())
+        )
+    }
+    LaunchedEffect(sellerOptions) {
+        if (selectedSellerEmail.isBlank() && sellerOptions.isNotEmpty()) {
+            selectedSellerEmail = sellerOptions.first().first
+        }
+    }
+
+    val activeSellerTriple = sellerOptions.firstOrNull {
+        it.first.equals(selectedSellerEmail, ignoreCase = true)
+    } ?: sellerOptions.firstOrNull()
+
+    var selectedPeriodName by rememberSaveable { mutableStateOf(CommissionPeriodOption.MONTH.name) }
+    val selectedPeriod = runCatching { CommissionPeriodOption.valueOf(selectedPeriodName) }.getOrDefault(CommissionPeriodOption.MONTH)
+
+    val defaultEndMs = remember { System.currentTimeMillis() }
+    val defaultStartMs = remember { defaultEndMs - 14L * 24L * 60L * 60L * 1000L }
+    var customStartMs by rememberSaveable { mutableLongStateOf(defaultStartMs) }
+    var customEndMs by rememberSaveable { mutableLongStateOf(defaultEndMs) }
+
+    var showPayoutDialog by remember { mutableStateOf(false) }
+
+    val summary = remember(activeSellerTriple, selectedPeriod, customStartMs, customEndMs, sales, returns, products, payouts) {
+        val target = activeSellerTriple ?: return@remember null
+        viewModel.computeCommissionSettlementForSeller(
+            sellerEmail = target.first,
+            sellerName = target.second,
+            sellerId = target.third,
+            periodOption = selectedPeriod,
+            customStartMs = customStartMs,
+            customEndMs = customEndMs
+        )
+    }
+
+    val filteredPayouts = remember(payouts, activeSellerTriple, isManager, session?.email) {
+        val targetEmail = activeSellerTriple?.first ?: normalizeGoogleEmail(session?.email.orEmpty())
+        payouts.filter { p ->
+            normalizeGoogleEmail(p.sellerEmail) == targetEmail ||
+                (activeSellerTriple?.third?.isNotBlank() == true && p.sellerId == activeSellerTriple.third)
+        }
+    }
+
+    fun pickDate(initialMs: Long, isEndOfDay: Boolean, onPicked: (Long) -> Unit) {
+        val cal = Calendar.getInstance().apply { timeInMillis = if (initialMs > 0L) initialMs else System.currentTimeMillis() }
+        DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                val picked = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month)
+                    set(Calendar.DAY_OF_MONTH, day)
+                    if (isEndOfDay) {
+                        set(Calendar.HOUR_OF_DAY, 23)
+                        set(Calendar.MINUTE, 59)
+                        set(Calendar.SECOND, 59)
+                        set(Calendar.MILLISECOND, 999)
+                    } else {
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                }
+                onPicked(picked.timeInMillis)
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brand.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 860.dp)
+                .fillMaxWidth()
+                .testTag("commissions_screen"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = rememberImeSafeListBottomPadding(extraBottom = 24.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isManager && sellerOptions.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Vendedor", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            sellerOptions.forEach { (email, name, _) ->
+                                val selected = email.equals(activeSellerTriple?.first, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedSellerEmail = email },
+                                    label = { Text(name, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 12.5.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("commissions_seller_chip_${email}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Período", color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CommissionPeriodOption.entries.forEach { opt ->
+                            val selected = selectedPeriod == opt
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedPeriodName = opt.name },
+                                label = { Text(opt.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, fontSize = 12.5.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = brand.accent,
+                                    selectedLabelColor = brand.onAccent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("commissions_period_${opt.name.lowercase()}")
+                            )
+                        }
+                    }
+                    if (selectedPeriod == CommissionPeriodOption.CUSTOM) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    pickDate(customStartMs, isEndOfDay = false) { picked ->
+                                        customStartMs = picked
+                                        if (customEndMs < picked) customEndMs = picked + 86_399_999L
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("commissions_custom_start_btn")
+                            ) {
+                                Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Desde ${formatShortDate(customStartMs)}", fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    pickDate(customEndMs, isEndOfDay = true) { picked ->
+                                        customEndMs = if (picked >= customStartMs) picked else customStartMs
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("commissions_custom_end_btn")
+                            ) {
+                                Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Hasta ${formatShortDate(customEndMs)}", fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (summary != null) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("commissions_summary_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(stringResource(R.string.commissions_gross_label), color = brand.textSecondary, fontSize = 13.sp)
+                                Text(
+                                    text = formatCurrency(summary.grossCommission),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    modifier = Modifier.testTag("commissions_gross_value")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(stringResource(R.string.commissions_returns_deduction_label), color = brand.textSecondary, fontSize = 13.sp)
+                                Text(
+                                    text = if (summary.returnsDeduction > 0.01) "−${formatCurrency(summary.returnsDeduction)}" else formatCurrency(0.0),
+                                    color = if (summary.returnsDeduction > 0.01) brand.errorRed else brand.textMuted,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    modifier = Modifier.testTag("commissions_deduction_value")
+                                )
+                            }
+                            HorizontalDivider(color = brand.border)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stringResource(R.string.commissions_net_to_pay_label), color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(
+                                    text = formatCurrency(summary.netToPay),
+                                    color = brand.positiveGreen,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 18.sp,
+                                    modifier = Modifier.testTag("commissions_net_value")
+                                )
+                            }
+                            val hasPendingItems = summary.unsettledSales.isNotEmpty() || summary.unsettledReturns.isNotEmpty()
+                            if (isManager && hasPendingItems) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Button(
+                                    onClick = { showPayoutDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("register_commission_payout_btn")
+                                ) {
+                                    Icon(Icons.Default.Payments, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.commissions_register_payout_cta),
+                                        color = brand.onAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else if (!hasPendingItems) {
+                                Text(
+                                    text = "No hay comisiones pendientes de liquidar en este período.",
+                                    color = brand.textMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (summary.entries.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Movimientos pendientes (${summary.entries.size})",
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+                    items(summary.entries, key = { "${it::class.simpleName}_${it.id}" }) { entry ->
+                        when (entry) {
+                            is SellerCommissionEntry.SaleEntry -> {
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                    border = BorderStroke(1.dp, brand.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("commission_sale_entry_${entry.sale.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = entry.sale.shortReceiptCode(),
+                                                    color = brand.textPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                                if (entry.isEstimated) {
+                                                    Surface(
+                                                        color = brand.warningAmber.copy(alpha = 0.16f),
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        modifier = Modifier.testTag("commissions_estimated_badge_${entry.sale.id}")
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.commissions_estimated_badge),
+                                                            color = brand.warningAmber,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "${formatDateTimeShort(entry.sale.createdAtMs)} • Venta ${formatCurrency(entry.sale.totalAmount)}",
+                                                color = brand.textMuted,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = "+${formatCurrency(entry.commissionAmount)}",
+                                            color = brand.positiveGreen,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                }
+                            }
+                            is SellerCommissionEntry.ReturnEntry -> {
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("commission_return_entry_${entry.returnRecord.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Devolución ${entry.returnRecord.shortReturnCode()} (${entry.returnRecord.saleReceiptCode})",
+                                                color = brand.errorRed,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                            Text(
+                                                text = "${formatDateTimeShort(entry.returnRecord.createdAtMs)} • ${entry.returnRecord.reason.label}",
+                                                color = brand.textMuted,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = "−${formatCurrency(entry.reversedAmount)}",
+                                            color = brand.errorRed,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredPayouts.isNotEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.commissions_payout_history_title),
+                        color = brand.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
+                }
+                items(filteredPayouts, key = { it.id }) { payout ->
+                    val settledSales = remember(payout.id, sales) {
+                        val set = payout.saleIds.toSet()
+                        sales.filter { it.id in set }
+                    }
+                    val settledReturns = remember(payout.id, returns) {
+                        val set = payout.returnIds.toSet()
+                        returns.filter { it.id in set }
+                    }
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("commission_payout_card_${payout.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${payout.shortPayoutCode()} • ${payout.periodLabel}",
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
+                                    Text(
+                                        text = "${formatDateTimeShort(payout.paidAtMs)} • ${payout.paymentMethod.label}",
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Text(
+                                    text = formatCurrency(payout.netAmount),
+                                    color = brand.positiveGreen,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            if (payout.note.isNotBlank()) {
+                                Text(payout.note, color = brand.textSecondary, fontSize = 12.sp)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        SaleReceiptGenerator.shareCommissionPayoutWhatsappText(
+                                            context = context,
+                                            payout = payout,
+                                            storeName = store?.name.orEmpty(),
+                                            settledSales = settledSales,
+                                            settledReturns = settledReturns
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_payout_wa_${payout.id}")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.commissions_share_wa_cta), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val file = SaleReceiptGenerator.generateCommissionPayoutPdf(
+                                            context = context,
+                                            payout = payout,
+                                            storeName = store?.name.orEmpty(),
+                                            settledSales = settledSales,
+                                            settledReturns = settledReturns,
+                                            kazitaBrandHidden = store?.kazitaBrandHidden ?: false
+                                        )
+                                        SaleReceiptGenerator.shareCommissionPayoutPdf(
+                                            context = context,
+                                            pdfFile = file,
+                                            payout = payout,
+                                            storeName = store?.name.orEmpty(),
+                                            settledSales = settledSales,
+                                            settledReturns = settledReturns
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_payout_pdf_${payout.id}")
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.commissions_share_pdf_cta), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPayoutDialog && summary != null && activeSellerTriple != null && isManager) {
+        CommissionPayoutConfirmDialog(
+            sellerName = summary.sellerName,
+            netAmount = summary.netToPay,
+            onDismiss = { showPayoutDialog = false },
+            onConfirm = { method, note ->
+                val created = viewModel.registerCommissionPayout(
+                    sellerEmail = activeSellerTriple.first,
+                    sellerName = activeSellerTriple.second,
+                    sellerId = activeSellerTriple.third,
+                    periodOption = selectedPeriod,
+                    customStartMs = customStartMs,
+                    customEndMs = customEndMs,
+                    paymentMethod = method,
+                    note = note
+                )
+                if (created != null) {
+                    showPayoutDialog = false
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CommissionPayoutConfirmDialog(
+    sellerName: String,
+    netAmount: Double,
+    onDismiss: () -> Unit,
+    onConfirm: (SalePaymentMethod, String) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val focusManager = LocalFocusManager.current
+    var selectedMethod by rememberSaveable { mutableStateOf(SalePaymentMethod.EFECTIVO) }
+    var note by rememberSaveable { mutableStateOf("") }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.commissions_register_payout_cta),
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = brand.textPrimary,
+                modifier = Modifier.testTag("commissions_confirm_payout_dialog")
+            )
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = { onConfirm(selectedMethod, note) },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("commissions_confirm_payout_button")
+            ) {
+                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Confirmar pago", color = brand.onAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        Text(
+            text = "$sellerName • Neto a pagar: ${formatCurrency(netAmount)}",
+            color = brand.positiveGreen,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                SalePaymentMethod.EFECTIVO,
+                SalePaymentMethod.TRANSFERENCIA,
+                SalePaymentMethod.TARJETA,
+                SalePaymentMethod.OTRO
+            ).forEach { m ->
+                FilterChip(
+                    selected = selectedMethod == m,
+                    onClick = { selectedMethod = m },
+                    label = { Text(m.label, fontSize = 12.sp) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("payout_method_${m.name.lowercase()}")
+                )
+            }
+        }
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it.take(240) },
+            label = { Text("Nota o referencia (opcional)") },
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            maxLines = 2,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+        )
+    }
+}
+
 
