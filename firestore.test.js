@@ -2850,7 +2850,11 @@ test("Part B5/B6: Payment blocking, atomic payment batch, blocked store rules, a
         createdAt: pastDate(100),
       })
     );
-    await assertFails(userDb.collection("stores").doc(storeId).collection("payments").get());
+    if (userDb === sellerDb) {
+      await assertFails(userDb.collection("stores").doc(storeId).collection("payments").get());
+    } else {
+      await assertSucceeds(userDb.collection("stores").doc(storeId).collection("payments").get());
+    }
   }
 
   // Superuser blocks store for payment (stores/{id} + public_catalog/{id} + store_codes/{code})
@@ -2952,11 +2956,12 @@ test("Part B5/B6: Payment blocking, atomic payment batch, blocked store rules, a
   });
   await assertSucceeds(payBatch.commit());
 
-  // Superuser reads payment history; Owner still cannot read payments and even Superuser cannot update immutable payment doc
+  // Superuser & active Owner read payment history (read-only); Seller cannot read and even Superuser cannot update immutable payment doc
   const paymentsSnap = await assertSucceeds(superDb.collection("stores").doc(storeId).collection("payments").get());
   assert.equal(paymentsSnap.docs.length, 1);
   assert.equal(paymentsSnap.docs[0].data().amount, 25000);
-  await assertFails(ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_001").get());
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_001").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("payments").doc("pay_001").get());
   await assertFails(
     superDb.collection("stores").doc(storeId).collection("payments").doc("pay_001").update({ amount: 30000 })
   );
@@ -5864,6 +5869,234 @@ test("qr_poster_settings_and_public_catalog_previous_codes", async () => {
     superDb.collection("stores").doc(storeId).update({
       storeCode: "MPOST2",
       updatedAtMs: Date.now() - 200,
+      updatedAt: pastDate(1),
+    })
+  );
+});
+
+test("Payment receipts, terms & conditions acceptance, issuer config, and payment_info rules", async () => {
+  const storeId = "store_receipts_terms";
+  const ownerEmail = "owner.terms@example.com";
+  const adminEmail = "admin.terms@example.com";
+  const sellerEmail = "seller.terms@example.com";
+  const superEmail = SUPERUSER_EMAIL;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set({
+      name: "Moda Terms",
+      storeCode: "MTERM1",
+      ownerEmail,
+      ownerName: "Lucía",
+      active: true,
+      maxOwners: 2,
+      maxAdmins: 2,
+      maxSellers: 5,
+      currentOwnersCount: 1,
+      currentAdminsCount: 1,
+      currentSellersCount: 1,
+      ownerEmails: [ownerEmail],
+      adminEmails: [adminEmail],
+      sellerEmails: [sellerEmail],
+      memberEmails: [ownerEmail, adminEmail, sellerEmail],
+      expiresAtMs: Date.now() + 86_400_000 * 30,
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner_t").set({
+      storeId,
+      uid: "uid_owner_t",
+      name: "Lucía",
+      email: ownerEmail,
+      roleRaw: "OWNER",
+      whatsappPhone: "",
+      showContactInCatalog: false,
+      hideProfitInUi: false,
+      sellerCode: "OWNT1",
+      catalogCode: "OWNT1",
+      active: true,
+      enabled: true,
+      todaySalesTotal: 0,
+      todayFixedProfitTotal: 0,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin_t").set({
+      storeId,
+      uid: "uid_admin_t",
+      name: "Ana",
+      email: adminEmail,
+      roleRaw: "ADMIN",
+      whatsappPhone: "",
+      showContactInCatalog: false,
+      hideProfitInUi: false,
+      sellerCode: "ADMT1",
+      catalogCode: "ADMT1",
+      active: true,
+      enabled: true,
+      todaySalesTotal: 0,
+      todayFixedProfitTotal: 0,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_t").set({
+      storeId,
+      uid: "uid_seller_t",
+      name: "Sofía",
+      email: sellerEmail,
+      roleRaw: "SELLER",
+      whatsappPhone: "",
+      showContactInCatalog: false,
+      hideProfitInUi: false,
+      sellerCode: "SELT1",
+      catalogCode: "SELT1",
+      active: true,
+      enabled: true,
+      todaySalesTotal: 0,
+      todayFixedProfitTotal: 0,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+  });
+
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const superDb = testEnv.authenticatedContext("uid_super_t", { email: superEmail, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid_owner_t", { email: ownerEmail, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid_admin_t", { email: adminEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid_seller_t", { email: sellerEmail, email_verified: true }).firestore();
+
+  // 1) app_config/issuer: superuser writes, signed-in reads, anon cannot read
+  const issuerDoc = { name: "Kazita Servicios", contact: "soporte@kazita.test", updatedAtMs: Date.now() - 500, updatedAt: pastDate(1) };
+  await assertFails(ownerDb.collection("app_config").doc("issuer").set(issuerDoc));
+  await assertSucceeds(superDb.collection("app_config").doc("issuer").set(issuerDoc));
+  await assertSucceeds(ownerDb.collection("app_config").doc("issuer").get());
+  await assertFails(anonDb.collection("app_config").doc("issuer").get());
+
+  // 2) app_config/payment_info: strictly superuser read & write
+  const payInfoDoc = {
+    alias: "kazita.pagos",
+    cbuCvu: "0000003100012345678901",
+    holderName: "Kazita",
+    bankName: "Mercado Pago",
+    paymentLink: "https://mpago.la/test",
+    showOnBlockedScreen: false,
+    updatedAtMs: Date.now() - 500,
+    updatedAt: pastDate(1),
+  };
+  await assertFails(ownerDb.collection("app_config").doc("payment_info").set(payInfoDoc));
+  await assertSucceeds(superDb.collection("app_config").doc("payment_info").set(payInfoDoc));
+  await assertSucceeds(superDb.collection("app_config").doc("payment_info").get());
+  await assertFails(ownerDb.collection("app_config").doc("payment_info").get());
+  await assertFails(adminDb.collection("app_config").doc("payment_info").get());
+  await assertFails(sellerDb.collection("app_config").doc("payment_info").get());
+  await assertFails(anonDb.collection("app_config").doc("payment_info").get());
+
+  // 3) app_config/contact accepts optional paymentAlias & https:// paymentLink, rejects http://
+  await assertSucceeds(
+    superDb.collection("app_config").doc("contact").set({
+      superuserWhatsapp: "5491155551234",
+      paymentAlias: "kazita.pagos",
+      paymentLink: "https://mpago.la/test",
+      updatedAtMs: Date.now() - 400,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    superDb.collection("app_config").doc("contact").set({
+      superuserWhatsapp: "5491155551234",
+      paymentAlias: "kazita.pagos",
+      paymentLink: "http://insecure.example.com",
+      updatedAtMs: Date.now() - 300,
+      updatedAt: pastDate(1),
+    })
+  );
+
+  // 4) stores/{storeId}/payments: superuser creates; owner & admin read-only; seller denied
+  const paymentPayload = {
+    storeId,
+    amount: 25000,
+    paidAtMs: Date.now() - 1000,
+    days: 30,
+    newExpiresAtMs: Date.now() + 86_400_000 * 30,
+    note: "Renovación",
+    recordedByUid: "uid_super_t",
+    recordedByEmail: superEmail,
+    createdAt: pastDate(1),
+    receiptNumber: "R-261218-AB23",
+    storeName: "Moda Terms",
+    ownerName: "Lucía",
+    concept: "Renovación de plan",
+    periodStartMs: Date.now() - 1000,
+    periodEndMs: Date.now() + 86_400_000 * 30,
+    paymentMethod: "Transferencia",
+    issuerName: "Kazita Servicios",
+    issuerContact: "soporte@kazita.test",
+    kazitaBrandHidden: false,
+  };
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_1").set(paymentPayload));
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("payments").doc("pay_1").set(paymentPayload));
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_1").get());
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("payments").get());
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("payments").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("payments").doc("pay_1").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("payments").get());
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_1").delete());
+
+  // 5) app_config/terms: public read (unauth get), superuser-only write
+  const termsV2 = {
+    version: 2,
+    title: "Términos y condiciones",
+    body: "Texto vigente versión 2. {{LEY_APLICABLE}} {{CONTACTO}}",
+    updatedAtMs: Date.now() - 500,
+    updatedAt: pastDate(1),
+  };
+  await assertFails(ownerDb.collection("app_config").doc("terms").set(termsV2));
+  await assertSucceeds(superDb.collection("app_config").doc("terms").set(termsV2));
+  await assertSucceeds(anonDb.collection("app_config").doc("terms").get());
+  await assertSucceeds(ownerDb.collection("app_config").doc("terms").get());
+
+  // 6) Self-acceptance of terms on own active OWNER/ADMIN member doc matching exact published version
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_owner_t").update({
+      termsAcceptedVersion: 2,
+      termsAcceptedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Wrong version rejected
+  await assertFails(
+    adminDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_t").update({
+      termsAcceptedVersion: 1,
+      termsAcceptedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Admin accepts exact version 2 -> succeeds
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_t").update({
+      termsAcceptedVersion: 2,
+      termsAcceptedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Seller cannot use terms self-accept branch
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_t").update({
+      termsAcceptedVersion: 2,
+      termsAcceptedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Owner cannot accept terms on another member's doc via self-accept
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("members").doc("mem_admin_t").update({
+      termsAcceptedVersion: 2,
+      termsAcceptedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
       updatedAt: pastDate(1),
     })
   );

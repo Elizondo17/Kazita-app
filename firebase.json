@@ -33,6 +33,14 @@
       {
         "source": "/c/**",
         "destination": "/catalogo.html"
+      },
+      {
+        "source": "/terminos",
+        "destination": "/terminos.html"
+      },
+      {
+        "source": "/terminos/**",
+        "destination": "/terminos.html"
       }
     ],
     "headers": [

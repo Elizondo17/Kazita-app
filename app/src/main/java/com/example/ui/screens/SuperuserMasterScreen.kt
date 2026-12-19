@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -33,19 +37,23 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -55,8 +63,10 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -134,8 +144,13 @@ import com.example.data.model.AppVersionUtils
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BulkStoreActionResultSummary
 import com.example.data.model.BulkStoreActionType
+import com.example.data.model.IssuerConfig
 import com.example.data.model.KazitaRole
 import com.example.data.model.KazitaSampleData
+import com.example.data.model.MERCADOPAGO_FIXED_LINK_NOTICE
+import com.example.data.model.PAYMENT_RECEIPT_FOOTER_LEGAL
+import com.example.data.model.PaymentInfoConfig
+import com.example.data.model.STORE_PAYMENT_METHODS
 import com.example.data.model.SolicitudActionRetryState
 import com.example.data.model.SolicitudStatus
 import com.example.data.model.StoreDeletionState
@@ -152,9 +167,12 @@ import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreFilter
 import com.example.data.model.SuperuserStoreNote
 import com.example.data.model.SuperuserStoreSort
+import com.example.data.model.TermsConfig
 import com.example.data.model.WhatsNewVersion
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.buildDefaultAnnouncementMessageFromWhatsNew
+import com.example.data.model.buildPublicTermsUrl
+import com.example.data.model.buildStorePaymentReceiptWhatsappText
 import com.example.data.model.buildWhatsappUrlForMessage
 import com.example.data.model.calculateRenewalExpiresAtMs
 import com.example.data.model.evaluateStoreHealthTrafficLight
@@ -181,6 +199,7 @@ import com.example.ui.theme.StockAmber
 import com.example.ui.theme.StockAmberTextLight
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.SaleReceiptGenerator
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -215,6 +234,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val storeDeletionState by viewModel.storeDeletionState.collectAsState()
     val storePaymentsByStore by viewModel.storePaymentsByStore.collectAsState()
     val ownersByStore by viewModel.superuserOwnersByStore.collectAsState()
+    val managersByStore by viewModel.superuserManagersByStore.collectAsState()
     val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
     val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
     val whatsNewVersions by viewModel.whatsNewVersions.collectAsState()
@@ -224,6 +244,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val storeNotesByStore by viewModel.storeNotesByStore.collectAsState()
     val storePlans by viewModel.storePlans.collectAsState()
     val messageTemplates by viewModel.messageTemplates.collectAsState()
+    val issuerConfig by viewModel.issuerConfig.collectAsState()
+    val publishedTermsConfig by viewModel.publishedTermsConfig.collectAsState()
+    val termsConfig by viewModel.termsConfig.collectAsState()
+    val paymentInfoConfig by viewModel.paymentInfoConfig.collectAsState()
     val isRefreshingStoreStats by viewModel.isRefreshingStoreStats.collectAsState()
     val showHealthMonetaryAmounts by viewModel.showHealthMonetaryAmounts.collectAsState()
     val bulkActionInFlight by viewModel.bulkActionInFlight.collectAsState()
@@ -240,6 +264,10 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var showGuidedWizardDialog by remember { mutableStateOf(false) }
     var showPlansDialog by remember { mutableStateOf(false) }
     var showTemplatesDialog by remember { mutableStateOf(false) }
+    var showIssuerDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
+    var showPaymentInfoDialog by remember { mutableStateOf(false) }
+    var createdReceiptPair by remember { mutableStateOf<Pair<StoreSummary, StorePayment>?>(null) }
     var healthAndNotesStore by remember { mutableStateOf<StoreSummary?>(null) }
     var activeBulkAction by remember { mutableStateOf<BulkStoreActionType?>(null) }
     var whatsappStepperStores by remember { mutableStateOf<List<StoreSummary>?>(null) }
@@ -287,6 +315,13 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
             .sortedBy { it.expiresAtMs }
     }
+    LaunchedEffect(storeFilter) {
+        if (storeFilter == SuperuserStoreFilter.PENDING_TERMS) {
+            viewModel.loadAllStoresManagersForSuperuser()
+        }
+    }
+
+    val publishedTermsVersion = publishedTermsConfig?.version ?: 0
     val displayedStores = remember(
         stores,
         storeQuery,
@@ -295,6 +330,8 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         storeStatsByStore,
         storeNotesByStore,
         latestKnownAppVersionCode,
+        managersByStore,
+        publishedTermsVersion,
         nowMs
     ) {
         filterAndSortSuperuserStores(
@@ -305,7 +342,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             statsByStore = storeStatsByStore,
             notesByStore = storeNotesByStore,
             latestVersionCode = latestKnownAppVersionCode,
-            nowMs = nowMs
+            nowMs = nowMs,
+            managersByStore = managersByStore,
+            publishedTermsVersion = publishedTermsVersion
         )
     }
     val useSectionedStoreLayout = storeSort == SuperuserStoreSort.NAME &&
@@ -618,6 +657,63 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
                                                 text = stringResource(R.string.su_stores_templates_btn),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showPaymentInfoDialog = true },
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_open_payment_info_button")
+                                        ) {
+                                            Icon(Icons.Default.AccountBalance, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_payment_info_btn),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showIssuerDialog = true },
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_open_issuer_button")
+                                        ) {
+                                            Icon(Icons.Default.Business, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_issuer_btn),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showTermsDialog = true },
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("su_open_terms_button")
+                                        ) {
+                                            Icon(Icons.Default.Description, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = stringResource(R.string.su_terms_btn),
                                                 color = Color.White,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -938,7 +1034,9 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             statsByStore = storeStatsByStore,
                                             notesByStore = storeNotesByStore,
                                             latestVersionCode = latestKnownAppVersionCode,
-                                            nowMs = nowMs
+                                            nowMs = nowMs,
+                                            managersByStore = managersByStore,
+                                            publishedTermsVersion = publishedTermsVersion
                                         ).size
                                         FilterChip(
                                             selected = storeFilter == f,
@@ -1065,6 +1163,42 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
                                         onToggleKazitaBrandHidden = { hidden ->
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        },
+                                        managerMembers = managersByStore[store.id].orEmpty(),
+                                        publishedTermsVersion = publishedTermsVersion,
+                                        issuerConfig = issuerConfig,
+                                        onResendReceiptWhatsapp = { payment ->
+                                            scope.launch {
+                                                val phone = viewModel.resolveWhatsappPhoneForStore(store)
+                                                SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                                                    context = context,
+                                                    payment = payment,
+                                                    ownerPhone = phone,
+                                                    storeNameFallback = store.name,
+                                                    ownerNameFallback = store.ownerName,
+                                                    issuerNameFallback = issuerConfig.name,
+                                                    issuerContactFallback = issuerConfig.contact
+                                                )
+                                            }
+                                        },
+                                        onResendReceiptPdf = { payment ->
+                                            val pdf = SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                                                context = context,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
+                                            SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                                                context = context,
+                                                pdfFile = pdf,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
                                         }
                                     )
                                 }
@@ -1152,6 +1286,42 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
                                             onToggleKazitaBrandHidden = { hidden ->
                                                 viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                            },
+                                            managerMembers = managersByStore[store.id].orEmpty(),
+                                            publishedTermsVersion = publishedTermsVersion,
+                                            issuerConfig = issuerConfig,
+                                            onResendReceiptWhatsapp = { payment ->
+                                                scope.launch {
+                                                    val phone = viewModel.resolveWhatsappPhoneForStore(store)
+                                                    SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                                                        context = context,
+                                                        payment = payment,
+                                                        ownerPhone = phone,
+                                                        storeNameFallback = store.name,
+                                                        ownerNameFallback = store.ownerName,
+                                                        issuerNameFallback = issuerConfig.name,
+                                                        issuerContactFallback = issuerConfig.contact
+                                                    )
+                                                }
+                                            },
+                                            onResendReceiptPdf = { payment ->
+                                                val pdf = SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                                                    context = context,
+                                                    payment = payment,
+                                                    storeNameFallback = store.name,
+                                                    ownerNameFallback = store.ownerName,
+                                                    issuerNameFallback = issuerConfig.name,
+                                                    issuerContactFallback = issuerConfig.contact
+                                                )
+                                                SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                                                    context = context,
+                                                    pdfFile = pdf,
+                                                    payment = payment,
+                                                    storeNameFallback = store.name,
+                                                    ownerNameFallback = store.ownerName,
+                                                    issuerNameFallback = issuerConfig.name,
+                                                    issuerContactFallback = issuerConfig.contact
+                                                )
                                             }
                                         )
                                     }
@@ -1225,6 +1395,42 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
                                         onToggleKazitaBrandHidden = { hidden ->
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        },
+                                        managerMembers = managersByStore[store.id].orEmpty(),
+                                        publishedTermsVersion = publishedTermsVersion,
+                                        issuerConfig = issuerConfig,
+                                        onResendReceiptWhatsapp = { payment ->
+                                            scope.launch {
+                                                val phone = viewModel.resolveWhatsappPhoneForStore(store)
+                                                SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                                                    context = context,
+                                                    payment = payment,
+                                                    ownerPhone = phone,
+                                                    storeNameFallback = store.name,
+                                                    ownerNameFallback = store.ownerName,
+                                                    issuerNameFallback = issuerConfig.name,
+                                                    issuerContactFallback = issuerConfig.contact
+                                                )
+                                            }
+                                        },
+                                        onResendReceiptPdf = { payment ->
+                                            val pdf = SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                                                context = context,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
+                                            SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                                                context = context,
+                                                pdfFile = pdf,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
                                         }
                                     )
                                 }
@@ -1297,6 +1503,42 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onOpenOwnStore = { viewModel.openSuperuserOwnStore() },
                                         onToggleKazitaBrandHidden = { hidden ->
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
+                                        },
+                                        managerMembers = managersByStore[store.id].orEmpty(),
+                                        publishedTermsVersion = publishedTermsVersion,
+                                        issuerConfig = issuerConfig,
+                                        onResendReceiptWhatsapp = { payment ->
+                                            scope.launch {
+                                                val phone = viewModel.resolveWhatsappPhoneForStore(store)
+                                                SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                                                    context = context,
+                                                    payment = payment,
+                                                    ownerPhone = phone,
+                                                    storeNameFallback = store.name,
+                                                    ownerNameFallback = store.ownerName,
+                                                    issuerNameFallback = issuerConfig.name,
+                                                    issuerContactFallback = issuerConfig.contact
+                                                )
+                                            }
+                                        },
+                                        onResendReceiptPdf = { payment ->
+                                            val pdf = SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                                                context = context,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
+                                            SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                                                context = context,
+                                                pdfFile = pdf,
+                                                payment = payment,
+                                                storeNameFallback = store.name,
+                                                ownerNameFallback = store.ownerName,
+                                                issuerNameFallback = issuerConfig.name,
+                                                issuerContactFallback = issuerConfig.contact
+                                            )
                                         }
                                     )
                                 }
@@ -1493,12 +1735,49 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             initialConfig = messageTemplates,
             sampleStore = stores.firstOrNull { !it.isArchivedOnly() } ?: stores.firstOrNull(),
             publicBaseUrl = publicBaseUrl,
+            paymentInfo = paymentInfoConfig,
             onResetDefault = { viewModel.resetMessageTemplatesToDefault() },
             onSave = { updated ->
                 viewModel.saveMessageTemplates(updated)
                 showTemplatesDialog = false
             },
             onDismiss = { showTemplatesDialog = false }
+        )
+    }
+
+    if (showIssuerDialog) {
+        IssuerConfigDialog(
+            initialConfig = issuerConfig,
+            onSave = { name, contact ->
+                viewModel.saveIssuerConfig(name, contact)
+                showIssuerDialog = false
+            },
+            onDismiss = { showIssuerDialog = false }
+        )
+    }
+
+    if (showPaymentInfoDialog) {
+        PaymentInfoConfigDialog(
+            initialConfig = paymentInfoConfig,
+            onSave = { updated ->
+                viewModel.savePaymentInfoConfig(updated)
+                showPaymentInfoDialog = false
+            },
+            onDismiss = { showPaymentInfoDialog = false }
+        )
+    }
+
+    if (showTermsDialog) {
+        TermsEditorDialog(
+            initialConfig = termsConfig,
+            publishedVersion = publishedTermsVersion,
+            publicTermsUrl = buildPublicTermsUrl(publicBaseUrl),
+            onPublish = { title, body ->
+                viewModel.publishNewTermsVersion(title, body)
+                showTermsDialog = false
+            },
+            onOpenWeb = { url -> openSafeExternalUrl(context, url) },
+            onDismiss = { showTermsDialog = false }
         )
     }
 
@@ -1723,11 +2002,64 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         RegisterStorePaymentDialog(
             store = store,
             onDismiss = { registerPaymentCandidateStore = null },
-            onSavePayment = { amount, paidAtMs, days, note ->
-                if (viewModel.registerStorePayment(store.id, amount, paidAtMs, days, note)) {
+            onSavePayment = { amount, paidAtMs, days, note, paymentMethod ->
+                val ok = viewModel.registerStorePayment(
+                    storeId = store.id,
+                    amount = amount,
+                    paidAtMs = paidAtMs,
+                    days = days,
+                    note = note,
+                    paymentMethod = paymentMethod,
+                    onReceiptCreated = { receipt ->
+                        createdReceiptPair = store to receipt
+                    }
+                )
+                if (ok) {
                     registerPaymentCandidateStore = null
                 }
             }
+        )
+    }
+
+    createdReceiptPair?.let { (store, receipt) ->
+        CreatedReceiptShareDialog(
+            store = store,
+            payment = receipt,
+            issuerConfig = issuerConfig,
+            onShareWhatsapp = {
+                scope.launch {
+                    val phone = viewModel.resolveWhatsappPhoneForStore(store)
+                    SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                        context = context,
+                        payment = receipt,
+                        ownerPhone = phone,
+                        storeNameFallback = store.name,
+                        ownerNameFallback = store.ownerName,
+                        issuerNameFallback = issuerConfig.name,
+                        issuerContactFallback = issuerConfig.contact
+                    )
+                }
+            },
+            onSharePdf = {
+                val pdf = SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                    context = context,
+                    payment = receipt,
+                    storeNameFallback = store.name,
+                    ownerNameFallback = store.ownerName,
+                    issuerNameFallback = issuerConfig.name,
+                    issuerContactFallback = issuerConfig.contact
+                )
+                SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                    context = context,
+                    pdfFile = pdf,
+                    payment = receipt,
+                    storeNameFallback = store.name,
+                    ownerNameFallback = store.ownerName,
+                    issuerNameFallback = issuerConfig.name,
+                    issuerContactFallback = issuerConfig.contact
+                )
+            },
+            onDismiss = { createdReceiptPair = null }
         )
     }
 
@@ -1783,7 +2115,12 @@ private fun StoreQuotaCard(
     onAddDays: (Int) -> Unit,
     onManualDate: () -> Unit,
     onOpenOwnStore: () -> Unit,
-    onToggleKazitaBrandHidden: (Boolean) -> Unit = {}
+    onToggleKazitaBrandHidden: (Boolean) -> Unit = {},
+    managerMembers: List<StoreMember> = emptyList(),
+    publishedTermsVersion: Int = 0,
+    issuerConfig: IssuerConfig = IssuerConfig(),
+    onResendReceiptWhatsapp: (StorePayment) -> Unit = {},
+    onResendReceiptPdf: (StorePayment) -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val remainingDays = store.remainingDaysAt()
@@ -2384,6 +2721,76 @@ private fun StoreQuotaCard(
                     }
                 }
 
+                if (isSuperuser && publishedTermsVersion > 0) {
+                    val effectiveManagers = managerMembers.ifEmpty { ownerMembers }
+                    val activeManagers = effectiveManagers.filter { it.active }
+                    val hasAnyAcceptedCurrent = activeManagers.any { it.termsAcceptedVersion >= publishedTermsVersion }
+                    Surface(
+                        color = if (hasAnyAcceptedCurrent) EmeraldDeep.copy(alpha = 0.08f) else StockAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasAnyAcceptedCurrent) EmeraldDeep.copy(alpha = 0.3f) else StockAmber.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("store_terms_status_${store.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.terms_screen_title),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    text = if (hasAnyAcceptedCurrent) {
+                                        stringResource(R.string.terms_version_badge, publishedTermsVersion)
+                                    } else {
+                                        stringResource(R.string.su_terms_status_pending)
+                                    },
+                                    color = if (hasAnyAcceptedCurrent) EmeraldDeep else StockAmberTextLight,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (activeManagers.isNotEmpty()) {
+                                activeManagers.forEach { mgr ->
+                                    val label = mgr.name.ifBlank { mgr.email.substringBefore("@") }
+                                    val statusText = if (mgr.termsAcceptedVersion >= publishedTermsVersion && mgr.termsAcceptedAtMs > 0L) {
+                                        stringResource(
+                                            R.string.su_terms_status_accepted,
+                                            mgr.termsAcceptedVersion,
+                                            formatDateTimeShort(mgr.termsAcceptedAtMs)
+                                        )
+                                    } else {
+                                        stringResource(R.string.su_terms_status_pending)
+                                    }
+                                    Text(
+                                        text = "• $label (${mgr.role.label}): $statusText",
+                                        color = if (mgr.termsAcceptedVersion >= publishedTermsVersion) brand.textSecondary else StockAmberTextLight,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.su_terms_status_pending),
+                                    color = StockAmberTextLight,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (isSuperuser) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -2468,7 +2875,8 @@ private fun StoreQuotaCard(
                                     )
                                 } else {
                                     payments.forEach { pay ->
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        val receiptCode = pay.effectiveReceiptNumber()
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -2487,10 +2895,55 @@ private fun StoreQuotaCard(
                                                 )
                                             }
                                             Text(
-                                                text = "Vence: ${formatShortDate(pay.newExpiresAtMs)}${if (pay.note.isNotBlank()) " • ${pay.note}" else ""}",
+                                                text = "$receiptCode${if (pay.paymentMethod.isNotBlank()) " • ${pay.paymentMethod}" else ""} • Vence: ${formatShortDate(pay.newExpiresAtMs)}${if (pay.note.isNotBlank()) " • ${pay.note}" else ""}",
                                                 color = brand.textMuted,
                                                 fontSize = 11.sp
                                             )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { onResendReceiptWhatsapp(pay) },
+                                                    border = BorderStroke(1.dp, WhatsAppGreen.copy(alpha = 0.7f)),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("resend_receipt_wa_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = stringResource(R.string.payment_receipt_resend),
+                                                        color = WhatsAppGreen,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onResendReceiptPdf(pay) },
+                                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("resend_receipt_pdf_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = stringResource(R.string.payment_receipt_share_pdf),
+                                                        color = brand.primaryContent,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (pay != payments.last()) {
                                             HorizontalDivider(color = brand.border.copy(alpha = 0.5f))
@@ -4463,7 +4916,7 @@ private fun BlockStoreForPaymentDialog(
 private fun RegisterStorePaymentDialog(
     store: StoreSummary,
     onDismiss: () -> Unit,
-    onSavePayment: (amount: Double, paidAtMs: Long, days: Int, note: String) -> Unit
+    onSavePayment: (amount: Double, paidAtMs: Long, days: Int, note: String, paymentMethod: String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
@@ -4473,6 +4926,7 @@ private fun RegisterStorePaymentDialog(
     var amountText by rememberSaveable(store.id) { mutableStateOf("") }
     var dateText by rememberSaveable(store.id) { mutableStateOf(todayLabel) }
     var daysText by rememberSaveable(store.id) { mutableStateOf("30") }
+    var selectedMethod by rememberSaveable(store.id) { mutableStateOf(STORE_PAYMENT_METHODS.first()) }
     var noteText by rememberSaveable(store.id) { mutableStateOf("") }
     var validationError by rememberSaveable(store.id) { mutableStateOf<String?>(null) }
 
@@ -4569,6 +5023,28 @@ private fun RegisterStorePaymentDialog(
                     )
                 }
             }
+            Text(
+                text = stringResource(R.string.payment_receipt_method_label),
+                color = brand.textSecondary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                STORE_PAYMENT_METHODS.forEach { method ->
+                    FilterChip(
+                        selected = selectedMethod == method,
+                        onClick = { selectedMethod = method },
+                        label = { Text(method, fontSize = 12.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("payment_method_chip_${method.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
             OutlinedTextField(
                 value = noteText,
                 onValueChange = { if (it.length <= 300) noteText = it },
@@ -4622,7 +5098,7 @@ private fun RegisterStorePaymentDialog(
                             validationError = "Ingresá al menos 1 día renovado."
                         parsedDateMs == null ->
                             validationError = "Usá el formato dd/MM/yyyy para la fecha."
-                        else -> onSavePayment(amount, parsedDateMs, days, noteText)
+                        else -> onSavePayment(amount, parsedDateMs, days, noteText, selectedMethod)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
@@ -6822,6 +7298,7 @@ private fun EditableMessageTemplatesDialog(
     initialConfig: SuperuserMessageTemplatesConfig,
     sampleStore: StoreSummary?,
     publicBaseUrl: String,
+    paymentInfo: PaymentInfoConfig = PaymentInfoConfig(),
     onResetDefault: () -> Unit,
     onSave: (SuperuserMessageTemplatesConfig) -> Unit,
     onDismiss: () -> Unit
@@ -6833,7 +7310,7 @@ private fun EditableMessageTemplatesDialog(
         ?: SuperuserMessageTemplateKey.WELCOME
 
     val currentTemplateText = draftConfig.textFor(selectedKey)
-    val previewText = remember(currentTemplateText, sampleStore, publicBaseUrl) {
+    val previewText = remember(currentTemplateText, sampleStore, publicBaseUrl, paymentInfo) {
         renderSuperuserMessageTemplate(
             templateText = currentTemplateText,
             dueno = sampleStore?.ownerName?.substringBefore(" ")?.takeIf { it.isNotBlank() } ?: "Sofía",
@@ -6841,7 +7318,11 @@ private fun EditableMessageTemplatesDialog(
             fecha = sampleStore?.expiresAtMs?.takeIf { it > 0L }?.let { formatShortDate(it) } ?: "25/04/2026",
             monto = sampleStore?.lastPaymentAmount?.takeIf { it > 0.0 }?.let { formatCurrency(it) } ?: "$ 15.000",
             enlace = publicBaseUrl,
-            codigo = sampleStore?.effectiveStoreCode()?.ifBlank { "KAZ123" } ?: "KAZ123"
+            codigo = sampleStore?.effectiveStoreCode()?.ifBlank { "KAZ123" } ?: "KAZ123",
+            alias = paymentInfo.alias.ifBlank { "mi.alias.kazita" },
+            cbu = paymentInfo.cbuCvu.ifBlank { "0000003100000000000000" },
+            titular = paymentInfo.holderName.ifBlank { "Titular" },
+            linkpago = paymentInfo.paymentLink
         )
     }
 
@@ -6877,7 +7358,10 @@ private fun EditableMessageTemplatesDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("{dueno}", "{tienda}", "{fecha}", "{monto}", "{enlace}", "{codigo}").forEach { token ->
+                listOf(
+                    "{dueno}", "{tienda}", "{fecha}", "{monto}",
+                    "{enlace}", "{codigo}", "{alias}", "{cbu}", "{titular}", "{linkpago}"
+                ).forEach { token ->
                     FilterChip(
                         selected = false,
                         onClick = {
@@ -6955,6 +7439,482 @@ private fun EditableMessageTemplatesDialog(
         }
     )
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CreatedReceiptShareDialog(
+    store: StoreSummary,
+    payment: StorePayment,
+    issuerConfig: IssuerConfig,
+    onShareWhatsapp: () -> Unit,
+    onSharePdf: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    val previewText = remember(store, payment, issuerConfig) {
+        buildStorePaymentReceiptWhatsappText(
+            payment = payment,
+            storeNameFallback = store.name,
+            ownerNameFallback = store.ownerName,
+            issuerNameFallback = issuerConfig.name,
+            issuerContactFallback = issuerConfig.contact
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.payment_receipt_created_title),
+                color = brand.textPrimary,
+                fontWeight = FontWeight.ExtraBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.payment_receipt_created_subtitle),
+                    color = brand.textSecondary,
+                    fontSize = 13.sp
+                )
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = previewText,
+                        color = brand.textPrimary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Text(
+                    text = PAYMENT_RECEIPT_FOOTER_LEGAL,
+                    color = brand.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        confirmButton = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onShareWhatsapp,
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("created_receipt_share_wa")
+                ) {
+                    Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.payment_receipt_share_whatsapp), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onSharePdf,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("created_receipt_share_pdf")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.payment_receipt_share_pdf), fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = brand.textMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun IssuerConfigDialog(
+    initialConfig: IssuerConfig,
+    onSave: (name: String, contact: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var name by remember(initialConfig) { mutableStateOf(initialConfig.name) }
+    var contact by remember(initialConfig) { mutableStateOf(initialConfig.contact) }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.su_issuer_dialog_title), color = brand.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        modifier = Modifier.testTag("issuer_config_dialog"),
+        content = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= 120) name = it },
+                label = { Text(stringResource(R.string.su_issuer_name_label)) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("issuer_name_input")
+            )
+            OutlinedTextField(
+                value = contact,
+                onValueChange = { if (it.length <= 200) contact = it },
+                label = { Text(stringResource(R.string.su_issuer_contact_label)) },
+                maxLines = 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("issuer_contact_input")
+            )
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = { onSave(name, contact) },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("issuer_save_button")
+            ) {
+                Text(stringResource(R.string.su_issuer_save), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PaymentInfoConfigDialog(
+    initialConfig: PaymentInfoConfig,
+    onSave: (PaymentInfoConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    var alias by remember(initialConfig) { mutableStateOf(initialConfig.alias) }
+    var cbuCvu by remember(initialConfig) { mutableStateOf(initialConfig.cbuCvu) }
+    var holderName by remember(initialConfig) { mutableStateOf(initialConfig.holderName) }
+    var bankName by remember(initialConfig) { mutableStateOf(initialConfig.bankName) }
+    var paymentLink by remember(initialConfig) { mutableStateOf(initialConfig.paymentLink) }
+    var showOnBlocked by remember(initialConfig) { mutableStateOf(initialConfig.showOnBlockedScreen) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    fun copyField(label: String, value: String) {
+        if (value.isBlank()) return
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(context, context.getString(R.string.su_payment_info_copied, label), Toast.LENGTH_SHORT).show()
+    }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(R.string.su_payment_info_dialog_title), color = brand.textPrimary, fontWeight = FontWeight.Bold)
+        },
+        modifier = Modifier.testTag("payment_info_dialog"),
+        content = {
+            @Composable
+            fun CopyableField(
+                label: String,
+                value: String,
+                onValueChange: (String) -> Unit,
+                maxLen: Int,
+                tag: String,
+                keyboardType: KeyboardType = KeyboardType.Text
+            ) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { if (it.length <= maxLen) { onValueChange(it); validationError = null } },
+                    label = { Text(label) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { copyField(label, value) },
+                            enabled = value.isNotBlank(),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Copiar $label",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(tag)
+                )
+            }
+
+            CopyableField(
+                label = stringResource(R.string.su_payment_info_alias_label),
+                value = alias,
+                onValueChange = { alias = it },
+                maxLen = 120,
+                tag = "payment_info_alias_input"
+            )
+            CopyableField(
+                label = stringResource(R.string.su_payment_info_cbu_label),
+                value = cbuCvu,
+                onValueChange = { cbuCvu = it },
+                maxLen = 60,
+                tag = "payment_info_cbu_input",
+                keyboardType = KeyboardType.Number
+            )
+            CopyableField(
+                label = stringResource(R.string.su_payment_info_holder_label),
+                value = holderName,
+                onValueChange = { holderName = it },
+                maxLen = 120,
+                tag = "payment_info_holder_input"
+            )
+            CopyableField(
+                label = stringResource(R.string.su_payment_info_bank_label),
+                value = bankName,
+                onValueChange = { bankName = it },
+                maxLen = 120,
+                tag = "payment_info_bank_input"
+            )
+            CopyableField(
+                label = stringResource(R.string.su_payment_info_link_label),
+                value = paymentLink,
+                onValueChange = { paymentLink = it },
+                maxLen = 500,
+                tag = "payment_info_link_input",
+                keyboardType = KeyboardType.Uri
+            )
+            Surface(
+                color = StockAmber.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = MERCADOPAGO_FIXED_LINK_NOTICE,
+                    color = StockAmberTextLight,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showOnBlocked = !showOnBlocked }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.su_payment_info_show_blocked_toggle),
+                    color = brand.textPrimary,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Switch(
+                    checked = showOnBlocked,
+                    onCheckedChange = { showOnBlocked = it },
+                    modifier = Modifier.testTag("payment_info_show_blocked_switch")
+                )
+            }
+            validationError?.let { err ->
+                Text(text = err, color = brand.errorRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = {
+                    val trimmedLink = paymentLink.trim()
+                    if (trimmedLink.isNotBlank() && !trimmedLink.startsWith("https://")) {
+                        validationError = "El enlace de Mercado Pago debe empezar con https://"
+                        return@Button
+                    }
+                    onSave(
+                        PaymentInfoConfig(
+                            alias = alias.trim(),
+                            cbuCvu = cbuCvu.trim(),
+                            holderName = holderName.trim(),
+                            bankName = bankName.trim(),
+                            paymentLink = trimmedLink,
+                            showOnBlockedScreen = showOnBlocked
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("payment_info_save_button")
+            ) {
+                Text(stringResource(R.string.su_payment_info_save), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun TermsEditorDialog(
+    initialConfig: TermsConfig,
+    publishedVersion: Int,
+    publicTermsUrl: String,
+    onPublish: (title: String, body: String) -> Unit,
+    onOpenWeb: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var title by remember(initialConfig) { mutableStateOf(initialConfig.title) }
+    var body by remember(initialConfig) { mutableStateOf(initialConfig.body) }
+    var previewMode by remember { mutableStateOf(false) }
+
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.su_terms_dialog_title),
+                    color = brand.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (publishedVersion > 0) {
+                    Surface(
+                        color = brand.primary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.terms_version_badge, publishedVersion),
+                            color = brand.primaryContent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        },
+        modifier = Modifier.testTag("terms_editor_dialog"),
+        content = {
+            Surface(
+                color = StockAmber.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.su_terms_base_notice),
+                    color = StockAmberTextLight,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !previewMode,
+                    onClick = { previewMode = false },
+                    label = { Text(stringResource(R.string.su_terms_edit_tab)) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+                FilterChip(
+                    selected = previewMode,
+                    onClick = { previewMode = true },
+                    label = { Text(stringResource(R.string.su_terms_preview_tab)) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = { onOpenWeb(publicTermsUrl) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Web", fontSize = 12.sp)
+                }
+            }
+            if (!previewMode) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 160) title = it },
+                    label = { Text(stringResource(R.string.su_terms_title_label)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("terms_title_input")
+                )
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= 20000) body = it },
+                    label = { Text(stringResource(R.string.su_terms_body_label)) },
+                    minLines = 8,
+                    maxLines = 16,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("terms_body_input")
+                )
+            } else {
+                Surface(
+                    color = brand.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = title.ifBlank { TermsConfig.DEFAULT_TITLE },
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = body,
+                            color = brand.textPrimary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+        },
+        buttons = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = brand.textMuted)
+            }
+            Button(
+                onClick = { onPublish(title, body) },
+                enabled = body.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("terms_publish_button")
+            ) {
+                Text(stringResource(R.string.su_terms_publish_button), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
 
 
 

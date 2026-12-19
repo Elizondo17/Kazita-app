@@ -13,14 +13,21 @@ import com.example.data.model.CommissionPayout
 import com.example.data.model.KazitaReturn
 import com.example.data.model.KazitaReturnResolution
 import com.example.data.model.KazitaSale
+import com.example.data.model.PAYMENT_RECEIPT_FOOTER_LEGAL
+import com.example.data.model.StorePayment
 import com.example.data.model.buildCommissionPayoutWhatsappText
 import com.example.data.model.buildReturnReceiptWhatsappText
 import com.example.data.model.buildSaleReceiptWhatsappText
+import com.example.data.model.buildStorePaymentReceiptWhatsappText
+import com.example.data.model.buildWhatsappUrlForMessage
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.formatShortDate
+import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.sanitizeMemberDisplayName
+import com.example.data.model.sanitizeWhatsappNumber
+import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
 
@@ -924,6 +931,230 @@ object SaleReceiptGenerator {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, context.getString(R.string.commissions_receipt_pdf_chooser)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun generateStorePaymentReceiptPdf(
+        context: Context,
+        payment: StorePayment,
+        storeNameFallback: String = "",
+        ownerNameFallback: String = "",
+        issuerNameFallback: String = "",
+        issuerContactFallback: String = ""
+    ): File {
+        val outDir = File(context.cacheDir, "receipt_pdfs").apply { mkdirs() }
+        val receiptCode = payment.effectiveReceiptNumber()
+        val safeSuffix = receiptCode.filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "RECIBO" }
+        val outFile = File(outDir, "recibo_${safeSuffix}.pdf")
+
+        val storeName = payment.storeName.trim().ifBlank { storeNameFallback.trim().ifBlank { "Tienda" } }
+        val ownerName = payment.ownerName.trim().ifBlank { ownerNameFallback.trim() }
+        val concept = payment.concept.trim().ifBlank { "Renovación de plan" }
+        val periodStart = formatShortDate(payment.effectivePeriodStartMs())
+        val periodEnd = formatShortDate(payment.effectivePeriodEndMs())
+        val paidDate = formatShortDate(payment.paidAtMs)
+        val method = payment.paymentMethod.trim()
+        val issuerName = payment.issuerName.trim().ifBlank { issuerNameFallback.trim().ifBlank { "Kazita" } }
+        val issuerContact = payment.issuerContact.trim().ifBlank { issuerContactFallback.trim() }
+        val kazitaStamp = context.getString(R.string.made_with_kazita_stamp)
+
+        val extraHeight = (if (ownerName.isNotBlank()) 18 else 0) +
+            (if (method.isNotBlank()) 18 else 0) +
+            (if (payment.note.isNotBlank()) 30 else 0) +
+            (if (issuerContact.isNotBlank()) 16 else 0)
+        val pageHeight = (400 + extraHeight).coerceIn(400, 900)
+
+        try {
+            val document = PdfDocument()
+            try {
+                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, pageHeight, 1).create()
+                val page = document.startPage(pageInfo)
+                val canvas = page.canvas
+
+                val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#064E3B") }
+                val headerTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = 16.5f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val headerSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#D1FAE5")
+                    textSize = 10.5f
+                }
+                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#475569")
+                    textSize = 10.5f
+                }
+                val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#0F172A")
+                    textSize = 11f
+                }
+                val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#0F172A")
+                    textSize = 11.5f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val totalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#064E3B")
+                    textSize = 18f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#CBD5E1")
+                    strokeWidth = 1f
+                }
+                val cardBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#F1F5F9")
+                    style = Paint.Style.FILL
+                }
+                val legalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#64748B")
+                    textSize = 9.5f
+                }
+
+                canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 82f, headerBg)
+                canvas.drawText(ellipsizeText(issuerName, headerTitle, PAGE_WIDTH - MARGIN_H * 2), MARGIN_H, 36f, headerTitle)
+                canvas.drawText("Recibo de pago $receiptCode", MARGIN_H, 58f, headerSub)
+                if (issuerContact.isNotBlank()) {
+                    canvas.drawText(ellipsizeText(issuerContact, headerSub, PAGE_WIDTH - MARGIN_H * 2), MARGIN_H, 73f, headerSub)
+                }
+
+                var y = 110f
+                val maxW = PAGE_WIDTH - MARGIN_H * 2
+
+                fun drawPair(label: String, value: String) {
+                    canvas.drawText(label, MARGIN_H, y, labelPaint)
+                    val valueText = ellipsizeText(value, boldPaint, maxW - 115f)
+                    val vx = PAGE_WIDTH - MARGIN_H - boldPaint.measureText(valueText)
+                    canvas.drawText(valueText, vx, y, boldPaint)
+                    y += 20f
+                }
+
+                drawPair("Tienda", storeName)
+                if (ownerName.isNotBlank()) drawPair("Dueño / Titular", ownerName)
+                drawPair("Concepto", concept)
+                drawPair("Período", "$periodStart al $periodEnd (+${payment.days} d)")
+                drawPair("Fecha de pago", paidDate)
+                if (method.isNotBlank()) drawPair("Forma de pago", method)
+
+                if (payment.note.isNotBlank()) {
+                    y += 4f
+                    canvas.drawText("Nota: ${ellipsizeText(payment.note.trim(), bodyPaint, maxW - 35f)}", MARGIN_H, y, bodyPaint)
+                    y += 20f
+                }
+
+                y += 8f
+                canvas.drawLine(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y, dividerPaint)
+                y += 18f
+
+                val totalBox = RectF(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y + 54f)
+                canvas.drawRoundRect(totalBox, 10f, 10f, cardBg)
+                canvas.drawText("MONTO ABONADO", MARGIN_H + 14f, y + 21f, labelPaint)
+                canvas.drawText(formatCurrency(payment.amount), MARGIN_H + 14f, y + 43f, totalPaint)
+                y += 76f
+
+                canvas.drawLine(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y, dividerPaint)
+                y += 20f
+
+                if (!payment.kazitaBrandHidden) {
+                    canvas.drawText(kazitaStamp, MARGIN_H, y, bodyPaint)
+                    y += 16f
+                }
+                canvas.drawText(PAYMENT_RECEIPT_FOOTER_LEGAL, MARGIN_H, y, legalPaint)
+
+                document.finishPage(page)
+                FileOutputStream(outFile).use { fos -> document.writeTo(fos) }
+            } finally {
+                document.close()
+            }
+        } catch (_: Throwable) {
+            val textLines = buildList {
+                add(issuerName)
+                if (issuerContact.isNotBlank()) add(issuerContact)
+                add("Recibo de pago: $receiptCode")
+                add("Tienda: $storeName")
+                if (ownerName.isNotBlank()) add("Dueno / Titular: $ownerName")
+                add("Concepto: $concept")
+                add("Periodo: $periodStart al $periodEnd (+${payment.days} dias)")
+                add("Monto: ${formatCurrency(payment.amount)}")
+                if (method.isNotBlank()) add("Forma de pago: $method")
+                add("Fecha de pago: $paidDate")
+                if (payment.note.isNotBlank()) add("Nota: ${payment.note.trim()}")
+                if (!payment.kazitaBrandHidden) add(kazitaStamp)
+                add(PAYMENT_RECEIPT_FOOTER_LEGAL)
+            }
+            writePlainLinesPdf(outFile, textLines)
+        }
+        return outFile
+    }
+
+    fun shareStorePaymentReceiptWhatsappText(
+        context: Context,
+        payment: StorePayment,
+        ownerPhone: String = "",
+        storeNameFallback: String = "",
+        ownerNameFallback: String = "",
+        issuerNameFallback: String = "",
+        issuerContactFallback: String = ""
+    ) {
+        val message = buildStorePaymentReceiptWhatsappText(
+            payment = payment,
+            storeNameFallback = storeNameFallback,
+            ownerNameFallback = ownerNameFallback,
+            issuerNameFallback = issuerNameFallback,
+            issuerContactFallback = issuerContactFallback
+        )
+        val digits = sanitizeWhatsappNumber(ownerPhone)
+        val intent = if (hasValidWhatsappNumber(digits)) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(buildWhatsappUrlForMessage(digits, message))).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+            }
+            Intent.createChooser(sendIntent, context.getString(R.string.payment_receipt_whatsapp_chooser)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(intent)
+    }
+
+    fun shareStorePaymentReceiptPdf(
+        context: Context,
+        pdfFile: File,
+        payment: StorePayment,
+        storeNameFallback: String = "",
+        ownerNameFallback: String = "",
+        issuerNameFallback: String = "",
+        issuerContactFallback: String = ""
+    ) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            pdfFile
+        )
+        val receiptCode = payment.effectiveReceiptNumber()
+        val storeName = payment.storeName.trim().ifBlank { storeNameFallback.trim().ifBlank { "Kazita" } }
+        val subject = context.getString(R.string.payment_receipt_pdf_subject, receiptCode, storeName)
+        val summaryText = buildStorePaymentReceiptWhatsappText(
+            payment = payment,
+            storeNameFallback = storeNameFallback,
+            ownerNameFallback = ownerNameFallback,
+            issuerNameFallback = issuerNameFallback,
+            issuerContactFallback = issuerContactFallback
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, summaryText)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, context.getString(R.string.payment_receipt_pdf_chooser)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)

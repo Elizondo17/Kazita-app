@@ -5397,6 +5397,101 @@ class KazitaAppTest {
         assertEquals("MSUR26", viewModel.stores.value.first { it.id == modaId }.effectiveStoreCode())
         assertTrue(viewModel.actionFeedback.value.orEmpty().contains("Los carteles impresos con el código anterior seguirán funcionando"))
     }
+
+    @Test
+    fun paymentReceipts_termsGate_andPaymentInfoTemplates() {
+        val paidAt = 1_766_000_000_000L
+        val codePattern = Regex("^R-\\d{6}-[A-Z2-9]{4}$")
+
+        // 1) Receipt codes: deterministic with seed, high uniqueness without seed
+        val detA = com.example.data.model.buildStorePaymentReceiptNumber(paidAt, seed = "pay_1")
+        val detB = com.example.data.model.buildStorePaymentReceiptNumber(paidAt, seed = "pay_1")
+        val detC = com.example.data.model.buildStorePaymentReceiptNumber(paidAt, seed = "pay_2")
+        assertTrue(codePattern.matches(detA))
+        assertEquals(detA, detB)
+        assertTrue(detA != detC)
+
+        val randomCodes = (1..25).map { com.example.data.model.buildStorePaymentReceiptNumber(paidAt) }
+        randomCodes.forEach { assertTrue(codePattern.matches(it)) }
+        assertTrue("Expected near-unique random receipt codes", randomCodes.toSet().size >= 23)
+
+        // 2) Receipt WhatsApp text privacy + issuer + legal footer + kazitaBrandHidden
+        val paymentVisible = com.example.data.model.StorePayment(
+            id = "pay_1",
+            storeId = "store_alpha",
+            amount = 25000.0,
+            paidAtMs = paidAt,
+            days = 30,
+            newExpiresAtMs = paidAt + 30L * 86_400_000L,
+            note = "Renovación mensual",
+            receiptNumber = "R-261218-AB23",
+            storeName = "Moda Alpha",
+            ownerName = "Lucía Pérez",
+            concept = "Renovación de plan",
+            periodStartMs = paidAt,
+            periodEndMs = paidAt + 30L * 86_400_000L,
+            paymentMethod = "Transferencia",
+            issuerName = "Kazita Servicios",
+            issuerContact = "soporte@kazita.test",
+            kazitaBrandHidden = false
+        )
+        val waText = com.example.data.model.buildStorePaymentReceiptWhatsappText(paymentVisible)
+        assertTrue(waText.contains("R-261218-AB23"))
+        assertTrue(waText.contains("Moda Alpha"))
+        assertTrue(waText.contains("Lucía Pérez"))
+        assertTrue(waText.contains("Transferencia"))
+        assertTrue(waText.contains("Kazita Servicios"))
+        assertTrue(waText.contains("soporte@kazita.test"))
+        assertTrue(waText.contains("Hecho con Kazita"))
+        assertTrue(waText.contains(com.example.data.model.PAYMENT_RECEIPT_FOOTER_LEGAL))
+        assertFalse(waText.contains("store_beta"))
+        assertFalse(waText.contains("Otra Tienda"))
+
+        val hiddenText = com.example.data.model.buildStorePaymentReceiptWhatsappText(
+            paymentVisible.copy(kazitaBrandHidden = true)
+        )
+        assertFalse(hiddenText.contains("Hecho con Kazita"))
+
+        val pdfFile = SaleReceiptGenerator.generateStorePaymentReceiptPdf(app, paymentVisible)
+        assertTrue(pdfFile.exists() && pdfFile.length() > 100L)
+
+        // 3) Terms acceptance gate logic
+        assertTrue(com.example.data.model.needsTermsAcceptance(KazitaRole.OWNER, publishedVersion = 1, acceptedVersion = 0))
+        assertTrue(com.example.data.model.needsTermsAcceptance(KazitaRole.ADMIN, publishedVersion = 2, acceptedVersion = 1))
+        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.OWNER, publishedVersion = 2, acceptedVersion = 2))
+        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.ADMIN, publishedVersion = 0, acceptedVersion = 0))
+        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.SELLER, publishedVersion = 5, acceptedVersion = 0))
+        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.SUPERUSER, publishedVersion = 5, acceptedVersion = 0))
+
+        // Base terms text has required placeholders and review notice
+        val baseTerms = com.example.data.model.TermsConfig.defaultTermsBody()
+        assertTrue(baseTerms.contains("{{LEY_APLICABLE}}"))
+        assertTrue(baseTerms.contains("{{CONTACTO}}"))
+        assertTrue(baseTerms.contains("revisar con un profesional", ignoreCase = true))
+
+        // 4) Payment template variables replacement
+        val rendered = com.example.data.model.renderSuperuserMessageTemplate(
+            templateText = "Hola {dueno}, alias {alias}, CBU {cbu}, titular {titular}, link {linkpago}",
+            dueno = "Lucía",
+            tienda = "Moda Alpha",
+            fecha = "18/01/2027",
+            monto = "$ 25.000",
+            enlace = "https://kazita.test",
+            codigo = "ALPHA1",
+            alias = "kazita.pagos.ok",
+            cbu = "0000003100012345678901",
+            titular = "Kazita SRL",
+            linkpago = "https://mpago.la/ejemplo"
+        )
+        assertTrue(rendered.contains("kazita.pagos.ok"))
+        assertTrue(rendered.contains("0000003100012345678901"))
+        assertTrue(rendered.contains("Kazita SRL"))
+        assertTrue(rendered.contains("https://mpago.la/ejemplo"))
+        assertFalse(rendered.contains("{alias}"))
+        assertFalse(rendered.contains("{cbu}"))
+        assertFalse(rendered.contains("{titular}"))
+        assertFalse(rendered.contains("{linkpago}"))
+    }
 }
 
 

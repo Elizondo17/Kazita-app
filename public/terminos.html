@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Términos y condiciones — Kazita</title>
+  <meta name="theme-color" content="#064E3B">
+  <link rel="icon" type="image/png" href="./kazita-logo.png">
+  <style>
+    :root {
+      --primary: #064E3B;
+      --primary-contrast: #FFFFFF;
+      --bg: #F1F5F9;
+      --surface: #FFFFFF;
+      --surface-alt: #F8FAFC;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #CBD5E1;
+      --badge-bg: #D1FAE5;
+      --badge-text: #065F46;
+      --shadow: 0 10px 24px -12px rgba(15, 23, 42, 0.16);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --primary: #065F46;
+        --bg: #0B1210;
+        --surface: #13201C;
+        --surface-alt: #192B25;
+        --text: #F1F5F9;
+        --muted: #CBD5E1;
+        --border: #2B4239;
+        --badge-bg: #052E16;
+        --badge-text: #86EFAC;
+        --shadow: 0 12px 26px -12px rgba(0, 0, 0, 0.65);
+      }
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; line-height: 1.6; }
+
+    header {
+      background: var(--primary);
+      color: var(--primary-contrast);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 22px -10px rgba(0, 0, 0, 0.35);
+    }
+
+    .header-inner, main {
+      width: 100%;
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand img {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: #FFFFFF;
+      padding: 3px;
+    }
+
+    .brand h1 {
+      font-size: 1.05rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+
+    .brand p {
+      font-size: 0.78rem;
+      opacity: 0.88;
+    }
+
+    .card {
+      margin-top: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 22px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-block;
+      background: var(--badge-bg);
+      color: var(--badge-text);
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    .updated {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    #terms-title {
+      font-size: 1.35rem;
+      font-weight: 800;
+      margin-bottom: 16px;
+      letter-spacing: -0.015em;
+    }
+
+    #terms-body {
+      white-space: pre-wrap;
+      font-size: 0.96rem;
+      color: var(--text);
+    }
+
+    #terms-status {
+      font-size: 0.95rem;
+      color: var(--muted);
+      padding: 12px 0;
+    }
+
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.8rem;
+      padding: 24px 16px 36px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <img src="./kazita-logo.png" alt="Logo de Kazita">
+        <div>
+          <h1>Kazita</h1>
+          <p>Términos y condiciones vigentes</p>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <article class="card">
+      <div id="terms-meta" class="meta-row" hidden>
+        <span id="terms-version" class="badge"></span>
+        <span id="terms-updated" class="updated"></span>
+      </div>
+      <h2 id="terms-title" hidden></h2>
+      <p id="terms-status">Cargando términos y condiciones…</p>
+      <div id="terms-body" hidden></div>
+    </article>
+  </main>
+
+  <footer>
+    Kazita — Información pública de condiciones de uso
+  </footer>
+
+  <script>
+    (function () {
+      var DOC_URL =
+        "https://firestore.googleapis.com/v1/projects/gen-lang-client-0791441970/databases/ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983/documents/app_config/terms";
+
+      var metaEl = document.getElementById("terms-meta");
+      var versionEl = document.getElementById("terms-version");
+      var updatedEl = document.getElementById("terms-updated");
+      var titleEl = document.getElementById("terms-title");
+      var statusEl = document.getElementById("terms-status");
+      var bodyEl = document.getElementById("terms-body");
+
+      function strField(fields, key) {
+        var f = fields && fields[key];
+        return f && typeof f.stringValue === "string" ? f.stringValue : "";
+      }
+
+      function intField(fields, key) {
+        var f = fields && fields[key];
+        if (!f) return 0;
+        if (typeof f.integerValue === "string" || typeof f.integerValue === "number") {
+          var n = Number(f.integerValue);
+          return Number.isFinite(n) ? n : 0;
+        }
+        return 0;
+      }
+
+      function formatDate(ms) {
+        if (!ms || ms <= 0) return "";
+        try {
+          return new Intl.DateTimeFormat("es-AR", {
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric"
+          }).format(new Date(ms));
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function showUnavailable() {
+        statusEl.textContent = "Todavía no hay una versión publicada de los términos y condiciones.";
+      }
+
+      fetch(DOC_URL, { headers: { Accept: "application/json" } })
+        .then(function (res) {
+          if (res.status === 404) {
+            showUnavailable();
+            return null;
+          }
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        })
+        .then(function (doc) {
+          if (!doc || !doc.fields) return;
+          var fields = doc.fields;
+          var version = intField(fields, "version");
+          var title = strField(fields, "title").trim() || "Términos y condiciones de uso de Kazita";
+          var body = strField(fields, "body").trim();
+          var updatedMs = intField(fields, "updatedAtMs");
+
+          if (!body) {
+            showUnavailable();
+            return;
+          }
+
+          if (version > 0) {
+            versionEl.textContent = "Versión " + version;
+          } else {
+            versionEl.hidden = true;
+          }
+
+          var dateLabel = formatDate(updatedMs);
+          if (dateLabel) {
+            updatedEl.textContent = "Actualizado el " + dateLabel;
+          } else {
+            updatedEl.hidden = true;
+          }
+
+          metaEl.hidden = false;
+          titleEl.textContent = title;
+          titleEl.hidden = false;
+          bodyEl.textContent = body;
+          bodyEl.hidden = false;
+          statusEl.hidden = true;
+        })
+        .catch(function () {
+          statusEl.textContent = "No pudimos cargar los términos en este momento. Probá nuevamente más tarde.";
+        });
+    })();
+  </script>
+</body>
+</html>

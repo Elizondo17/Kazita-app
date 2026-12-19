@@ -9,9 +9,17 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.data.model.APP_CONFIG_ISSUER_DOC
 import com.example.data.model.APP_CONFIG_MESSAGE_TEMPLATES_DOC
+import com.example.data.model.APP_CONFIG_PAYMENT_INFO_DOC
 import com.example.data.model.APP_CONFIG_PLANS_DOC
+import com.example.data.model.APP_CONFIG_TERMS_DOC
 import com.example.data.model.AccessSolicitud
+import com.example.data.model.AppContactConfig
+import com.example.data.model.IssuerConfig
+import com.example.data.model.PaymentInfoConfig
+import com.example.data.model.TermsConfig
+import com.example.data.model.buildStorePaymentReceiptNumber
 import com.example.data.model.AnnouncementLevel
 import com.example.data.model.AnnouncementScope
 import com.example.data.model.AppAnnouncementConfig
@@ -2380,7 +2388,14 @@ class KazitaFirestoreRepository(context: Context) {
         paidAtMs: Long,
         days: Int,
         note: String,
-        newExpiresAtMs: Long
+        newExpiresAtMs: Long,
+        receiptNumber: String = "",
+        concept: String = "Renovación de plan",
+        periodStartMs: Long = 0L,
+        periodEndMs: Long = 0L,
+        paymentMethod: String = "",
+        issuerName: String = "",
+        issuerContact: String = ""
     ): Result<StorePayment> {
         val storePath = "stores/${store.id}"
         return try {
@@ -2390,6 +2405,17 @@ class KazitaFirestoreRepository(context: Context) {
             val safeAmount = amount.coerceAtLeast(0.0)
             val safeDays = days.coerceIn(1, 3650)
             val cleanNote = note.trim().take(300)
+            val cleanPaidAtMs = paidAtMs.coerceAtLeast(0L)
+            val cleanNewExpiresAtMs = newExpiresAtMs.coerceAtLeast(0L)
+            val resolvedPeriodEndMs = if (periodEndMs > 0L) periodEndMs else cleanNewExpiresAtMs
+            val resolvedPeriodStartMs = if (periodStartMs > 0L) periodStartMs else cleanPaidAtMs
+            val resolvedReceiptNumber = receiptNumber.trim().ifBlank { buildStorePaymentReceiptNumber(cleanPaidAtMs) }.take(40)
+            val cleanConcept = concept.trim().ifBlank { "Renovación de plan" }.take(120)
+            val cleanMethod = paymentMethod.trim().take(60)
+            val cleanIssuerName = issuerName.trim().ifBlank { "Kazita" }.take(120)
+            val cleanIssuerContact = issuerContact.trim().take(200)
+            val cleanStoreName = store.name.trim().take(120)
+            val cleanOwnerName = store.ownerName.trim().take(120)
             val paymentId = "pay_${nowMs}_${UUID.randomUUID().toString().take(8)}"
             val logId = "plog_${nowMs}_${UUID.randomUUID().toString().take(8)}"
 
@@ -2405,8 +2431,8 @@ class KazitaFirestoreRepository(context: Context) {
                     "blockedReason" to "",
                     "blockedAtMs" to 0L,
                     "blockMessage" to "",
-                    "expiresAtMs" to newExpiresAtMs.coerceAtLeast(0L),
-                    "lastPaymentAtMs" to paidAtMs.coerceAtLeast(0L),
+                    "expiresAtMs" to cleanNewExpiresAtMs,
+                    "lastPaymentAtMs" to cleanPaidAtMs,
                     "lastPaymentAmount" to safeAmount,
                     "expiryNotice5dSentForMs" to 0L,
                     "expiryNotice3dSentForMs" to 0L,
@@ -2419,12 +2445,22 @@ class KazitaFirestoreRepository(context: Context) {
                 mapOf(
                     "storeId" to store.id,
                     "amount" to safeAmount,
-                    "paidAtMs" to paidAtMs.coerceAtLeast(0L),
+                    "paidAtMs" to cleanPaidAtMs,
                     "days" to safeDays,
-                    "newExpiresAtMs" to newExpiresAtMs.coerceAtLeast(0L),
+                    "newExpiresAtMs" to cleanNewExpiresAtMs,
                     "note" to cleanNote,
                     "recordedByUid" to uid,
                     "recordedByEmail" to actorEmail.take(120),
+                    "receiptNumber" to resolvedReceiptNumber,
+                    "storeName" to cleanStoreName,
+                    "ownerName" to cleanOwnerName,
+                    "concept" to cleanConcept,
+                    "periodStartMs" to resolvedPeriodStartMs,
+                    "periodEndMs" to resolvedPeriodEndMs,
+                    "paymentMethod" to cleanMethod,
+                    "issuerName" to cleanIssuerName,
+                    "issuerContact" to cleanIssuerContact,
+                    "kazitaBrandHidden" to store.kazitaBrandHidden,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -2437,7 +2473,7 @@ class KazitaFirestoreRepository(context: Context) {
                     "actorRole" to KazitaRole.SUPERUSER.name,
                     "actionType" to "PAYMENT_REGISTERED",
                     "targetId" to store.id.take(120),
-                    "summary" to "Pago registrado en ${store.name}: ${safeDays}d ($safeAmount)${if (cleanNote.isNotBlank()) " · $cleanNote" else ""}".take(300),
+                    "summary" to "Pago $resolvedReceiptNumber registrado en ${store.name}: ${safeDays}d ($safeAmount)${if (cleanNote.isNotBlank()) " · $cleanNote" else ""}".take(300),
                     "createdAtMs" to nowMs,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -2449,7 +2485,7 @@ class KazitaFirestoreRepository(context: Context) {
                 storeCode = store.effectiveStoreCode(),
                 active = true,
                 blockedReason = "",
-                expiresAtMs = newExpiresAtMs.coerceAtLeast(0L),
+                expiresAtMs = cleanNewExpiresAtMs,
                 nowMs = nowMs
             )
 
@@ -2458,12 +2494,22 @@ class KazitaFirestoreRepository(context: Context) {
                     id = paymentId,
                     storeId = store.id,
                     amount = safeAmount,
-                    paidAtMs = paidAtMs.coerceAtLeast(0L),
+                    paidAtMs = cleanPaidAtMs,
                     days = safeDays,
-                    newExpiresAtMs = newExpiresAtMs.coerceAtLeast(0L),
+                    newExpiresAtMs = cleanNewExpiresAtMs,
                     note = cleanNote,
                     recordedByUid = uid,
-                    recordedByEmail = actorEmail
+                    recordedByEmail = actorEmail,
+                    receiptNumber = resolvedReceiptNumber,
+                    storeName = cleanStoreName,
+                    ownerName = cleanOwnerName,
+                    concept = cleanConcept,
+                    periodStartMs = resolvedPeriodStartMs,
+                    periodEndMs = resolvedPeriodEndMs,
+                    paymentMethod = cleanMethod,
+                    issuerName = cleanIssuerName,
+                    issuerContact = cleanIssuerContact,
+                    kazitaBrandHidden = store.kazitaBrandHidden
                 )
             )
         } catch (e: CancellationException) {
@@ -2519,6 +2565,61 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Result.failure(wrapFirestoreFailure(e, OperationType.LIST, path))
+        }
+    }
+
+    suspend fun fetchStoreManagers(storeId: String): Result<List<StoreMember>> {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null || storeId.isBlank()) {
+            return Result.success(emptyList())
+        }
+        val path = "stores/$storeId/members"
+        return try {
+            requireUserId()
+            val docs = db.collection("stores").document(storeId)
+                .collection("members")
+                .whereIn("roleRaw", listOf(StoreMemberRole.OWNER.name, StoreMemberRole.ADMIN.name))
+                .limit(50)
+                .get()
+                .await()
+            val managers = docs.toObjects(StoreMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .map { member ->
+                    member.copy(
+                        email = normalizeGoogleEmail(member.email),
+                        name = sanitizeMemberDisplayName(member.name, fallback = member.email.substringBefore("@"))
+                    )
+                }
+            Result.success(managers)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.LIST, path))
+        }
+    }
+
+    suspend fun acceptTermsOnOwnMemberDoc(
+        storeId: String,
+        memberId: String,
+        version: Int,
+        acceptedAtMs: Long
+    ): Result<Unit> {
+        val docRef = db.collection("stores").document(storeId)
+            .collection("members").document(memberId)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "termsAcceptedVersion" to version.coerceAtLeast(1),
+                    "termsAcceptedAtMs" to acceptedAtMs.coerceAtLeast(0L),
+                    "updatedAtMs" to acceptedAtMs.coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
         }
     }
 
@@ -6270,29 +6371,43 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun fetchSuperuserWhatsapp(): String {
-        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return ""
+    suspend fun fetchAppContactConfig(): AppContactConfig {
+        if (!isFirebaseAvailable() || currentFirebaseUser() == null) return AppContactConfig()
         return runCatching {
             val snap = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
                 .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
                 .get()
                 .await()
-            sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty())
-        }.getOrDefault("")
+            AppContactConfig(
+                superuserWhatsapp = sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty()),
+                paymentAlias = snap.getString("paymentAlias").orEmpty().trim(),
+                paymentLink = snap.getString("paymentLink").orEmpty().trim(),
+                updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+            )
+        }.getOrDefault(AppContactConfig())
     }
 
-    fun observeSuperuserWhatsapp(): Flow<String> = flow {
+    fun observeAppContactConfig(): Flow<AppContactConfig> = flow {
         requireUserId()
         val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
             .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
         emitAll(
             docRef.snapshots()
                 .map { snap ->
-                    sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty())
+                    AppContactConfig(
+                        superuserWhatsapp = sanitizeWhatsappNumber(snap.getString(KazitaSampleData.SUPERUSER_WHATSAPP_FIELD).orEmpty()),
+                        paymentAlias = snap.getString("paymentAlias").orEmpty().trim(),
+                        paymentLink = snap.getString("paymentLink").orEmpty().trim(),
+                        updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                    )
                 }
-                .catch { emit("") }
+                .catch { emit(AppContactConfig()) }
         )
     }
+
+    suspend fun fetchSuperuserWhatsapp(): String = fetchAppContactConfig().superuserWhatsapp
+
+    fun observeSuperuserWhatsapp(): Flow<String> = observeAppContactConfig().map { it.superuserWhatsapp }
 
     suspend fun saveSuperuserWhatsapp(normalizedDigits: String): Result<String> {
         val clean = sanitizeWhatsappNumber(normalizedDigits)
@@ -6303,13 +6418,251 @@ class KazitaFirestoreRepository(context: Context) {
             .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
         return try {
             requireUserId()
+            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val alias = existing?.getString("paymentAlias").orEmpty().trim().take(120)
+            val link = existing?.getString("paymentLink").orEmpty().trim().take(500)
             docRef.set(
                 mapOf(
                     KazitaSampleData.SUPERUSER_WHATSAPP_FIELD to clean,
+                    "paymentAlias" to alias,
+                    "paymentLink" to link,
                     "updatedAtMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun saveAppContactPaymentPreview(
+        superuserWhatsapp: String,
+        paymentAlias: String,
+        paymentLink: String
+    ): Result<AppContactConfig> {
+        val cleanWa = sanitizeWhatsappNumber(superuserWhatsapp)
+        val cleanAlias = paymentAlias.trim().take(120)
+        val cleanLink = paymentLink.trim().take(500).takeIf { it.startsWith("https://") }.orEmpty()
+        val nowMs = System.currentTimeMillis()
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION)
+            .document(KazitaSampleData.APP_CONFIG_CONTACT_DOC)
+        return try {
+            requireUserId()
+            docRef.set(
+                mapOf(
+                    KazitaSampleData.SUPERUSER_WHATSAPP_FIELD to cleanWa,
+                    "paymentAlias" to cleanAlias,
+                    "paymentLink" to cleanLink,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(
+                AppContactConfig(
+                    superuserWhatsapp = cleanWa,
+                    paymentAlias = cleanAlias,
+                    paymentLink = cleanLink,
+                    updatedAtMs = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchIssuerConfig(): Result<IssuerConfig> {
+        if (!isFirebaseAvailable()) return Result.success(IssuerConfig())
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_ISSUER_DOC)
+        return try {
+            requireUserId()
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(IssuerConfig())
+            Result.success(
+                IssuerConfig(
+                    name = snap.getString("name")?.takeIf { it.isNotBlank() } ?: "Kazita",
+                    contact = snap.getString("contact").orEmpty(),
+                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveIssuerConfig(config: IssuerConfig): Result<IssuerConfig> {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_ISSUER_DOC)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = IssuerConfig(
+                name = config.name.trim().ifBlank { "Kazita" }.take(120),
+                contact = config.contact.trim().take(200),
+                updatedAtMs = nowMs
+            )
+            docRef.set(
+                mapOf(
+                    "name" to clean.name,
+                    "contact" to clean.contact,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchTermsConfig(): Result<TermsConfig?> {
+        if (!isFirebaseAvailable()) return Result.success(null)
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(null)
+            val defaults = TermsConfig.defaults()
+            Result.success(
+                TermsConfig(
+                    version = (snap.getLong("version") ?: 1L).toInt().coerceAtLeast(1),
+                    title = snap.getString("title")?.takeIf { it.isNotBlank() } ?: defaults.title,
+                    body = snap.getString("body")?.takeIf { it.isNotBlank() } ?: defaults.body,
+                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeTermsConfig(): Flow<TermsConfig?> = flow {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else {
+                        val defaults = TermsConfig.defaults()
+                        TermsConfig(
+                            version = (snap.getLong("version") ?: 1L).toInt().coerceAtLeast(1),
+                            title = snap.getString("title")?.takeIf { it.isNotBlank() } ?: defaults.title,
+                            body = snap.getString("body")?.takeIf { it.isNotBlank() } ?: defaults.body,
+                            updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                        )
+                    }
+                }
+                .catch { emit(null) }
+        )
+    }
+
+    suspend fun saveTermsConfig(config: TermsConfig): Result<TermsConfig> {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val defaults = TermsConfig.defaults()
+            val clean = TermsConfig(
+                version = config.version.coerceAtLeast(1),
+                title = config.title.trim().ifBlank { defaults.title }.take(160),
+                body = config.body.trim().ifBlank { defaults.body }.take(20000),
+                updatedAtMs = nowMs
+            )
+            docRef.set(
+                mapOf(
+                    "version" to clean.version,
+                    "title" to clean.title,
+                    "body" to clean.body,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(KazitaFirestoreWriteException(json, e))
+        }
+    }
+
+    suspend fun fetchPaymentInfoConfig(): Result<PaymentInfoConfig> {
+        if (!isFirebaseAvailable()) return Result.success(PaymentInfoConfig())
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_PAYMENT_INFO_DOC)
+        return try {
+            requireUserId()
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(PaymentInfoConfig())
+            Result.success(
+                PaymentInfoConfig(
+                    alias = snap.getString("alias").orEmpty().trim(),
+                    cbuCvu = snap.getString("cbuCvu").orEmpty().trim(),
+                    holderName = snap.getString("holderName").orEmpty().trim(),
+                    bankName = snap.getString("bankName").orEmpty().trim(),
+                    paymentLink = snap.getString("paymentLink").orEmpty().trim(),
+                    showOnBlockedScreen = snap.getBoolean("showOnBlockedScreen") ?: false,
+                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePaymentInfoConfig(
+        config: PaymentInfoConfig,
+        superuserWhatsappForContactSync: String
+    ): Result<PaymentInfoConfig> {
+        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_PAYMENT_INFO_DOC)
+        val cleanLink = config.paymentLink.trim().take(500)
+        if (cleanLink.isNotBlank() && !cleanLink.startsWith("https://")) {
+            return Result.failure(IllegalArgumentException("El enlace de pago debe empezar con https://"))
+        }
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = PaymentInfoConfig(
+                alias = config.alias.trim().take(120),
+                cbuCvu = config.cbuCvu.trim().take(60),
+                holderName = config.holderName.trim().take(120),
+                bankName = config.bankName.trim().take(120),
+                paymentLink = cleanLink,
+                showOnBlockedScreen = config.showOnBlockedScreen,
+                updatedAtMs = nowMs
+            )
+            docRef.set(
+                mapOf(
+                    "alias" to clean.alias,
+                    "cbuCvu" to clean.cbuCvu,
+                    "holderName" to clean.holderName,
+                    "bankName" to clean.bankName,
+                    "paymentLink" to clean.paymentLink,
+                    "showOnBlockedScreen" to clean.showOnBlockedScreen,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            saveAppContactPaymentPreview(
+                superuserWhatsapp = superuserWhatsappForContactSync,
+                paymentAlias = if (clean.showOnBlockedScreen) clean.alias else "",
+                paymentLink = if (clean.showOnBlockedScreen) clean.paymentLink else ""
+            )
             Result.success(clean)
         } catch (e: CancellationException) {
             throw e
@@ -7585,6 +7938,16 @@ class KazitaFirestoreRepository(context: Context) {
                                 "note" to cleanNote,
                                 "recordedByUid" to uid,
                                 "recordedByEmail" to email.take(120),
+                                "receiptNumber" to buildStorePaymentReceiptNumber(nowMs),
+                                "storeName" to store.name.trim().take(120),
+                                "ownerName" to store.ownerName.trim().take(120),
+                                "concept" to "Renovación de plan",
+                                "periodStartMs" to nowMs,
+                                "periodEndMs" to newExp,
+                                "paymentMethod" to "Transferencia",
+                                "issuerName" to "Kazita",
+                                "issuerContact" to "",
+                                "kazitaBrandHidden" to store.kazitaBrandHidden,
                                 "createdAt" to FieldValue.serverTimestamp()
                             )
                         )

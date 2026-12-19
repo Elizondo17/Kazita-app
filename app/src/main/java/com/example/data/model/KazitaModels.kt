@@ -316,8 +316,32 @@ data class StorePayment(
     val note: String = "",
     val recordedByUid: String = "",
     val recordedByEmail: String = "",
+    val receiptNumber: String = "",
+    val storeName: String = "",
+    val ownerName: String = "",
+    val concept: String = "Renovación de plan",
+    val periodStartMs: Long = 0L,
+    val periodEndMs: Long = 0L,
+    val paymentMethod: String = "",
+    val issuerName: String = "",
+    val issuerContact: String = "",
+    val kazitaBrandHidden: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun effectiveReceiptNumber(): String =
+        receiptNumber.trim().ifBlank { buildStorePaymentReceiptNumber(paidAtMs, id) }
+
+    fun effectivePeriodEndMs(): Long =
+        if (periodEndMs > 0L) periodEndMs else newExpiresAtMs
+
+    fun effectivePeriodStartMs(): Long =
+        when {
+            periodStartMs > 0L -> periodStartMs
+            effectivePeriodEndMs() > 0L && days > 0 ->
+                (effectivePeriodEndMs() - days.toLong() * 86_400_000L).coerceAtLeast(0L)
+            else -> paidAtMs
+        }
+}
 
 data class StoreExpiryWarning(
     val storeId: String,
@@ -357,6 +381,8 @@ data class StoreMember(
     val enabled: Boolean = true,
     val todaySalesTotal: Double = 0.0,
     val todayFixedProfitTotal: Double = 0.0,
+    val termsAcceptedVersion: Int = 0,
+    val termsAcceptedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -5818,7 +5844,178 @@ const val MAX_BULK_STORE_BATCH_OPS = 400
 const val STORE_STATS_RETENTION_DAYS = 14
 const val APP_CONFIG_PLANS_DOC = "plans"
 const val APP_CONFIG_MESSAGE_TEMPLATES_DOC = "message_templates"
+const val APP_CONFIG_ISSUER_DOC = "issuer"
+const val APP_CONFIG_TERMS_DOC = "terms"
+const val APP_CONFIG_PAYMENT_INFO_DOC = "payment_info"
 const val PLATFORM_STORE_NOTES_COLLECTION = "platform_store_notes"
+const val PAYMENT_RECEIPT_FOOTER_LEGAL = "Comprobante de pago. No válido como factura."
+const val MERCADOPAGO_FIXED_LINK_NOTICE =
+    "Un enlace de Mercado Pago fijo no cobra un monto automático; el monto lo acuerdan por WhatsApp."
+val STORE_PAYMENT_METHODS = listOf("Transferencia", "Efectivo", "Mercado Pago", "Otro")
+
+@Keep
+@IgnoreExtraProperties
+data class AppContactConfig(
+    val superuserWhatsapp: String = "",
+    val paymentAlias: String = "",
+    val paymentLink: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IssuerConfig(
+    val name: String = "Kazita",
+    val contact: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PaymentInfoConfig(
+    val alias: String = "",
+    val cbuCvu: String = "",
+    val holderName: String = "",
+    val bankName: String = "",
+    val paymentLink: String = "",
+    val showOnBlockedScreen: Boolean = false,
+    val updatedAtMs: Long = 0L
+) {
+    fun hasAnyPaymentDetail(): Boolean =
+        alias.isNotBlank() || cbuCvu.isNotBlank() || holderName.isNotBlank() ||
+            bankName.isNotBlank() || paymentLink.isNotBlank()
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TermsConfig(
+    val version: Int = 1,
+    val title: String = "Términos y condiciones de uso de Kazita",
+    val body: String = defaultTermsBody(),
+    val updatedAtMs: Long = 0L
+) {
+    companion object {
+        const val DEFAULT_TITLE = "Términos y condiciones de uso de Kazita"
+
+        fun defaultTermsBody(): String = buildString {
+            appendLine("AVISO: Este es un texto base que conviene revisar con un profesional antes de usarlo con clientes.")
+            appendLine()
+            appendLine("1. Qué es el servicio")
+            appendLine("Kazita es una herramienta digital para gestionar productos, stock, ventas, clientes, equipo de trabajo, comprobantes y catálogo web de tu tienda desde el celular.")
+            appendLine()
+            appendLine("2. La cuenta y quién es responsable")
+            appendLine("El acceso se realiza mediante tu cuenta de Google. El dueño y los administradores designados son responsables de mantener segura su cuenta, autorizar solo a personas de confianza en su equipo y verificar la exactitud de los datos cargados (precios, stock, descuentos y ventas).")
+            appendLine()
+            appendLine("3. Plan, cupos y vigencia")
+            appendLine("Cada tienda funciona según el plan acordado, que define los cupos máximos de dueños, administradores y vendedores habilitados, y una fecha de vigencia. La renovación extiende la vigencia por el período contratado.")
+            appendLine()
+            appendLine("4. Pagos y bloqueo por falta de pago")
+            appendLine("Los pagos del servicio se acuerdan con el administrador de la plataforma y se respaldan con un recibo no fiscal. Si el plan vence o queda impago, luego del plazo de gracia informado la tienda y su catálogo público pueden pausarse temporalmente sin borrar tus datos hasta regularizar el pago.")
+            appendLine()
+            appendLine("5. Datos y privacidad")
+            appendLine("Tus datos operativos (productos, costos, clientes y ventas) pertenecen a tu tienda y se resguardan bajo control de acceso por rol. Podés consultar más información en la política de privacidad: {{POLITICA_PRIVACIDAD_URL}}.")
+            appendLine()
+            appendLine("6. Uso aceptable")
+            appendLine("No está permitido usar Kazita para publicar contenido ilícito, fraudulento o que vulnere derechos de terceros, ni intentar acceder a información de otras tiendas o eludir los límites del sistema.")
+            appendLine()
+            appendLine("7. Soporte")
+            appendLine("Para consultas técnicas, renovaciones o solicitudes sobre tu cuenta podés comunicarte por los canales oficiales de contacto: {{CONTACTO}}.")
+            appendLine()
+            appendLine("8. Límites de responsabilidad")
+            appendLine("Kazita se ofrece como herramienta de gestión y no reemplaza asesoramiento contable, fiscal ni legal. La plataforma hace esfuerzos razonables para mantener el servicio disponible, pero no se responsabiliza por interrupciones ajenas, errores de carga de usuarios ni pérdidas indirectas.")
+            appendLine()
+            appendLine("9. Cambios en los términos")
+            appendLine("Podemos actualizar estos términos para mejorar el servicio o adecuarnos a cambios normativos. Cuando publiquemos una nueva versión, te pediremos revisarla y aceptarla antes de seguir usando la aplicación.")
+            appendLine()
+            appendLine("10. Ley aplicable")
+            appendLine("Estos términos se rigen por {{LEY_APLICABLE}}.")
+        }.trim()
+
+        fun defaults(): TermsConfig = TermsConfig()
+    }
+}
+
+fun buildPublicTermsUrl(baseUrl: String = KazitaSampleData.effectiveHostingBaseUrl()): String =
+    baseUrl.trim().trimEnd('/') + "/terminos"
+
+fun buildStorePaymentReceiptNumber(paidAtMs: Long, seed: String = ""): String {
+    val safeTime = if (paidAtMs > 0L) paidAtMs else System.currentTimeMillis()
+    val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("America/Argentina/Buenos_Aires")).apply {
+        timeInMillis = safeTime
+    }
+    val yy = (cal.get(java.util.Calendar.YEAR) % 100).toString().padStart(2, '0')
+    val mm = (cal.get(java.util.Calendar.MONTH) + 1).toString().padStart(2, '0')
+    val dd = cal.get(java.util.Calendar.DAY_OF_MONTH).toString().padStart(2, '0')
+    val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    val suffix = if (seed.isNotBlank()) {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+        buildString {
+            for (i in 0 until 4) {
+                val idx = (digest[i].toInt() and 0xFF) % alphabet.length
+                append(alphabet[idx])
+            }
+        }
+    } else {
+        val rnd = java.security.SecureRandom()
+        buildString {
+            repeat(4) { append(alphabet[rnd.nextInt(alphabet.length)]) }
+        }
+    }
+    return "R-$yy$mm$dd-$suffix"
+}
+
+fun buildStorePaymentReceiptWhatsappText(
+    payment: StorePayment,
+    storeNameFallback: String = "",
+    ownerNameFallback: String = "",
+    issuerNameFallback: String = "",
+    issuerContactFallback: String = ""
+): String {
+    val receiptCode = payment.effectiveReceiptNumber()
+    val store = payment.storeName.trim().ifBlank { storeNameFallback.trim().ifBlank { "tu tienda" } }
+    val owner = payment.ownerName.trim().ifBlank { ownerNameFallback.trim() }
+    val greetingName = owner.substringBefore(" ").trim().ifBlank { "hola" }
+    val concept = payment.concept.trim().ifBlank { "Renovación de plan" }
+    val periodStart = formatShortDate(payment.effectivePeriodStartMs())
+    val periodEnd = formatShortDate(payment.effectivePeriodEndMs())
+    val method = payment.paymentMethod.trim()
+    val issuerName = payment.issuerName.trim().ifBlank { issuerNameFallback.trim().ifBlank { "Kazita" } }
+    val issuerContact = payment.issuerContact.trim().ifBlank { issuerContactFallback.trim() }
+    val paidDate = formatShortDate(payment.paidAtMs)
+
+    return buildString {
+        if (greetingName.equals("hola", ignoreCase = true)) {
+            appendLine("¡Hola! Te enviamos el recibo de pago de *$store*.")
+        } else {
+            appendLine("¡Hola $greetingName! Te enviamos el recibo de pago de *$store*.")
+        }
+        appendLine()
+        appendLine("Recibo: *$receiptCode*")
+        appendLine("Concepto: $concept")
+        appendLine("Tienda: $store")
+        if (owner.isNotBlank()) appendLine("Titular / Dueño: $owner")
+        appendLine("Período: $periodStart al $periodEnd (+${payment.days} días)")
+        appendLine("Monto: *${formatCurrency(payment.amount)}*")
+        if (method.isNotBlank()) appendLine("Forma de pago: $method")
+        appendLine("Fecha de pago: $paidDate")
+        if (payment.note.isNotBlank()) appendLine("Nota: ${payment.note.trim()}")
+        appendLine()
+        appendLine("Emisor: $issuerName" + if (issuerContact.isNotBlank()) " · $issuerContact" else "")
+        if (!payment.kazitaBrandHidden) appendLine("Hecho con Kazita")
+        append(PAYMENT_RECEIPT_FOOTER_LEGAL)
+    }.trim()
+}
+
+fun needsTermsAcceptance(
+    role: KazitaRole,
+    publishedVersion: Int,
+    acceptedVersion: Int
+): Boolean {
+    if (role != KazitaRole.OWNER && role != KazitaRole.ADMIN) return false
+    if (publishedVersion <= 0) return false
+    return acceptedVersion < publishedVersion
+}
 
 enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
     ALL("Todas", "all"),
@@ -5829,7 +6026,8 @@ enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
     ARCHIVED("Archivadas", "archived"),
     QUOTA_FULL("Cupo lleno", "quota_full"),
     INACTIVE("Sin actividad", "inactive"),
-    OLD_VERSION("Versión vieja", "old_version")
+    OLD_VERSION("Versión vieja", "old_version"),
+    PENDING_TERMS("Términos pendientes", "pending_terms")
 }
 
 enum class SuperuserStoreSort(val label: String) {
@@ -6080,13 +6278,13 @@ data class SuperuserMessageTemplatesConfig(
             SuperuserMessageTemplateKey.WELCOME ->
                 "¡Hola {dueno}! Ya quedó lista tu tienda *{tienda}* en Kazita (código {codigo}). Descargá la app acá: {enlace} y entrá con tu Google. Cualquier duda me escribís."
             SuperuserMessageTemplateKey.PAYMENT_REMINDER ->
-                "¡Hola {dueno}! Te escribo por la renovación de *{tienda}* en Kazita (vence {fecha}, monto {monto}). ¿Coordinamos el pago así sigue activa sin cortes?"
+                "¡Hola {dueno}! Te escribo por la renovación de *{tienda}* en Kazita (vence {fecha}, monto {monto}). Podés abonar con Alias: {alias} · CBU/CVU: {cbu} · Titular: {titular} · Link: {linkpago}. ¿Coordinamos el pago así sigue activa sin cortes?"
             SuperuserMessageTemplateKey.EXPIRING_SOON ->
-                "¡Hola {dueno}! Te aviso que tu tienda *{tienda}* vence el {fecha}. Si querés renovarla antes de que se corte, avisame por acá."
+                "¡Hola {dueno}! Te aviso que tu tienda *{tienda}* vence el {fecha}. Si querés renovarla antes de que se corte, podés transferir a Alias: {alias} · CBU/CVU: {cbu} · Titular: {titular} · Link: {linkpago} y avisarme por acá."
             SuperuserMessageTemplateKey.NEW_VERSION ->
                 "¡Hola {dueno}! Hay una nueva versión de Kazita para *{tienda}* con mejoras importantes. Descargala acá: {enlace} (se instala encima y no perdés nada)."
             SuperuserMessageTemplateKey.PAYMENT_BLOCKED ->
-                "¡Hola {dueno}! Tu tienda *{tienda}* quedó pausada por pago pendiente desde el {fecha} (monto {monto}). Avisame cuando quieras reactivarla."
+                "¡Hola {dueno}! Tu tienda *{tienda}* quedó pausada por pago pendiente desde el {fecha} (monto {monto}). Para reactivarla podés abonar con Alias: {alias} · CBU/CVU: {cbu} · Titular: {titular} · Link: {linkpago} y enviarme el comprobante."
         }
 
         fun defaults(): SuperuserMessageTemplatesConfig = SuperuserMessageTemplatesConfig()
@@ -6100,7 +6298,11 @@ fun renderSuperuserMessageTemplate(
     fecha: String = "",
     monto: String = "",
     enlace: String = KazitaSampleData.effectiveHostingBaseUrl(),
-    codigo: String = ""
+    codigo: String = "",
+    alias: String = "",
+    cbu: String = "",
+    titular: String = "",
+    linkpago: String = ""
 ): String {
     val safeDueno = dueno.trim().ifBlank { "equipo" }
     val safeTienda = tienda.trim().ifBlank { "Kazita" }
@@ -6108,6 +6310,10 @@ fun renderSuperuserMessageTemplate(
     val safeMonto = monto.trim().ifBlank { "a confirmar" }
     val safeEnlace = enlace.trim().ifBlank { KazitaSampleData.effectiveHostingBaseUrl() }
     val safeCodigo = codigo.trim()
+    val safeAlias = alias.trim()
+    val safeCbu = cbu.trim()
+    val safeTitular = titular.trim()
+    val safeLinkPago = linkpago.trim()
     return templateText
         .replace("{dueno}", safeDueno)
         .replace("{tienda}", safeTienda)
@@ -6115,6 +6321,10 @@ fun renderSuperuserMessageTemplate(
         .replace("{monto}", safeMonto)
         .replace("{enlace}", safeEnlace)
         .replace("{codigo}", safeCodigo)
+        .replace("{alias}", safeAlias)
+        .replace("{cbu}", safeCbu)
+        .replace("{titular}", safeTitular)
+        .replace("{linkpago}", safeLinkPago)
         .replace(Regex(" {2,}"), " ")
         .trim()
 }
@@ -6323,7 +6533,9 @@ fun filterAndSortSuperuserStores(
     statsByStore: Map<String, StoreStatsSummary>,
     notesByStore: Map<String, SuperuserStoreNote>,
     latestVersionCode: Int,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    managersByStore: Map<String, List<StoreMember>> = emptyMap(),
+    publishedTermsVersion: Int = 0
 ): List<StoreSummary> {
     val q = query.trim().lowercase()
     return stores
@@ -6350,6 +6562,13 @@ fun filterAndSortSuperuserStores(
                 SuperuserStoreFilter.QUOTA_FULL -> store.isAnyQuotaFull()
                 SuperuserStoreFilter.INACTIVE -> stats != null && stats.isInactiveSince(7, store.createdAtMs, nowMs)
                 SuperuserStoreFilter.OLD_VERSION -> stats != null && stats.hasOutdatedMembers(latestVersionCode)
+                SuperuserStoreFilter.PENDING_TERMS -> if (publishedTermsVersion <= 0) {
+                    false
+                } else {
+                    val managers = managersByStore[store.id].orEmpty()
+                        .filter { it.active && (it.role == StoreMemberRole.OWNER || it.role == StoreMemberRole.ADMIN) }
+                    managers.isEmpty() || managers.any { it.termsAcceptedVersion < publishedTermsVersion }
+                }
             }
             matchesQuery && matchesFilter
         }

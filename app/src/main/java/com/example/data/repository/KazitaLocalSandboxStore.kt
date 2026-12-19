@@ -61,9 +61,12 @@ import com.example.data.model.StorePayment
 import com.example.data.model.StorePlanTemplate
 import com.example.data.model.StoreStatsSummary
 import com.example.data.model.StoreSummary
+import com.example.data.model.IssuerConfig
+import com.example.data.model.PaymentInfoConfig
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.TermsConfig
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.first
@@ -467,6 +470,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("enabled", m.enabled)
                     put("todaySalesTotal", m.todaySalesTotal)
                     put("todayFixedProfitTotal", m.todayFixedProfitTotal)
+                    put("termsAcceptedVersion", m.termsAcceptedVersion)
+                    put("termsAcceptedAtMs", m.termsAcceptedAtMs)
                 })
             }
         })
@@ -696,6 +701,16 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("note", p.note)
                     put("recordedByUid", p.recordedByUid)
                     put("recordedByEmail", p.recordedByEmail)
+                    put("receiptNumber", p.receiptNumber)
+                    put("storeName", p.storeName)
+                    put("ownerName", p.ownerName)
+                    put("concept", p.concept)
+                    put("periodStartMs", p.periodStartMs)
+                    put("periodEndMs", p.periodEndMs)
+                    put("paymentMethod", p.paymentMethod)
+                    put("issuerName", p.issuerName)
+                    put("issuerContact", p.issuerContact)
+                    put("kazitaBrandHidden", p.kazitaBrandHidden)
                 })
             }
         })
@@ -993,7 +1008,9 @@ class KazitaLocalSandboxStore(context: Context) {
                 active = o.optBoolean("active", true),
                 enabled = o.optBoolean("enabled", true),
                 todaySalesTotal = o.optDouble("todaySalesTotal", 0.0),
-                todayFixedProfitTotal = o.optDouble("todayFixedProfitTotal", 0.0)
+                todayFixedProfitTotal = o.optDouble("todayFixedProfitTotal", 0.0),
+                termsAcceptedVersion = o.optInt("termsAcceptedVersion", 0),
+                termsAcceptedAtMs = o.optLong("termsAcceptedAtMs", 0L)
             )
         }
 
@@ -1249,7 +1266,17 @@ class KazitaLocalSandboxStore(context: Context) {
                 newExpiresAtMs = o.optLong("newExpiresAtMs", 0L),
                 note = o.optString("note", ""),
                 recordedByUid = o.optString("recordedByUid", ""),
-                recordedByEmail = o.optString("recordedByEmail", "")
+                recordedByEmail = o.optString("recordedByEmail", ""),
+                receiptNumber = o.optString("receiptNumber", ""),
+                storeName = o.optString("storeName", ""),
+                ownerName = o.optString("ownerName", ""),
+                concept = o.optString("concept", "Renovación de plan").ifBlank { "Renovación de plan" },
+                periodStartMs = o.optLong("periodStartMs", 0L),
+                periodEndMs = o.optLong("periodEndMs", 0L),
+                paymentMethod = o.optString("paymentMethod", ""),
+                issuerName = o.optString("issuerName", ""),
+                issuerContact = o.optString("issuerContact", ""),
+                kazitaBrandHidden = o.optBoolean("kazitaBrandHidden", false)
             )
         }
 
@@ -1829,6 +1856,80 @@ class KazitaLocalSandboxStore(context: Context) {
             put("updatedAtMs", config.updatedAtMs)
         }
         prefs.edit().putString("superuser_message_templates_cache_json", obj.toString()).apply()
+    }
+
+    fun loadIssuerConfig(): IssuerConfig {
+        val raw = prefs.getString("issuer_config_cache_json", null) ?: return IssuerConfig()
+        return runCatching {
+            val o = JSONObject(raw)
+            IssuerConfig(
+                name = o.optString("name", "Kazita").ifBlank { "Kazita" },
+                contact = o.optString("contact", ""),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrElse { IssuerConfig() }
+    }
+
+    fun saveIssuerConfig(config: IssuerConfig) {
+        val obj = JSONObject().apply {
+            put("name", config.name)
+            put("contact", config.contact)
+            put("updatedAtMs", config.updatedAtMs)
+        }
+        prefs.edit().putString("issuer_config_cache_json", obj.toString()).apply()
+    }
+
+    fun loadTermsConfig(): TermsConfig {
+        val raw = prefs.getString("terms_config_cache_json", null) ?: return TermsConfig.defaults()
+        return runCatching {
+            val o = JSONObject(raw)
+            val defaults = TermsConfig.defaults()
+            TermsConfig(
+                version = o.optInt("version", defaults.version).coerceAtLeast(1),
+                title = o.optString("title", defaults.title).ifBlank { defaults.title },
+                body = o.optString("body", defaults.body).ifBlank { defaults.body },
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrElse { TermsConfig.defaults() }
+    }
+
+    fun saveTermsConfig(config: TermsConfig) {
+        val obj = JSONObject().apply {
+            put("version", config.version)
+            put("title", config.title)
+            put("body", config.body)
+            put("updatedAtMs", config.updatedAtMs)
+        }
+        prefs.edit().putString("terms_config_cache_json", obj.toString()).apply()
+    }
+
+    fun loadPaymentInfoConfig(): PaymentInfoConfig {
+        val raw = prefs.getString("payment_info_cache_json", null) ?: return PaymentInfoConfig()
+        return runCatching {
+            val o = JSONObject(raw)
+            PaymentInfoConfig(
+                alias = o.optString("alias", ""),
+                cbuCvu = o.optString("cbuCvu", ""),
+                holderName = o.optString("holderName", ""),
+                bankName = o.optString("bankName", ""),
+                paymentLink = o.optString("paymentLink", ""),
+                showOnBlockedScreen = o.optBoolean("showOnBlockedScreen", false),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrElse { PaymentInfoConfig() }
+    }
+
+    fun savePaymentInfoConfig(config: PaymentInfoConfig) {
+        val obj = JSONObject().apply {
+            put("alias", config.alias)
+            put("cbuCvu", config.cbuCvu)
+            put("holderName", config.holderName)
+            put("bankName", config.bankName)
+            put("paymentLink", config.paymentLink)
+            put("showOnBlockedScreen", config.showOnBlockedScreen)
+            put("updatedAtMs", config.updatedAtMs)
+        }
+        prefs.edit().putString("payment_info_cache_json", obj.toString()).apply()
     }
 }
 

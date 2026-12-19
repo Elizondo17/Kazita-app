@@ -127,7 +127,12 @@ import com.example.data.model.SuperuserAlertItem
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.SuperuserMessageTemplateKey
 import com.example.data.model.SuperuserMessageTemplatesConfig
+import com.example.data.model.IssuerConfig
+import com.example.data.model.PaymentInfoConfig
 import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.TermsConfig
+import com.example.data.model.buildStorePaymentReceiptNumber
+import com.example.data.model.needsTermsAcceptance
 import com.example.data.model.ORDER_SOURCE_WHATSAPP
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.WhatsappDuplicateMatch
@@ -395,6 +400,24 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _messageTemplates = MutableStateFlow(localStore.loadSuperuserMessageTemplates())
     val messageTemplates: StateFlow<SuperuserMessageTemplatesConfig> = _messageTemplates.asStateFlow()
 
+    private val _issuerConfig = MutableStateFlow(localStore.loadIssuerConfig())
+    val issuerConfig: StateFlow<IssuerConfig> = _issuerConfig.asStateFlow()
+
+    private val _publishedTermsConfig = MutableStateFlow<TermsConfig?>(null)
+    val publishedTermsConfig: StateFlow<TermsConfig?> = _publishedTermsConfig.asStateFlow()
+
+    private val _termsConfig = MutableStateFlow(localStore.loadTermsConfig())
+    val termsConfig: StateFlow<TermsConfig> = _termsConfig.asStateFlow()
+
+    private val _paymentInfoConfig = MutableStateFlow(localStore.loadPaymentInfoConfig())
+    val paymentInfoConfig: StateFlow<PaymentInfoConfig> = _paymentInfoConfig.asStateFlow()
+
+    private val _publicContactPaymentAlias = MutableStateFlow("")
+    val publicContactPaymentAlias: StateFlow<String> = _publicContactPaymentAlias.asStateFlow()
+
+    private val _publicContactPaymentLink = MutableStateFlow("")
+    val publicContactPaymentLink: StateFlow<String> = _publicContactPaymentLink.asStateFlow()
+
     private val _isRefreshingStoreStats = MutableStateFlow(false)
     val isRefreshingStoreStats: StateFlow<Boolean> = _isRefreshingStoreStats.asStateFlow()
 
@@ -642,12 +665,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     val storePaymentsByStore: StateFlow<Map<String, List<StorePayment>>> =
         combine(_storePayments, _sessionUser) { payments, user ->
-            if (user?.role == KazitaRole.SUPERUSER) {
-                payments.groupBy { it.storeId }.mapValues { (_, list) ->
-                    list.sortedByDescending { it.paidAtMs }
+            when {
+                user == null -> emptyMap()
+                user.role == KazitaRole.SUPERUSER -> {
+                    payments.groupBy { it.storeId }.mapValues { (_, list) ->
+                        list.sortedByDescending { it.paidAtMs }
+                    }
                 }
-            } else {
-                emptyMap()
+                user.role.isStoreManager && user.activeStoreId.isNotBlank() -> {
+                    val ownPayments = payments
+                        .filter { it.storeId == user.activeStoreId }
+                        .sortedByDescending { it.paidAtMs }
+                    if (ownPayments.isEmpty()) emptyMap() else mapOf(user.activeStoreId to ownPayments)
+                }
+                else -> emptyMap()
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -660,6 +691,42 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 emptyMap()
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val superuserManagersByStore: StateFlow<Map<String, List<StoreMember>>> =
+        combine(_members, _sessionUser) { members, user ->
+            if (user?.role == KazitaRole.SUPERUSER) {
+                members.filter { it.role == StoreMemberRole.OWNER || it.role == StoreMemberRole.ADMIN }
+                    .groupBy { it.storeId }
+            } else {
+                emptyMap()
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val requiresTermsAcceptance: StateFlow<Boolean> =
+        combine(_sessionUser, _members, _publishedTermsConfig) { user, members, publishedTerms ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || publishedTerms == null) {
+                false
+            } else if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN) {
+                false
+            } else {
+                val emailNorm = normalizeGoogleEmail(user.email)
+                val myMember = members.firstOrNull { m ->
+                    m.storeId == user.activeStoreId && (
+                        (user.uid.isNotBlank() && m.uid == user.uid) ||
+                            (emailNorm.isNotBlank() && normalizeGoogleEmail(m.email) == emailNorm)
+                        )
+                }
+                if (myMember == null) {
+                    false
+                } else {
+                    needsTermsAcceptance(
+                        role = user.role,
+                        publishedVersion = publishedTerms.version,
+                        acceptedVersion = myMember.termsAcceptedVersion
+                    )
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
         combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
@@ -2149,13 +2216,47 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
 
-            // 0b. Teléfono de WhatsApp del superusuario (app_config/contact) legible por usuarios con sesión iniciada
+            // 0b. Contacto global de soporte + vista previa pública de cobro (app_config/contact)
             launch {
-                val initialWa = runCatching { cloudRepo.fetchSuperuserWhatsapp() }.getOrDefault("")
-                _superuserWhatsapp.value = initialWa
-                cloudRepo.observeSuperuserWhatsapp()
+                val initialContact = runCatching { cloudRepo.fetchAppContactConfig() }.getOrDefault(
+                    com.example.data.model.AppContactConfig()
+                )
+                _superuserWhatsapp.value = initialContact.superuserWhatsapp
+                _publicContactPaymentAlias.value = initialContact.paymentAlias
+                _publicContactPaymentLink.value = initialContact.paymentLink
+                cloudRepo.observeAppContactConfig()
                     .catch { }
-                    .collect { wa -> _superuserWhatsapp.value = wa }
+                    .collect { cfg ->
+                        _superuserWhatsapp.value = cfg.superuserWhatsapp
+                        _publicContactPaymentAlias.value = cfg.paymentAlias
+                        _publicContactPaymentLink.value = cfg.paymentLink
+                    }
+            }
+
+            // 0c. Términos y condiciones vigentes (app_config/terms, lectura pública) y datos del emisor
+            launch {
+                cloudRepo.fetchTermsConfig().onSuccess { remoteTerms ->
+                    _publishedTermsConfig.value = remoteTerms
+                    if (remoteTerms != null) {
+                        _termsConfig.value = remoteTerms
+                        localStore.saveTermsConfig(remoteTerms)
+                    }
+                }
+                cloudRepo.observeTermsConfig()
+                    .catch { }
+                    .collect { remoteTerms ->
+                        _publishedTermsConfig.value = remoteTerms
+                        if (remoteTerms != null) {
+                            _termsConfig.value = remoteTerms
+                            localStore.saveTermsConfig(remoteTerms)
+                        }
+                    }
+            }
+            launch {
+                cloudRepo.fetchIssuerConfig().onSuccess { issuer ->
+                    _issuerConfig.value = issuer
+                    localStore.saveIssuerConfig(issuer)
+                }
             }
 
             // 1. App announcements (Phase 4) + team notifications for everyone (plan Spark: en vivo sin Cloud Functions)
@@ -2241,6 +2342,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     cloudRepo.fetchMessageTemplates().onSuccess { loadedTemplates ->
                         _messageTemplates.value = loadedTemplates
                         localStore.saveSuperuserMessageTemplates(loadedTemplates)
+                    }
+                }
+                launch {
+                    cloudRepo.fetchPaymentInfoConfig().onSuccess { loadedPaymentInfo ->
+                        _paymentInfoConfig.value = loadedPaymentInfo
+                        localStore.savePaymentInfoConfig(loadedPaymentInfo)
                     }
                 }
             } else {
@@ -3611,7 +3718,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         amount: Double,
         paidAtMs: Long,
         days: Int,
-        note: String = ""
+        note: String = "",
+        paymentMethod: String = "Transferencia",
+        concept: String = "Renovación de plan",
+        onReceiptCreated: ((StorePayment) -> Unit)? = null
     ): Boolean {
         val user = _sessionUser.value
         if (user == null || user.role != KazitaRole.SUPERUSER) {
@@ -3626,18 +3736,36 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         val nowMs = System.currentTimeMillis()
         val safeDays = days.coerceIn(1, 3650)
+        val cleanPaidAtMs = paidAtMs.coerceAtLeast(0L)
         val newExpiresAtMs = calculateRenewalExpiresAtMs(current.expiresAtMs, safeDays, nowMs)
+        val periodStartMs = if (current.expiresAtMs > nowMs) current.expiresAtMs else cleanPaidAtMs
         val cleanNote = note.trim().take(300)
+        val cleanMethod = paymentMethod.trim().ifBlank { "Transferencia" }.take(60)
+        val cleanConcept = concept.trim().ifBlank { "Renovación de plan" }.take(120)
+        val receiptNum = buildStorePaymentReceiptNumber(cleanPaidAtMs)
+        val issuer = _issuerConfig.value
+        val cleanIssuerName = issuer.name.trim().ifBlank { "Kazita" }.take(120)
+        val cleanIssuerContact = issuer.contact.trim().take(200)
         val localPayment = StorePayment(
             id = "pay_${nowMs}_${UUID.randomUUID().toString().take(8)}",
             storeId = storeId,
             amount = amount.coerceAtLeast(0.0),
-            paidAtMs = paidAtMs.coerceAtLeast(0L),
+            paidAtMs = cleanPaidAtMs,
             days = safeDays,
             newExpiresAtMs = newExpiresAtMs,
             note = cleanNote,
             recordedByUid = user.uid,
-            recordedByEmail = user.email
+            recordedByEmail = user.email,
+            receiptNumber = receiptNum,
+            storeName = current.name.trim().take(120),
+            ownerName = current.ownerName.trim().take(120),
+            concept = cleanConcept,
+            periodStartMs = periodStartMs,
+            periodEndMs = newExpiresAtMs,
+            paymentMethod = cleanMethod,
+            issuerName = cleanIssuerName,
+            issuerContact = cleanIssuerContact,
+            kazitaBrandHidden = current.kazitaBrandHidden
         )
         val updated = current.copy(
             active = true,
@@ -3645,7 +3773,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             blockedAtMs = 0L,
             blockMessage = "",
             expiresAtMs = newExpiresAtMs,
-            lastPaymentAtMs = paidAtMs.coerceAtLeast(0L),
+            lastPaymentAtMs = cleanPaidAtMs,
             lastPaymentAmount = amount.coerceAtLeast(0.0),
             expiryNotice5dSentForMs = 0L,
             expiryNotice3dSentForMs = 0L,
@@ -3655,23 +3783,31 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _stores.value = _stores.value.map { if (it.id == storeId) updated else it }
         _storePayments.value = listOf(localPayment) + previousPayments
         persistLocal()
-        _actionFeedback.value = "Pago registrado en '${updated.name}' (+${safeDays}d)."
+        _actionFeedback.value = "Pago registrado en '${updated.name}' (+${safeDays}d) · Recibo $receiptNum."
 
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
                 val res = cloudRepo.registerStorePaymentAtomic(
                     store = current,
                     amount = amount.coerceAtLeast(0.0),
-                    paidAtMs = paidAtMs.coerceAtLeast(0L),
+                    paidAtMs = cleanPaidAtMs,
                     days = safeDays,
                     note = cleanNote,
-                    newExpiresAtMs = newExpiresAtMs
+                    newExpiresAtMs = newExpiresAtMs,
+                    receiptNumber = receiptNum,
+                    concept = cleanConcept,
+                    periodStartMs = periodStartMs,
+                    periodEndMs = newExpiresAtMs,
+                    paymentMethod = cleanMethod,
+                    issuerName = cleanIssuerName,
+                    issuerContact = cleanIssuerContact
                 )
                 res.onSuccess { remotePayment ->
                     _storePayments.value = (listOf(remotePayment) + _storePayments.value.filterNot {
                         it.id == localPayment.id || it.id == remotePayment.id
                     }).sortedByDescending { it.paidAtMs }
                     persistLocal()
+                    onReceiptCreated?.invoke(remotePayment)
                 }.onFailure { err ->
                     _stores.value = _stores.value.map { if (it.id == storeId) current else it }
                     _storePayments.value = previousPayments
@@ -3683,15 +3819,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             emitPlatformAudit(
                 "PAYMENT_RECORDED",
                 storeId,
-                "Pago registrado en ${updated.name}: ${safeDays}d (${formatCurrency(amount)})."
+                "Pago $receiptNum registrado en ${updated.name}: ${safeDays}d (${formatCurrency(amount)})."
             )
+            onReceiptCreated?.invoke(localPayment)
         }
         return true
     }
 
     fun loadPaymentsForStore(storeId: String) {
         val user = _sessionUser.value ?: return
-        if (user.role != KazitaRole.SUPERUSER || !user.isCloudAuthenticated || storeId.isBlank()) return
+        val allowed = user.role == KazitaRole.SUPERUSER ||
+            (user.role.isStoreManager && user.activeStoreId == storeId)
+        if (!allowed || !user.isCloudAuthenticated || storeId.isBlank()) return
         viewModelScope.launch {
             cloudRepo.fetchStorePaymentsOnce(storeId).onSuccess { remoteList ->
                 val otherStores = _storePayments.value.filterNot { it.storeId == storeId }
@@ -3730,17 +3869,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val canUseLocalDirectly = hasValidWhatsappNumber(primaryLocalPhone) ||
             session?.isCloudAuthenticated != true ||
             (cleanPrimaryEmail.isBlank() && hasValidWhatsappNumber(fallbackLocalPhone))
+        val message = buildRenderedWhatsappMessageForStore(
+            store = store,
+            templateKey = SuperuserMessageTemplateKey.PAYMENT_REMINDER
+        )
         if (canUseLocalDirectly) {
             val resolvedLocal = primaryLocalPhone.ifBlank { fallbackLocalPhone }
-            onReady(
-                buildPaymentReminderWhatsappUrl(
-                    ownerPhone = resolvedLocal,
-                    ownerName = store.ownerName,
-                    storeName = store.name,
-                    expiresAtMs = store.expiresAtMs,
-                    ownerEmailFallback = store.ownerEmail
-                )
-            )
+            onReady(buildWhatsappUrlForMessage(resolvedLocal, message))
             return
         }
         viewModelScope.launch {
@@ -3748,15 +3883,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 storeId = store.id,
                 preferredOwnerEmail = store.ownerEmail
             ).ifBlank { fallbackLocalPhone }
-            onReady(
-                buildPaymentReminderWhatsappUrl(
-                    ownerPhone = remotePhone,
-                    ownerName = store.ownerName,
-                    storeName = store.name,
-                    expiresAtMs = store.expiresAtMs,
-                    ownerEmailFallback = store.ownerEmail
-                )
-            )
+            onReady(buildWhatsappUrlForMessage(remotePhone, message))
         }
     }
 
@@ -5394,16 +5521,77 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return
         if (user.role != KazitaRole.SUPERUSER || !user.isCloudAuthenticated || storeId.isBlank()) return
         viewModelScope.launch {
-            cloudRepo.fetchStoreOwners(storeId).onSuccess { remoteOwners ->
-                if (remoteOwners.isNotEmpty()) {
+            cloudRepo.fetchStoreManagers(storeId).onSuccess { remoteManagers ->
+                if (remoteManagers.isNotEmpty()) {
                     val others = _members.value.filterNot {
-                        it.storeId == storeId && it.role == StoreMemberRole.OWNER
+                        it.storeId == storeId && (it.role == StoreMemberRole.OWNER || it.role == StoreMemberRole.ADMIN)
                     }
-                    _members.value = others + remoteOwners
+                    _members.value = others + remoteManagers
                     persistLocal()
                 }
             }
         }
+    }
+
+    fun loadAllStoresManagersForSuperuser() {
+        val user = _sessionUser.value ?: return
+        if (user.role != KazitaRole.SUPERUSER || !user.isCloudAuthenticated) return
+        val ids = _stores.value.map { it.id }.filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val merged = _members.value.toMutableList()
+            ids.forEach { storeId ->
+                cloudRepo.fetchStoreManagers(storeId).onSuccess { remoteManagers ->
+                    if (remoteManagers.isNotEmpty()) {
+                        merged.removeAll {
+                            it.storeId == storeId && (it.role == StoreMemberRole.OWNER || it.role == StoreMemberRole.ADMIN)
+                        }
+                        merged.addAll(remoteManagers)
+                    }
+                }
+            }
+            _members.value = merged
+            persistLocal()
+        }
+    }
+
+    fun acceptCurrentTerms(): Boolean {
+        val user = _sessionUser.value ?: return false
+        val published = _publishedTermsConfig.value ?: return false
+        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN) return false
+        val emailNorm = normalizeGoogleEmail(user.email)
+        val myMember = _members.value.firstOrNull { m ->
+            m.storeId == user.activeStoreId && (
+                (user.uid.isNotBlank() && m.uid == user.uid) ||
+                    (emailNorm.isNotBlank() && normalizeGoogleEmail(m.email) == emailNorm)
+                )
+        } ?: return false
+        val nowMs = System.currentTimeMillis()
+        val prevMembers = _members.value
+        val updatedMember = myMember.copy(
+            termsAcceptedVersion = published.version,
+            termsAcceptedAtMs = nowMs
+        )
+        _members.value = prevMembers.map { if (it.id == myMember.id && it.storeId == myMember.storeId) updatedMember else it }
+        persistLocal()
+        _actionFeedback.value = "Términos aceptados (versión ${published.version})."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.acceptTermsOnOwnMemberDoc(
+                    storeId = myMember.storeId,
+                    memberId = myMember.id,
+                    version = published.version,
+                    acceptedAtMs = nowMs
+                )
+                if (res.isFailure) {
+                    _members.value = prevMembers
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu aceptación."
+                }
+            }
+        }
+        return true
     }
 
     fun setPrimaryStoreOwner(
@@ -10439,6 +10627,103 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         saveMessageTemplates(SuperuserMessageTemplatesConfig.defaults())
     }
 
+    fun saveIssuerConfig(name: String, contact: String) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) return
+        val prev = _issuerConfig.value
+        val clean = IssuerConfig(
+            name = name.trim().ifBlank { "Kazita" }.take(120),
+            contact = contact.trim().take(200),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _issuerConfig.value = clean
+        localStore.saveIssuerConfig(clean)
+        _actionFeedback.value = "Datos del emisor guardados."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveIssuerConfig(clean)
+                if (res.isFailure) {
+                    _issuerConfig.value = prev
+                    localStore.saveIssuerConfig(prev)
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando datos del emisor."
+                }
+            }
+        }
+    }
+
+    fun publishNewTermsVersion(title: String, body: String) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) return
+        val prevPublished = _publishedTermsConfig.value
+        val prevDraft = _termsConfig.value
+        val nextVersion = ((prevPublished?.version ?: 0) + 1).coerceAtLeast(1)
+        val clean = TermsConfig(
+            version = nextVersion,
+            title = title.trim().ifBlank { TermsConfig.DEFAULT_TITLE }.take(160),
+            body = body.trim().ifBlank { TermsConfig.defaultTermsBody() }.take(20000),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _publishedTermsConfig.value = clean
+        _termsConfig.value = clean
+        localStore.saveTermsConfig(clean)
+        emitPlatformAudit("TERMS_PUBLISHED", "terms", "Términos publicados en versión $nextVersion.")
+        _actionFeedback.value = "Términos y condiciones publicados (versión $nextVersion)."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveTermsConfig(clean)
+                if (res.isFailure) {
+                    _publishedTermsConfig.value = prevPublished
+                    _termsConfig.value = prevDraft
+                    localStore.saveTermsConfig(prevDraft)
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error publicando términos."
+                }
+            }
+        }
+    }
+
+    fun savePaymentInfoConfig(config: PaymentInfoConfig) {
+        val user = _sessionUser.value
+        if (user == null || user.role != KazitaRole.SUPERUSER) return
+        val cleanLink = config.paymentLink.trim().take(500)
+        if (cleanLink.isNotBlank() && !cleanLink.startsWith("https://")) {
+            _actionFeedback.value = "El enlace de pago debe empezar con https://"
+            return
+        }
+        val prev = _paymentInfoConfig.value
+        val prevAlias = _publicContactPaymentAlias.value
+        val prevLink = _publicContactPaymentLink.value
+        val clean = PaymentInfoConfig(
+            alias = config.alias.trim().take(120),
+            cbuCvu = config.cbuCvu.trim().take(60),
+            holderName = config.holderName.trim().take(120),
+            bankName = config.bankName.trim().take(120),
+            paymentLink = cleanLink,
+            showOnBlockedScreen = config.showOnBlockedScreen,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _paymentInfoConfig.value = clean
+        _publicContactPaymentAlias.value = if (clean.showOnBlockedScreen) clean.alias else ""
+        _publicContactPaymentLink.value = if (clean.showOnBlockedScreen) clean.paymentLink else ""
+        localStore.savePaymentInfoConfig(clean)
+        emitPlatformAudit("PAYMENT_INFO_UPDATED", "payment_info", "Datos de cobro actualizados.")
+        _actionFeedback.value = "Datos de cobro guardados."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePaymentInfoConfig(
+                    config = clean,
+                    superuserWhatsappForContactSync = _superuserWhatsapp.value
+                )
+                if (res.isFailure) {
+                    _paymentInfoConfig.value = prev
+                    _publicContactPaymentAlias.value = prevAlias
+                    _publicContactPaymentLink.value = prevLink
+                    localStore.savePaymentInfoConfig(prev)
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando datos de cobro."
+                }
+            }
+        }
+    }
+
     fun buildRenderedWhatsappMessageForStore(
         store: StoreSummary,
         templateKey: SuperuserMessageTemplateKey,
@@ -10447,6 +10732,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         customMonto: String = ""
     ): String {
         val note = _storeNotesByStore.value[store.id]
+        val payInfo = _paymentInfoConfig.value
         val templateText = customTemplateText ?: _messageTemplates.value.textFor(templateKey)
         val rawOwner = note?.contactName?.takeIf { it.isNotBlank() }
             ?: store.ownerName.takeIf { it.isNotBlank() }
@@ -10465,7 +10751,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             fecha = fechaStr,
             monto = montoStr,
             enlace = KazitaSampleData.effectiveHostingBaseUrl(),
-            codigo = store.effectiveStoreCode()
+            codigo = store.effectiveStoreCode(),
+            alias = payInfo.alias,
+            cbu = payInfo.cbuCvu,
+            titular = payInfo.holderName,
+            linkpago = payInfo.paymentLink
         )
     }
 

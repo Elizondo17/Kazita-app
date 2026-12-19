@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -52,6 +54,10 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material.icons.filled.Star
@@ -108,6 +114,7 @@ import com.example.data.model.StoreMemberRole
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.buildTeamInviteWhatsappMessage
 import com.example.data.model.buildTeamInviteWhatsappUrl
+import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.isValidEditableMemberName
@@ -1455,49 +1462,217 @@ fun StoreSettingsScreen(
         if (isAdmin) {
             item {
                 val remainingDays = currentStore.remainingDaysAt()
+                val storePaymentsMap by viewModel.storePaymentsByStore.collectAsState()
+                val issuerCfg by viewModel.issuerConfig.collectAsState()
+                val ownStorePayments = storePaymentsMap[currentStore.id].orEmpty()
+                var paymentsExpanded by rememberSaveable(currentStore.id) { mutableStateOf(false) }
+
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = brand.surface),
                     border = BorderStroke(1.dp, brand.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(brand.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = brand.primaryContent
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Plan y Vencimiento de Tienda",
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    text = if (remainingDays == null) {
+                                        "Plan activo sin vencimiento"
+                                    } else {
+                                        "Vence: ${formatShortDate(currentStore.expiresAtMs)} ($remainingDays días restantes)"
+                                    },
+                                    color = if (remainingDays != null && remainingDays <= 5L) brand.accent else brand.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val next = !paymentsExpanded
+                                paymentsExpanded = next
+                                if (next) viewModel.loadPaymentsForStore(currentStore.id)
+                            },
+                            border = BorderStroke(1.dp, brand.border),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(brand.primary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("plan_payments_toggle_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CalendarMonth,
+                                imageVector = Icons.Default.ReceiptLong,
                                 contentDescription = null,
-                                tint = brand.primaryContent
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(18.dp)
                             )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Plan y Vencimiento de Tienda",
+                                text = stringResource(R.string.plan_payments_section_title) +
+                                    if (ownStorePayments.isNotEmpty()) " (${ownStorePayments.size})" else "",
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = if (remainingDays == null) {
-                                    "Plan activo sin vencimiento"
-                                } else {
-                                    "Vence: ${formatShortDate(currentStore.expiresAtMs)} ($remainingDays días restantes)"
-                                },
-                                color = if (remainingDays != null && remainingDays <= 5L) brand.accent else brand.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Icon(
+                                imageVector = if (paymentsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = brand.textSecondary
                             )
+                        }
+
+                        if (paymentsExpanded) {
+                            if (ownStorePayments.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.plan_payments_empty),
+                                    color = brand.textMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.testTag("plan_payments_empty_text")
+                                )
+                            } else {
+                                ownStorePayments.forEachIndexed { idx, pay ->
+                                    Surface(
+                                        color = brand.surfaceVariant,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, brand.border.copy(alpha = 0.7f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("plan_payment_receipt_row_${pay.id}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = pay.effectiveReceiptNumber(),
+                                                    color = brand.primaryContent,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 12.5.sp
+                                                )
+                                                Text(
+                                                    text = formatCurrency(pay.amount),
+                                                    color = brand.positiveGreen,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 13.5.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = "${pay.concept.ifBlank { "Renovación de plan" }} · ${formatShortDate(pay.effectivePeriodStartMs())} al ${formatShortDate(pay.effectivePeriodEndMs())}",
+                                                color = brand.textPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Pago: ${formatShortDate(pay.paidAtMs)}" +
+                                                    (if (pay.paymentMethod.isNotBlank()) " · ${pay.paymentMethod}" else "") +
+                                                    (if (pay.note.isNotBlank()) " · ${pay.note}" else ""),
+                                                color = brand.textMuted,
+                                                fontSize = 11.sp
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        com.example.util.SaleReceiptGenerator.shareStorePaymentReceiptWhatsappText(
+                                                            context = context,
+                                                            payment = pay,
+                                                            storeNameFallback = currentStore.name,
+                                                            ownerNameFallback = currentStore.ownerName,
+                                                            issuerNameFallback = issuerCfg.name,
+                                                            issuerContactFallback = issuerCfg.contact
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("plan_payment_share_wa_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.payment_receipt_share_whatsapp), color = WhatsAppGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        val pdf = com.example.util.SaleReceiptGenerator.generateStorePaymentReceiptPdf(
+                                                            context = context,
+                                                            payment = pay,
+                                                            storeNameFallback = currentStore.name,
+                                                            ownerNameFallback = currentStore.ownerName,
+                                                            issuerNameFallback = issuerCfg.name,
+                                                            issuerContactFallback = issuerCfg.contact
+                                                        )
+                                                        com.example.util.SaleReceiptGenerator.shareStorePaymentReceiptPdf(
+                                                            context = context,
+                                                            pdfFile = pdf,
+                                                            payment = pay,
+                                                            storeNameFallback = currentStore.name,
+                                                            ownerNameFallback = currentStore.ownerName,
+                                                            issuerNameFallback = issuerCfg.name,
+                                                            issuerContactFallback = issuerCfg.contact
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("plan_payment_share_pdf_${pay.id}")
+                                                ) {
+                                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.payment_receipt_share_pdf), color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            Text(
+                                                text = stringResource(R.string.payment_receipt_legal_footer),
+                                                color = brand.textMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                    if (idx < ownStorePayments.lastIndex) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }

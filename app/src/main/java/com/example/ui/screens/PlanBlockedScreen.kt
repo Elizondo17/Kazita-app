@@ -24,8 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.LockClock
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -64,6 +70,8 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
     val store by viewModel.activeStore.collectAsState()
     val session by viewModel.sessionUser.collectAsState()
     val superuserWhatsapp by viewModel.superuserWhatsapp.collectAsState()
+    val contactPaymentAlias by viewModel.publicContactPaymentAlias.collectAsState()
+    val contactPaymentLink by viewModel.publicContactPaymentLink.collectAsState()
 
     val isPaymentBlocked = store?.isPaymentBlocked() == true
     val isExpired = store?.isExpiredAt() == true
@@ -176,6 +184,72 @@ fun PlanBlockedScreen(viewModel: KazitaViewModel) {
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp
                         )
+                    }
+                }
+
+                if (isPaymentOrExpiryIssue && (contactPaymentAlias.isNotBlank() || contactPaymentLink.isNotBlank())) {
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("plan_blocked_payment_info_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (contactPaymentAlias.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.plan_blocked_alias_label, contactPaymentAlias),
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("alias", contactPaymentAlias))
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.su_payment_info_copied, contactPaymentAlias),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("plan_blocked_copy_alias_button")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(stringResource(R.string.plan_blocked_copy_alias), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            if (contactPaymentLink.startsWith("https://")) {
+                                OutlinedButton(
+                                    onClick = { openSafeExternalUrl(context, contactPaymentLink) },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plan_blocked_payment_link_button")
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.plan_blocked_payment_link), color = brand.primaryContent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
                     }
                 }
 

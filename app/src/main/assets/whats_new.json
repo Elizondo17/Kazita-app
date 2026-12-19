@@ -1,5 +1,27 @@
 [
   {
+    "releaseSeq": 6,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-18",
+    "important": true,
+    "entries": [
+      {
+        "icon": "receipt_long",
+        "title": "Pagos y recibos",
+        "text": "Consultá y compartí en WhatsApp o PDF los recibos de renovación de tu tienda desde Plan y vencimiento.",
+        "audience": "OWNER_ADMIN",
+        "destination": "SETTINGS"
+      },
+      {
+        "icon": "description",
+        "title": "Términos y condiciones",
+        "text": "Revisá y aceptá la versión vigente al ingresar, y consultala cuando quieras desde Ayuda o en la web.",
+        "audience": "OWNER_ADMIN",
+        "destination": "NONE"
+      }
+    ]
+  },
+  {
     "releaseSeq": 5,
     "versionName": "1.4.0",
     "fecha": "2026-12-18",

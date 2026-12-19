@@ -740,6 +740,11 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("confirm_register_payment_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("confirm_register_payment_button").assertDoesNotExist()
+        // Dismiss newly generated receipt share dialog
+        composeRule.onNodeWithTag("created_receipt_share_wa").assertIsDisplayed()
+        composeRule.onNodeWithTag("created_receipt_share_pdf").assertIsDisplayed()
+        composeRule.onNodeWithText("Cerrar").performClick()
+        composeRule.waitForIdle()
         composeRule.runOnUiThread { vm.clearFeedback() }
         composeRule.waitForIdle()
 
@@ -751,12 +756,19 @@ class KazitaUiLaunchTest {
         composeRule.onNodeWithTag("store_payments_history_$modaId").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Transferencia Banco", substring = true).performScrollTo().assertIsDisplayed()
 
-        // Owner regains access immediately after payment
+        // Owner regains access immediately after payment and sees own store's receipts read-only
         composeRule.runOnUiThread {
             vm.enterPrototypeRole(KazitaRole.OWNER, modaId)
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("plan_blocked_title").assertDoesNotExist()
+        assertEquals(1, vm.storePaymentsByStore.value[modaId]?.size)
+
+        // Seller does NOT see store payments or receipts
+        composeRule.runOnUiThread {
+            vm.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        }
+        composeRule.waitForIdle()
         assertTrue(vm.storePaymentsByStore.value.isEmpty())
 
         composeRule.runOnUiThread { vm.resetPrototypeSampleData() }

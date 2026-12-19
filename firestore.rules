@@ -115,7 +115,10 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'storeId', 'amount', 'paidAtMs', 'days', 'newExpiresAtMs',
-               'note', 'recordedByUid', 'recordedByEmail', 'createdAt'
+               'note', 'recordedByUid', 'recordedByEmail', 'createdAt',
+               'receiptNumber', 'storeName', 'ownerName', 'concept',
+               'periodStartMs', 'periodEndMs', 'paymentMethod',
+               'issuerName', 'issuerContact', 'kazitaBrandHidden'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.amount is number && data.amount >= 0 &&
@@ -125,6 +128,16 @@ service cloud.firestore {
              data.note is string && data.note.size() <= 300 &&
              data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
              data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
+             (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 40)) &&
+             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 120)) &&
+             (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+             (!('concept' in data) || (data.concept is string && data.concept.size() <= 120)) &&
+             (!('periodStartMs' in data) || (data.periodStartMs is int && data.periodStartMs >= 0)) &&
+             (!('periodEndMs' in data) || (data.periodEndMs is int && data.periodEndMs >= 0)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60)) &&
+             (!('issuerName' in data) || (data.issuerName is string && data.issuerName.size() <= 120)) &&
+             (!('issuerContact' in data) || (data.issuerContact is string && data.issuerContact.size() <= 200)) &&
+             (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -549,7 +562,9 @@ service cloud.firestore {
                'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
                'showContactInCatalog', 'hideProfitInUi',
                'sellerCode', 'catalogCode', 'active', 'enabled',
-               'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'
+               'todaySalesTotal', 'todayFixedProfitTotal',
+               'termsAcceptedVersion', 'termsAcceptedAtMs',
+               'createdAt', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.uid is string && data.uid.size() <= 128 &&
@@ -559,6 +574,8 @@ service cloud.firestore {
              data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
              (!('showContactInCatalog' in data) || data.showContactInCatalog is bool) &&
              (!('hideProfitInUi' in data) || data.hideProfitInUi is bool) &&
+             (!('termsAcceptedVersion' in data) || (data.termsAcceptedVersion is int && data.termsAcceptedVersion >= 0)) &&
+             (!('termsAcceptedAtMs' in data) || (data.termsAcceptedAtMs is int && data.termsAcceptedAtMs >= 0)) &&
              data.sellerCode is string && data.sellerCode.size() >= 4 && data.sellerCode.size() <= 16 &&
              data.catalogCode is string && data.catalogCode.size() <= 30 &&
              data.active is bool &&
@@ -691,12 +708,31 @@ service cloud.firestore {
              );
     }
 
+    function canSelfAcceptTerms(memberId, changed) {
+      let next = request.resource.data;
+      return changed.hasOnly(['termsAcceptedVersion', 'termsAcceptedAtMs', 'updatedAtMs', 'updatedAt']) &&
+             changed.hasAll(['termsAcceptedVersion', 'termsAcceptedAtMs', 'updatedAt']) &&
+             isSelfMemberDoc(resource.data, memberId, authEmail()) &&
+             memberRoleRaw(resource.data) in ['OWNER', 'ADMIN'] &&
+             memberIsActive(resource.data) &&
+             next.termsAcceptedVersion is int &&
+             next.termsAcceptedVersion >= 1 &&
+             exists(/databases/$(database)/documents/app_config/terms) &&
+             next.termsAcceptedVersion == get(/databases/$(database)/documents/app_config/terms).data.version &&
+             next.termsAcceptedAtMs is int &&
+             next.termsAcceptedAtMs >= 0 &&
+             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+             next.updatedAt is timestamp &&
+             next.updatedAt <= request.time;
+    }
+
     function canUpdateStoreMemberDoc(storeId, memberId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return changed.size() > 0 &&
-             validChangedMemberFields(request.resource.data, changed) &&
-             (canMemberSelfUpdate(storeId, memberId, changed) ||
-              canManagerUpdateMember(storeId, changed));
+             (canSelfAcceptTerms(memberId, changed) ||
+              (validChangedMemberFields(request.resource.data, changed) &&
+               (canMemberSelfUpdate(storeId, memberId, changed) ||
+                canManagerUpdateMember(storeId, changed))));
     }
 
     function storeQuotaBoundsAfterValid(storeId) {
@@ -2041,7 +2077,7 @@ service cloud.firestore {
       }
 
       match /payments/{paymentId} {
-        allow get, list: if isSuper();
+        allow get, list: if isSuper() || isActiveStoreManager(storeId);
         allow create: if isValidId(paymentId) &&
                          isSuper() &&
                          isValidStorePaymentDoc(request.resource.data, storeId);
@@ -2530,9 +2566,51 @@ service cloud.firestore {
 
     function isValidAppContactConfig(data) {
       return data.keys().hasAll(['superuserWhatsapp', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['superuserWhatsapp', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['superuserWhatsapp', 'paymentAlias', 'paymentLink', 'updatedAtMs', 'updatedAt']) &&
              data.superuserWhatsapp is string &&
              (data.superuserWhatsapp == '' || data.superuserWhatsapp.matches('^[0-9]{8,20}$')) &&
+             (!('paymentAlias' in data) || (data.paymentAlias is string && data.paymentAlias.size() <= 120)) &&
+             (!('paymentLink' in data) || (data.paymentLink is string && data.paymentLink.size() <= 500 &&
+              (data.paymentLink == '' || data.paymentLink.matches('^https://.*')))) &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAppIssuerConfig(data) {
+      return data.keys().hasAll(['name', 'contact', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['name', 'contact', 'updatedAtMs', 'updatedAt']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.contact is string && data.contact.size() <= 200 &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAppTermsConfig(data) {
+      return data.keys().hasAll(['version', 'title', 'body', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['version', 'title', 'body', 'updatedAtMs', 'updatedAt']) &&
+             data.version is int && data.version >= 1 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 20000 &&
+             data.updatedAtMs is int &&
+             data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAppPaymentInfoConfig(data) {
+      return data.keys().hasAll(['alias', 'cbuCvu', 'holderName', 'bankName', 'paymentLink', 'showOnBlockedScreen', 'updatedAtMs', 'updatedAt']) &&
+             data.keys().hasOnly(['alias', 'cbuCvu', 'holderName', 'bankName', 'paymentLink', 'showOnBlockedScreen', 'updatedAtMs', 'updatedAt']) &&
+             data.alias is string && data.alias.size() <= 120 &&
+             data.cbuCvu is string && data.cbuCvu.size() <= 60 &&
+             data.holderName is string && data.holderName.size() <= 120 &&
+             data.bankName is string && data.bankName.size() <= 120 &&
+             data.paymentLink is string && data.paymentLink.size() <= 500 &&
+             (data.paymentLink == '' || data.paymentLink.matches('^https://.*')) &&
+             data.showOnBlockedScreen is bool &&
              data.updatedAtMs is int &&
              data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp &&
@@ -2590,7 +2668,8 @@ service cloud.firestore {
     // ==================== CONFIGURACIÓN GLOBAL (enlace público, contacto, planes y plantillas) ====================
     match /app_config/{configId} {
       allow get: if configId == 'kazita' ||
-                    (configId == 'contact' && isSignedIn()) ||
+                    configId == 'terms' ||
+                    ((configId == 'contact' || configId == 'issuer') && isSignedIn()) ||
                     isSuper();
       allow list: if isSuper();
       allow create, update: if isSuper() &&
@@ -2608,6 +2687,12 @@ service cloud.firestore {
                                   request.resource.data.updatedAt <= request.time) ||
                                  (configId == 'contact' &&
                                   isValidAppContactConfig(request.resource.data)) ||
+                                 (configId == 'issuer' &&
+                                  isValidAppIssuerConfig(request.resource.data)) ||
+                                 (configId == 'terms' &&
+                                  isValidAppTermsConfig(request.resource.data)) ||
+                                 (configId == 'payment_info' &&
+                                  isValidAppPaymentInfoConfig(request.resource.data)) ||
                                  (configId == 'plans' &&
                                   isValidAppPlansConfig(request.resource.data)) ||
                                  (configId == 'message_templates' &&
