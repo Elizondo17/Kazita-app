@@ -786,7 +786,7 @@
         attendantFallback: "equipo",
         attendantGreeting: function (name) { return "Te atiende: " + name; },
         missingStoreCode: "Ingresá un enlace con ?tienda=CODIGO para ver el catálogo público.",
-        notPublishedYet: "Catálogo todavía no publicado.",
+        notPublishedYet: "Este catálogo ya no está disponible.",
         storeInactive: "Catálogo no disponible.",
         storeBlockedPayment: "Catálogo no disponible por el momento.",
         storeExpired: "Catálogo no disponible por el momento.",
@@ -1390,6 +1390,48 @@
         return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
       }
 
+      function extractStoreCodeFromLocation(pathname, search) {
+        var qs = String(search || "");
+        var qMatch = qs.match(/[?&]tienda=([^&#]+)/i);
+        if (qMatch && qMatch[1]) {
+          var fromQuery = decodeURIComponent(qMatch[1]).trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
+          if (fromQuery) return fromQuery;
+        }
+        var cleanPath = String(pathname || "");
+        var match = cleanPath.match(/\/c\/([A-Za-z0-9-]{4,12})(?:\/|$)/);
+        if (match && match[1]) return match[1].toUpperCase();
+        return "";
+      }
+
+      function buildCatalogQueryBody(fieldPath, op, value) {
+        return {
+          structuredQuery: {
+            from: [{ collectionId: "public_catalog" }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: fieldPath },
+                op: op,
+                value: { stringValue: value }
+              }
+            },
+            limit: 1
+          }
+        };
+      }
+
+      function matchesCatalogStoreCode(doc, rawCode) {
+        if (!doc || typeof doc !== "object") return false;
+        var target = String(rawCode || "").trim().toUpperCase();
+        if (!target) return false;
+        if (String(doc.storeCode || "").trim().toUpperCase() === target) return true;
+        if (Array.isArray(doc.previousCodes)) {
+          return doc.previousCodes.some(function (c) {
+            return String(c || "").trim().toUpperCase() === target;
+          });
+        }
+        return false;
+      }
+
       var Helpers = {
         filterCatalogItems: filterCatalogItems,
         resolveItemStatus: resolveItemStatus,
@@ -1402,6 +1444,10 @@
         buildOrderWhatsappMessage: buildOrderWhatsappMessage,
         buildConsultWhatsappMessage: buildConsultWhatsappMessage,
         extractAttendantFirstName: extractAttendantFirstName,
+        extractStoreCodeFromLocation: extractStoreCodeFromLocation,
+        buildCatalogQueryBody: buildCatalogQueryBody,
+        matchesCatalogStoreCode: matchesCatalogStoreCode,
+        unavailableMessage: MESSAGES.notPublishedYet,
         formatMoney: formatMoney
       };
 
@@ -1438,7 +1484,7 @@
       }
 
       var params = new URLSearchParams(window.location.search);
-      var storeCode = (params.get("tienda") || "").trim().toUpperCase();
+      var storeCode = extractStoreCodeFromLocation(window.location.pathname, window.location.search);
       var sellerCodeParam = (params.get("v") || "").trim().toUpperCase();
       var isDebug = params.get("debug") === "1";
       var initialCatParam = (params.get("cat") || "").trim();
@@ -2102,44 +2148,41 @@
         renderSkeletons();
       }
 
-      fetch(FIRESTORE_BASE + ":runQuery", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: "public_catalog" }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: "storeCode" },
-                op: "EQUAL",
-                value: { stringValue: storeCode }
-              }
-            },
-            limit: 1
-          }
+      function runCatalogQuery(body) {
+        return fetch(FIRESTORE_BASE + ":runQuery", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
         })
-      })
-        .then(function (r) {
-          if (!r.ok) {
-            return r.text().then(function (txt) {
-              var err = new Error("HTTP_" + r.status);
-              err.code = "HTTP_" + r.status;
-              debugState.rawJson = txt || err.code;
+          .then(function (r) {
+            if (!r.ok) {
+              return r.text().then(function (txt) {
+                var err = new Error("HTTP_" + r.status);
+                err.code = "HTTP_" + r.status;
+                debugState.rawJson = txt || err.code;
+                throw err;
+              });
+            }
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!Array.isArray(rows)) {
+              var err = new Error("INVALID_RUNQUERY_RESPONSE");
+              err.code = "INVALID_RUNQUERY_RESPONSE";
               throw err;
-            });
-          }
-          return r.json();
+            }
+            return rows.find(function (x) { return x && x.document; }) || null;
+          });
+      }
+
+      runCatalogQuery(buildCatalogQueryBody("storeCode", "EQUAL", storeCode))
+        .then(function (first) {
+          if (first) return first;
+          return runCatalogQuery(buildCatalogQueryBody("previousCodes", "ARRAY_CONTAINS", storeCode));
         })
-        .then(function (rows) {
-          if (!Array.isArray(rows)) {
-            var err = new Error("INVALID_RUNQUERY_RESPONSE");
-            err.code = "INVALID_RUNQUERY_RESPONSE";
-            throw err;
-          }
-          var first = rows.find(function (x) { return x && x.document; });
+        .then(function (first) {
           if (!first) {
             debugState.docExists = "No";
-            debugState.rawJson = JSON.stringify(rows, null, 2);
             renderBlocked(MESSAGES.notPublishedYet);
             return;
           }

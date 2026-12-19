@@ -72,6 +72,30 @@ import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.countUnpublishedCatalogChanges
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCatalogAgeLabel
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.tooling.preview.Preview
+import com.example.data.model.POSTER_HEADLINE_ALT
+import com.example.data.model.POSTER_HEADLINE_DEFAULT
+import com.example.data.model.QrPosterFormat
+import com.example.data.model.QrPosterOrientation
+import com.example.data.model.QrPosterStyle
+import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.StoreSummary
+import com.example.data.model.buildPermanentCatalogQrUrl
+import com.example.data.model.buildWhatsappChatQrUrl
+import com.example.data.model.computeQrPosterLayout
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatDateTimeShort
 import com.example.data.model.hasValidWhatsappNumber
@@ -82,16 +106,22 @@ import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.openWhatsAppChat
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.sharePlainText
+import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.CatalogQrPosterGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveCatalogScreen(
     viewModel: KazitaViewModel,
     onOpenSettings: () -> Unit = {},
-    onNavigateSocialPost: () -> Unit = {}
+    onNavigateSocialPost: () -> Unit = {},
+    onOpenQrPoster: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -488,6 +518,25 @@ fun LiveCatalogScreen(
                         }
 
                         OutlinedButton(
+                            onClick = onOpenQrPoster,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_qr_poster_button")
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.qr_poster_open_cta),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        OutlinedButton(
                             onClick = { openSafeExternalUrl(context, publicCatalogUrl) },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -678,4 +727,673 @@ private fun LiveCatalogCardPreview() {
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun StoreQrPosterScreen(
+    viewModel: KazitaViewModel
+) {
+    val context = LocalContext.current
+    val brand = LocalKazitaBrand.current
+    val scope = rememberCoroutineScope()
+
+    val session by viewModel.sessionUser.collectAsState()
+    val store by viewModel.activeStore.collectAsState()
+    val persistedSettings by viewModel.activeStorePosterSettings.collectAsState()
+    val isBlocked by viewModel.isActiveStoreBlocked.collectAsState()
+
+    val currentStore = store
+    if (isBlocked || currentStore == null) return
+
+    val isManager = session?.role?.isStoreManager == true
+    val permanentUrl = remember(currentStore.id, currentStore.storeCode, currentStore.name) {
+        viewModel.buildPermanentCatalogQrUrl(currentStore)
+    }
+
+    LaunchedEffect(currentStore.id, session?.isCloudAuthenticated) {
+        if (session?.isCloudAuthenticated != true) {
+            viewModel.refreshLocalPosterSettingsForActiveStore()
+        }
+    }
+
+    val initialSettings = remember(persistedSettings, currentStore.id) {
+        persistedSettings.sanitized(currentStore.id)
+    }
+
+    var headline by remember(currentStore.id, initialSettings.headline, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.headline)
+    }
+    var selectedFormat by remember(currentStore.id, initialSettings.formatRaw, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.format)
+    }
+    var selectedOrientation by remember(currentStore.id, initialSettings.orientationRaw, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.orientation)
+    }
+    var selectedStyle by remember(currentStore.id, initialSettings.styleRaw, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.style)
+    }
+    var showWhatsapp by remember(currentStore.id, initialSettings.showWhatsapp, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.showWhatsapp)
+    }
+    var whatsappPhone by remember(currentStore.id, initialSettings.whatsappPhone, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.whatsappPhone)
+    }
+    var showWhatsappQr by remember(currentStore.id, initialSettings.showWhatsappQr, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.showWhatsappQr)
+    }
+    var customNote by remember(currentStore.id, initialSettings.customNote, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.customNote)
+    }
+
+    var logoBitmap by remember(currentStore.customLogoUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(currentStore.customLogoUri) {
+        logoBitmap = withContext(Dispatchers.IO) {
+            CatalogQrPosterGenerator.loadStoreLogoSafely(context, currentStore.customLogoUri, 512)
+        }
+    }
+
+    var isBusy by remember { mutableStateOf(false) }
+    var feedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    val draftSettings = remember(
+        currentStore.id,
+        headline,
+        selectedFormat,
+        selectedOrientation,
+        selectedStyle,
+        showWhatsapp,
+        whatsappPhone,
+        showWhatsappQr,
+        customNote
+    ) {
+        StoreQrPosterSettings(
+            storeId = currentStore.id,
+            headline = headline,
+            formatRaw = selectedFormat.name,
+            orientationRaw = selectedOrientation.name,
+            styleRaw = selectedStyle.name,
+            showWhatsapp = showWhatsapp,
+            whatsappPhone = whatsappPhone,
+            customNote = customNote,
+            showWhatsappQr = showWhatsappQr
+        ).sanitized(currentStore.id)
+    }
+
+    val waUrl = remember(draftSettings.whatsappPhone) { buildWhatsappChatQrUrl(draftSettings.whatsappPhone) }
+    val layoutMetrics = remember(draftSettings.format, draftSettings.orientation, draftSettings.showWhatsappQr, waUrl) {
+        computeQrPosterLayout(
+            format = draftSettings.format,
+            orientation = draftSettings.orientation,
+            hasWhatsappQr = draftSettings.showWhatsappQr && waUrl.isNotBlank()
+        )
+    }
+
+    val bottomPadding = rememberImeSafeListBottomPadding(extraBottom = 96.dp)
+    val madeWithKazitaText = stringResource(R.string.made_with_kazita_stamp)
+    val waCaptionText = stringResource(R.string.qr_poster_whatsapp_qr_caption)
+    val stableLegendText = stringResource(R.string.qr_poster_stable_legend)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(brand.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 780.dp)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Live preview card
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stableLegendText,
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        QrPosterPreviewSurface(
+                            store = currentStore,
+                            logoBitmap = logoBitmap,
+                            settings = draftSettings,
+                            catalogUrl = permanentUrl,
+                            madeWithKazitaLabel = madeWithKazitaText,
+                            whatsappQrCaption = waCaptionText,
+                            stableLegend = stableLegendText,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = if (selectedOrientation == QrPosterOrientation.VERTICAL) 320.dp else 440.dp)
+                                .aspectRatio(layoutMetrics.aspectRatio)
+                                .testTag("qr_poster_live_preview")
+                        )
+
+                        Text(
+                            text = stringResource(R.string.qr_poster_min_size_info, (draftSettings.format.minQrMm / 10.0).toInt()),
+                            color = brand.textSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+
+            // Feedback banner
+            feedbackBanner?.let { msg ->
+                item {
+                    Surface(
+                        color = brand.primary.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            color = brand.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
+            // Output actions (all active store members can print / share PDF / save PNG)
+            item {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (isBusy) return@Button
+                            feedbackBanner = null
+                            runCatching {
+                                CatalogQrPosterGenerator.printPoster(
+                                    context = context,
+                                    store = currentStore,
+                                    logoBitmap = logoBitmap,
+                                    settings = draftSettings,
+                                    catalogUrl = permanentUrl
+                                )
+                            }.onFailure {
+                                feedbackBanner = context.getString(R.string.qr_poster_print_error)
+                            }
+                        },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_poster_print_button")
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.qr_poster_print_cta), color = brand.onPrimary, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isBusy) return@OutlinedButton
+                            isBusy = true
+                            feedbackBanner = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CatalogQrPosterGenerator.generatePosterPdf(
+                                            context = context,
+                                            store = currentStore,
+                                            logoBitmap = logoBitmap,
+                                            settings = draftSettings,
+                                            catalogUrl = permanentUrl
+                                        )
+                                    }
+                                }
+                                isBusy = false
+                                res.onSuccess { pdfFile ->
+                                    CatalogQrPosterGenerator.sharePosterPdf(context, pdfFile, currentStore.name)
+                                }.onFailure {
+                                    feedbackBanner = context.getString(R.string.qr_poster_pdf_error)
+                                }
+                            }
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_poster_share_pdf_button")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.qr_poster_share_pdf_cta), color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isBusy) return@OutlinedButton
+                            isBusy = true
+                            feedbackBanner = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bmp = CatalogQrPosterGenerator.generatePosterPng300Dpi(
+                                            context = context,
+                                            store = currentStore,
+                                            logoBitmap = logoBitmap,
+                                            settings = draftSettings,
+                                            catalogUrl = permanentUrl
+                                        )
+                                        try {
+                                            CatalogQrPosterGenerator.savePosterPngToGallery(
+                                                context = context,
+                                                bitmap = bmp,
+                                                storeCode = currentStore.effectiveStoreCode()
+                                            ).getOrThrow()
+                                        } finally {
+                                            if (!bmp.isRecycled) bmp.recycle()
+                                        }
+                                    }
+                                }
+                                isBusy = false
+                                feedbackBanner = if (res.isSuccess) {
+                                    context.getString(R.string.qr_poster_png_saved)
+                                } else {
+                                    context.getString(R.string.qr_poster_png_error)
+                                }
+                            }
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_poster_save_png_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.qr_poster_save_png_cta), color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (!isManager) {
+                item {
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("qr_poster_seller_readonly_banner")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.qr_poster_readonly_seller_hint),
+                            color = brand.textSecondary,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            } else {
+                // Customization form (Owner / Admin / Superuser only)
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surface),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = stringResource(R.string.qr_poster_headline_label),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = headline,
+                                onValueChange = { headline = it.take(80) },
+                                singleLine = true,
+                                label = { Text(stringResource(R.string.qr_poster_headline_label)) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("qr_poster_headline_input")
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    POSTER_HEADLINE_DEFAULT to stringResource(R.string.qr_poster_headline_chip_catalog),
+                                    POSTER_HEADLINE_ALT to stringResource(R.string.qr_poster_headline_chip_whatsapp)
+                                ).forEachIndexed { idx, (value, label) ->
+                                    FilterChip(
+                                        selected = headline.trim() == value,
+                                        onClick = { headline = value },
+                                        label = { Text(label, fontSize = 12.sp) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("qr_poster_headline_chip_$idx")
+                                    )
+                                }
+                            }
+
+                            // Format
+                            Text(
+                                text = stringResource(R.string.qr_poster_format_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QrPosterFormat.entries.forEach { fmt ->
+                                    FilterChip(
+                                        selected = selectedFormat == fmt,
+                                        onClick = { selectedFormat = fmt },
+                                        label = { Text(fmt.label, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("qr_poster_format_${fmt.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            // Orientation
+                            Text(
+                                text = stringResource(R.string.qr_poster_orientation_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QrPosterOrientation.entries.forEach { ori ->
+                                    FilterChip(
+                                        selected = selectedOrientation == ori,
+                                        onClick = { selectedOrientation = ori },
+                                        label = { Text(ori.label, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("qr_poster_orientation_${ori.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            // Style
+                            Text(
+                                text = stringResource(R.string.qr_poster_style_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QrPosterStyle.entries.forEach { st ->
+                                    FilterChip(
+                                        selected = selectedStyle == st,
+                                        onClick = { selectedStyle = st },
+                                        label = { Text(st.label, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("qr_poster_style_${st.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            // Optional WhatsApp text & 2nd QR
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.qr_poster_show_whatsapp_toggle),
+                                    color = brand.textPrimary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = showWhatsapp,
+                                    onCheckedChange = { showWhatsapp = it },
+                                    modifier = Modifier.testTag("qr_poster_show_whatsapp_switch")
+                                )
+                            }
+
+                            if (showWhatsapp || showWhatsappQr) {
+                                OutlinedTextField(
+                                    value = whatsappPhone,
+                                    onValueChange = { whatsappPhone = it.take(20) },
+                                    singleLine = true,
+                                    label = { Text(stringResource(R.string.qr_poster_whatsapp_phone_label)) },
+                                    placeholder = { Text("5491112345678") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("qr_poster_whatsapp_input")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.qr_poster_show_whatsapp_qr_toggle),
+                                    color = brand.textPrimary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = showWhatsappQr,
+                                    onCheckedChange = { showWhatsappQr = it },
+                                    modifier = Modifier.testTag("qr_poster_show_whatsapp_qr_switch")
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = customNote,
+                                onValueChange = { raw ->
+                                    val limited = raw.replace("\r", "").split("\n").take(2).joinToString("\n").take(120)
+                                    customNote = limited
+                                },
+                                maxLines = 2,
+                                label = { Text(stringResource(R.string.qr_poster_custom_note_label)) },
+                                placeholder = { Text("Lun a Vie 9 a 19 hs\nAv. Siempre Viva 742") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("qr_poster_note_input")
+                            )
+
+                            Button(
+                                onClick = {
+                                    if (viewModel.saveStorePosterSettings(draftSettings)) {
+                                        feedbackBanner = "Diseño guardado para toda la tienda."
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("qr_poster_save_button")
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = null, tint = brand.onAccent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.qr_poster_save_cta),
+                                    color = brand.onAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrPosterPreviewSurface(
+    store: StoreSummary,
+    logoBitmap: android.graphics.Bitmap?,
+    settings: StoreQrPosterSettings,
+    catalogUrl: String,
+    madeWithKazitaLabel: String,
+    whatsappQrCaption: String,
+    stableLegend: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, LocalKazitaBrand.current.border),
+        modifier = modifier
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawIntoCanvas { canvas ->
+                CatalogQrPosterGenerator.drawPosterOnCanvas(
+                    canvas = canvas.nativeCanvas,
+                    widthPx = size.width,
+                    heightPx = size.height,
+                    store = store,
+                    logoBitmap = logoBitmap,
+                    settings = settings,
+                    catalogUrl = catalogUrl,
+                    madeWithKazitaLabel = madeWithKazitaLabel,
+                    whatsappQrCaption = whatsappQrCaption,
+                    stableLegend = stableLegend
+                )
+            }
+        }
+    }
+}
+
+private fun samplePosterStore() = StoreSummary(
+    id = "preview_store",
+    name = "Moda Sur",
+    storeCode = "MSUR24",
+    primaryColorHex = 0xFF064E3B,
+    accentColorHex = 0xFF10B981
+)
+
+@Preview(showBackground = true, name = "Cartel QR - Clásico", widthDp = 320, heightDp = 452)
+@Composable
+private fun QrPosterClasicoPreview() {
+    KazitaTheme {
+        val store = samplePosterStore()
+        QrPosterPreviewSurface(
+            store = store,
+            logoBitmap = null,
+            settings = StoreQrPosterSettings(
+                storeId = store.id,
+                headline = POSTER_HEADLINE_DEFAULT,
+                formatRaw = QrPosterFormat.A4.name,
+                orientationRaw = QrPosterOrientation.VERTICAL.name,
+                styleRaw = QrPosterStyle.CLASICO.name,
+                showWhatsapp = true,
+                whatsappPhone = "5491112345678",
+                customNote = "Lun a Sáb 10 a 20 hs\nAv. Corrientes 1234"
+            ),
+            catalogUrl = buildPermanentCatalogQrUrl("https://kazita.app", store.storeCode),
+            madeWithKazitaLabel = "Hecho con Kazita",
+            whatsappQrCaption = "Escribinos por WhatsApp",
+            stableLegend = "Este QR no cambia aunque actualices el catálogo",
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Cartel QR - Moderno", widthDp = 320, heightDp = 452)
+@Composable
+private fun QrPosterModernoPreview() {
+    KazitaTheme {
+        val store = samplePosterStore()
+        QrPosterPreviewSurface(
+            store = store,
+            logoBitmap = null,
+            settings = StoreQrPosterSettings(
+                storeId = store.id,
+                headline = POSTER_HEADLINE_ALT,
+                formatRaw = QrPosterFormat.A4.name,
+                orientationRaw = QrPosterOrientation.VERTICAL.name,
+                styleRaw = QrPosterStyle.MODERNO.name,
+                showWhatsapp = true,
+                whatsappPhone = "5491112345678",
+                showWhatsappQr = true,
+                customNote = "Envíos en el día"
+            ),
+            catalogUrl = buildPermanentCatalogQrUrl("https://kazita.app", store.storeCode),
+            madeWithKazitaLabel = "Hecho con Kazita",
+            whatsappQrCaption = "Escribinos por WhatsApp",
+            stableLegend = "Este QR no cambia aunque actualices el catálogo",
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Cartel QR - Oscuro", widthDp = 320, heightDp = 452)
+@Composable
+private fun QrPosterOscuroPreview() {
+    KazitaTheme {
+        val store = samplePosterStore()
+        QrPosterPreviewSurface(
+            store = store,
+            logoBitmap = null,
+            settings = StoreQrPosterSettings(
+                storeId = store.id,
+                headline = POSTER_HEADLINE_DEFAULT,
+                formatRaw = QrPosterFormat.A4.name,
+                orientationRaw = QrPosterOrientation.VERTICAL.name,
+                styleRaw = QrPosterStyle.OSCURO.name,
+                customNote = "Av. Corrientes 1234"
+            ),
+            catalogUrl = buildPermanentCatalogQrUrl("https://kazita.app", store.storeCode),
+            madeWithKazitaLabel = "Hecho con Kazita",
+            whatsappQrCaption = "Escribinos por WhatsApp",
+            stableLegend = "Este QR no cambia aunque actualices el catálogo",
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
 

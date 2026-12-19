@@ -463,6 +463,7 @@ service cloud.firestore {
              (!('blockMessage' in changed) || (next.blockMessage is string && next.blockMessage.size() <= 300)) &&
              (!('lastPaymentAtMs' in changed) || (next.lastPaymentAtMs is int && next.lastPaymentAtMs >= 0)) &&
              (!('lastPaymentAmount' in changed) || (next.lastPaymentAmount is number && next.lastPaymentAmount >= 0)) &&
+             (!('storeCode' in changed) || isValidStoreCode(next.storeCode)) &&
              (!('kazitaBrandHidden' in changed) || next.kazitaBrandHidden is bool);
     }
 
@@ -493,7 +494,7 @@ service cloud.firestore {
                   'ownerEmails', 'memberEmails', 'currentOwnersCount',
                   'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
                   'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
-                  'kazitaBrandHidden',
+                  'storeCode', 'kazitaBrandHidden',
                   'updatedAtMs', 'updatedAt'
                 ]) && isSuper() && canSuperUpdateStoreBody(changed, next))
              );
@@ -781,6 +782,40 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPreviousStoreCodes(codes) {
+      return codes is list &&
+             codes.size() <= 5 &&
+             (codes.size() < 1 || isValidStoreCode(codes[0])) &&
+             (codes.size() < 2 || isValidStoreCode(codes[1])) &&
+             (codes.size() < 3 || isValidStoreCode(codes[2])) &&
+             (codes.size() < 4 || isValidStoreCode(codes[3])) &&
+             (codes.size() < 5 || isValidStoreCode(codes[4]));
+    }
+
+    function isValidPosterSettingsDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw',
+               'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw',
+               'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 80 &&
+             data.formatRaw in ['A4', 'A5'] &&
+             data.orientationRaw in ['VERTICAL', 'HORIZONTAL'] &&
+             data.styleRaw in ['CLASICO', 'MODERNO', 'OSCURO'] &&
+             data.showWhatsapp is bool &&
+             data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
+             data.customNote is string && data.customNote.size() <= 120 &&
+             data.showWhatsappQr is bool &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidPublicCatalogStore(data, storeId) {
       return data.keys().hasAll([
                'storeId', 'storeCode', 'name', 'active',
@@ -790,6 +825,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'storeCode', 'name', 'active', 'blockedReason', 'publicCatalogEnabled',
                'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'promotions',
+               'previousCodes',
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
@@ -821,6 +857,7 @@ service cloud.firestore {
                !('commission' in data.items[0]) &&
                !('fixedSellerProfit' in data.items[0]))) &&
              (!('promotions' in data) || (data.promotions is list && data.promotions.size() <= 20)) &&
+             (!('previousCodes' in data) || isValidPreviousStoreCodes(data.previousCodes)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -1499,12 +1536,16 @@ service cloud.firestore {
                                isValidPublicCatalogStore(request.resource.data, storeId);
       allow update: if isSuper() &&
                        request.resource.data.diff(resource.data).affectedKeys()
-                         .hasOnly(['active', 'blockedReason', 'expiresAtMs', 'updatedAtMs', 'updatedAt']) &&
+                         .hasOnly(['active', 'blockedReason', 'expiresAtMs', 'storeCode', 'previousCodes', 'updatedAtMs', 'updatedAt']) &&
                        (!('active' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.active is bool) &&
                        (!('blockedReason' in request.resource.data.diff(resource.data).affectedKeys()) ||
                         (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 40)) &&
                        (!('expiresAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
                         (request.resource.data.expiresAtMs is int && request.resource.data.expiresAtMs >= 0)) &&
+                       (!('storeCode' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                        isValidStoreCode(request.resource.data.storeCode)) &&
+                       (!('previousCodes' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                        isValidPreviousStoreCodes(request.resource.data.previousCodes)) &&
                        request.resource.data.updatedAtMs is int &&
                        request.resource.data.updatedAtMs >= 0 &&
                        request.resource.data.updatedAt is timestamp &&
@@ -2099,6 +2140,16 @@ service cloud.firestore {
                          isValidCommissionPayoutDoc(request.resource.data, storeId);
         allow update: if false;
         allow delete: if isValidId(payoutId) && isSuper();
+      }
+
+      match /settings/{docId} {
+        allow get: if docId == 'poster' &&
+                      (isSuper() || isActiveStoreTeamMember(storeId));
+        allow list: if isSuper();
+        allow create, update: if docId == 'poster' &&
+                                 (isSuper() || isActiveStoreManager(storeId)) &&
+                                 isValidPosterSettingsDoc(request.resource.data, storeId);
+        allow delete: if docId == 'poster' && isSuper();
       }
 
       // ==================== C. SALUD DE TIENDA (stats/summary) ====================

@@ -1,5 +1,20 @@
 [
   {
+    "releaseSeq": 5,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-18",
+    "important": true,
+    "entries": [
+      {
+        "icon": "qr_code",
+        "title": "Cartel con QR permanente",
+        "text": "Generá carteles A4 o A5 con QR fijo. Si cambiás PUBLIC_BASE_URL, los impresos dependen de la redirección del sitio anterior.",
+        "audience": "OWNER_ADMIN",
+        "destination": "QR_POSTER"
+      }
+    ]
+  },
+  {
     "releaseSeq": 4,
     "versionName": "1.4.0",
     "fecha": "2026-12-14",

@@ -2048,6 +2048,49 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }
     }
 
+    private fun posterSettingsKey(storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("poster_settings_${sanitizeKeyPart(storeId)}")
+
+    suspend fun loadPosterSettings(storeId: String): com.example.data.model.StoreQrPosterSettings {
+        if (storeId.isBlank()) return com.example.data.model.StoreQrPosterSettings()
+        val raw = appContext.kazitaUserPrefsDataStore.data.first()[posterSettingsKey(storeId)]
+        if (raw.isNullOrBlank()) return com.example.data.model.StoreQrPosterSettings(storeId = storeId)
+        return runCatching {
+            val o = JSONObject(raw)
+            com.example.data.model.StoreQrPosterSettings(
+                storeId = storeId,
+                headline = o.optString("headline", com.example.data.model.POSTER_HEADLINE_DEFAULT),
+                formatRaw = o.optString("formatRaw", com.example.data.model.QrPosterFormat.A4.name),
+                orientationRaw = o.optString("orientationRaw", com.example.data.model.QrPosterOrientation.VERTICAL.name),
+                styleRaw = o.optString("styleRaw", com.example.data.model.QrPosterStyle.CLASICO.name),
+                showWhatsapp = o.optBoolean("showWhatsapp", false),
+                whatsappPhone = o.optString("whatsappPhone", ""),
+                customNote = o.optString("customNote", ""),
+                showWhatsappQr = o.optBoolean("showWhatsappQr", false),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            ).sanitized(storeId)
+        }.getOrElse { com.example.data.model.StoreQrPosterSettings(storeId = storeId) }
+    }
+
+    suspend fun savePosterSettings(storeId: String, settings: com.example.data.model.StoreQrPosterSettings) {
+        if (storeId.isBlank()) return
+        val clean = settings.sanitized(storeId)
+        val json = JSONObject().apply {
+            put("headline", clean.headline)
+            put("formatRaw", clean.formatRaw)
+            put("orientationRaw", clean.orientationRaw)
+            put("styleRaw", clean.styleRaw)
+            put("showWhatsapp", clean.showWhatsapp)
+            put("whatsappPhone", clean.whatsappPhone)
+            put("customNote", clean.customNote)
+            put("showWhatsappQr", clean.showWhatsappQr)
+            put("updatedAtMs", clean.updatedAtMs)
+        }
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[posterSettingsKey(storeId)] = json.toString()
+        }
+    }
+
     suspend fun clearAllForTesting() {
         appContext.kazitaUserPrefsDataStore.edit { it.clear() }
     }

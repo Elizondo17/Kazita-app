@@ -5284,7 +5284,121 @@ class KazitaAppTest {
         assertFalse(waText.contains("ganancia de tienda", ignoreCase = true))
         assertFalse(waText.contains("costo", ignoreCase = true))
     }
+
+    @Test
+    fun qrPoster_deterministicMatrixZxingDecodeLayoutAndRoleGuard() {
+        val baseUrl = "https://kazita-demo.web.app"
+        val permanentUrl = com.example.data.model.buildPermanentCatalogQrUrl(baseUrl, "msur24")
+        assertEquals("https://kazita-demo.web.app/c/MSUR24", permanentUrl)
+        assertFalse(permanentUrl.contains("?"))
+        assertFalse(permanentUrl.contains("v="))
+
+        // Deterministic matrix: identical URL -> identical boolean grid
+        val m1 = com.example.util.CatalogQrPosterGenerator.encodeDeterministicQrMatrix(permanentUrl)
+        val m2 = com.example.util.CatalogQrPosterGenerator.encodeDeterministicQrMatrix(permanentUrl)
+        assertEquals(m1.size, m2.size)
+        for (y in m1.indices) {
+            assertTrue("Row $y must match deterministically", m1[y].contentEquals(m2[y]))
+        }
+
+        // Render bitmap and verify pixel equality + ZXing QR decode back to exact URL
+        val bmp1 = com.example.util.CatalogQrPosterGenerator.renderQrBitmap(permanentUrl, 360)
+        val bmp2 = com.example.util.CatalogQrPosterGenerator.renderQrBitmap(permanentUrl, 360)
+        val px1 = IntArray(bmp1.width * bmp1.height)
+        val px2 = IntArray(bmp2.width * bmp2.height)
+        bmp1.getPixels(px1, 0, bmp1.width, 0, 0, bmp1.width, bmp1.height)
+        bmp2.getPixels(px2, 0, bmp2.width, 0, 0, bmp2.width, bmp2.height)
+        assertTrue("Rendered QR pixels must be deterministic", px1.contentEquals(px2))
+
+        val binary = com.google.zxing.BinaryBitmap(
+            com.google.zxing.common.HybridBinarizer(
+                com.google.zxing.RGBLuminanceSource(bmp1.width, bmp1.height, px1)
+            )
+        )
+        val decoded = com.google.zxing.qrcode.QRCodeReader().decode(binary)
+        assertEquals(permanentUrl, decoded.text)
+        bmp1.recycle()
+        bmp2.recycle()
+
+        // Layout guarantees: 10 mm safe margins & min QR 60 mm (A4) / 40 mm (A5) in all orientations
+        com.example.data.model.QrPosterOrientation.entries.forEach { ori ->
+            listOf(false, true).forEach { hasWa ->
+                val a4 = com.example.data.model.computeQrPosterLayout(com.example.data.model.QrPosterFormat.A4, ori, hasWa)
+                assertEquals(10.0, a4.marginMm, 0.001)
+                assertTrue("A4 QR must be >= 60 mm", a4.mainQrSizeMm >= 60.0)
+                val a5 = com.example.data.model.computeQrPosterLayout(com.example.data.model.QrPosterFormat.A5, ori, hasWa)
+                assertEquals(10.0, a5.marginMm, 0.001)
+                assertTrue("A5 QR must be >= 40 mm", a5.mainQrSizeMm >= 40.0)
+            }
+        }
+
+        // 300 dpi A4 vertical pixel size check (210mm x 297mm -> 2480 x 3508 px)
+        val a4Vert = com.example.data.model.computeQrPosterLayout(
+            com.example.data.model.QrPosterFormat.A4,
+            com.example.data.model.QrPosterOrientation.VERTICAL,
+            hasWhatsappQr = false
+        )
+        assertEquals(2480, a4Vert.pageWidthPx300)
+        assertEquals(3508, a4Vert.pageHeightPx300)
+
+        // previousCodes deduplication, excludes new code, capped at 5
+        val prev = com.example.data.model.appendPreviousStoreCode(
+            existing = listOf("OLD1", "OLD2", "OLD3", "OLD4", "OLD5", "OLD2"),
+            oldCode = "CURR1",
+            newCode = "NEW01"
+        )
+        assertEquals(5, prev.size)
+        assertEquals("CURR1", prev.first())
+        assertFalse(prev.contains("NEW01"))
+
+        // Poster settings defaults & sanitization + seller read-only guard
+        val modaId = KazitaSampleData.MODA_SUR_STORE_ID
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
+        ShadowLooper.idleMainLooper()
+        val ownerSettings = com.example.data.model.StoreQrPosterSettings(
+            storeId = modaId,
+            headline = "Escaneá y pedí por WhatsApp",
+            formatRaw = com.example.data.model.QrPosterFormat.A5.name,
+            orientationRaw = com.example.data.model.QrPosterOrientation.HORIZONTAL.name,
+            styleRaw = com.example.data.model.QrPosterStyle.OSCURO.name,
+            showWhatsapp = true,
+            whatsappPhone = "+54 9 11 5555-1234",
+            customNote = "Línea 1\nLínea 2\nLínea 3 descartada",
+            showWhatsappQr = true
+        )
+        assertTrue(viewModel.saveStorePosterSettings(ownerSettings))
+        val saved = viewModel.activeStorePosterSettings.value
+        assertEquals("5491155551234", saved.whatsappPhone)
+        assertEquals("Línea 1\nLínea 2", saved.customNote)
+        assertEquals(com.example.data.model.QrPosterStyle.OSCURO, saved.style)
+
+        // Seller cannot overwrite poster settings
+        viewModel.enterPrototypeRole(KazitaRole.SELLER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertFalse(viewModel.saveStorePosterSettings(ownerSettings.copy(headline = "Intento vendedor")))
+        assertEquals("Escaneá y pedí por WhatsApp", viewModel.activeStorePosterSettings.value.headline)
+
+        // Render PDF & PNG 300 dpi (with OSCURO style) and verify output exists / dimensions
+        val context = app
+        val store = StoreSummary(id = modaId, name = "Moda Sur", storeCode = "MSUR24", kazitaBrandHidden = false)
+        val pdfFile = com.example.util.CatalogQrPosterGenerator.generatePosterPdf(
+            context = context,
+            store = store,
+            logoBitmap = null,
+            settings = saved,
+            catalogUrl = permanentUrl
+        )
+        assertTrue(pdfFile.exists() && pdfFile.length() > 500L)
+
+        // Superuser changes storeCode -> warns & keeps previous code in snapshot
+        viewModel.enterPrototypeRole(KazitaRole.SUPERUSER, modaId)
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.changeStoreCodeBySuperuser(modaId, "MSUR26"))
+        assertEquals("MSUR26", viewModel.stores.value.first { it.id == modaId }.effectiveStoreCode())
+        assertTrue(viewModel.actionFeedback.value.orEmpty().contains("Los carteles impresos con el código anterior seguirán funcionando"))
+    }
 }
+
 
 
 

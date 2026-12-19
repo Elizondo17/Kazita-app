@@ -92,6 +92,8 @@ import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SaleReturnOrExchangeCalculation
 import com.example.data.model.SellerCommission
 import com.example.data.model.SellerCommissionSettlementSummary
+import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.appendPreviousStoreCode
 import com.example.data.model.availableComboUnits
 import com.example.data.model.comboRegularPrice
 import com.example.data.model.computeProratedSaleReturn
@@ -332,6 +334,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _publishedCatalogSnapshot = MutableStateFlow<PublicCatalogSnapshot?>(null)
     val publishedCatalogSnapshot: StateFlow<PublicCatalogSnapshot?> = _publishedCatalogSnapshot.asStateFlow()
+
+    private val _activeStorePosterSettings = MutableStateFlow(StoreQrPosterSettings())
+    val activeStorePosterSettings: StateFlow<StoreQrPosterSettings> = _activeStorePosterSettings.asStateFlow()
 
     private val _isPublishingCatalog = MutableStateFlow(false)
     val isPublishingCatalog: StateFlow<Boolean> = _isPublishingCatalog.asStateFlow()
@@ -2581,6 +2586,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         persistLocal()
                     }
             }
+            launch {
+                cloudRepo.observePosterSettings(storeId)
+                    .catch { }
+                    .collect { settings ->
+                        _activeStorePosterSettings.value = settings.sanitized(storeId)
+                        runCatching { userPrefsStore.savePosterSettings(storeId, settings) }
+                    }
+            }
             if (_sessionUser.value?.role == KazitaRole.SUPERUSER) {
                 launch {
                     cloudRepo.observeStoreAuditLogs(storeId)
@@ -4253,6 +4266,125 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val base = "${KazitaSampleData.effectivePublicCatalogBaseUrl()}?tienda=${store.effectiveStoreCode()}"
         val sellerCode = seller?.effectiveSellerCode()?.trim().orEmpty()
         return if (sellerCode.isNotBlank()) "$base&v=$sellerCode" else base
+    }
+
+    fun buildPermanentCatalogQrUrl(store: StoreSummary): String =
+        com.example.data.model.buildPermanentCatalogQrUrl(
+            baseUrl = _publicBaseUrl.value,
+            storeCode = store.effectiveStoreCode()
+        )
+
+    fun refreshLocalPosterSettingsForActiveStore() {
+        val store = resolveActiveStore() ?: return
+        viewModelScope.launch {
+            val loaded = runCatching { userPrefsStore.loadPosterSettings(store.id) }
+                .getOrDefault(StoreQrPosterSettings(storeId = store.id))
+            _activeStorePosterSettings.value = loaded.sanitized(store.id)
+        }
+    }
+
+    fun saveStorePosterSettings(settings: StoreQrPosterSettings): Boolean {
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Iniciá sesión para guardar la configuración del cartel."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo el dueño o admin pueden modificar el cartel."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val clean = settings.sanitized(store.id).copy(updatedAtMs = nowMs)
+        val previous = _activeStorePosterSettings.value
+        _activeStorePosterSettings.value = clean
+        viewModelScope.launch {
+            runCatching { userPrefsStore.savePosterSettings(store.id, clean) }
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePosterSettings(store.id, clean)
+                if (res.isFailure) {
+                    _activeStorePosterSettings.value = previous
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo guardar la configuración del cartel."
+                } else {
+                    _actionFeedback.value = "Cartel guardado para todo el equipo."
+                }
+            }
+        } else {
+            _actionFeedback.value = "Cartel guardado en este dispositivo."
+        }
+        return true
+    }
+
+    fun changeStoreCodeBySuperuser(storeId: String, newCodeRaw: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        if (user.role != KazitaRole.SUPERUSER) {
+            _actionFeedback.value = "Solo el Superusuario puede cambiar el código de una tienda."
+            return false
+        }
+        val store = _stores.value.firstOrNull { it.id == storeId } ?: return false
+        val oldCode = store.effectiveStoreCode()
+        val newCode = newCodeRaw.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (newCode.length !in 4..12) {
+            _actionFeedback.value = "El código debe tener entre 4 y 12 caracteres (A-Z, 0-9 o -)."
+            return false
+        }
+        if (newCode == oldCode) {
+            _actionFeedback.value = "El código es igual al actual."
+            return false
+        }
+        if (_stores.value.any { it.id != storeId && it.effectiveStoreCode().equals(newCode, ignoreCase = true) }) {
+            _actionFeedback.value = "Ese código ya pertenece a otra tienda."
+            return false
+        }
+        val previousStores = _stores.value
+        val previousSnap = _publishedCatalogSnapshot.value
+        val nextPrevCodes = appendPreviousStoreCode(
+            existing = previousSnap?.takeIf { it.storeId == storeId }?.previousCodes.orEmpty(),
+            oldCode = oldCode,
+            newCode = newCode
+        )
+        _stores.value = _stores.value.map {
+            if (it.id == storeId) it.copy(storeCode = newCode) else it
+        }
+        if (previousSnap?.storeId == storeId) {
+            _publishedCatalogSnapshot.value = previousSnap.copy(
+                storeCode = newCode,
+                previousCodes = nextPrevCodes
+            )
+        }
+        persistLocal()
+        emitPlatformAudit(
+            "STORE_CODE_CHANGED",
+            storeId,
+            "Código cambiado de $oldCode a $newCode (alias conservados: ${nextPrevCodes.joinToString(",")})"
+        )
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.changeStoreCodeBySuperuser(store, newCode)
+                if (res.isFailure) {
+                    _stores.value = previousStores
+                    _publishedCatalogSnapshot.value = previousSnap
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo cambiar el código de la tienda."
+                } else {
+                    val savedPrev = res.getOrNull().orEmpty()
+                    val currentSnap = _publishedCatalogSnapshot.value
+                    if (currentSnap?.storeId == storeId) {
+                        _publishedCatalogSnapshot.value = currentSnap.copy(
+                            storeCode = newCode,
+                            previousCodes = savedPrev
+                        )
+                    }
+                    _actionFeedback.value = "Código actualizado a $newCode. Los carteles impresos con el código anterior seguirán funcionando."
+                }
+            }
+        } else {
+            _actionFeedback.value = "Código actualizado a $newCode. Los carteles impresos con el código anterior seguirán funcionando."
+        }
+        return true
     }
 
     fun approveStoreSolicitudByOwner(

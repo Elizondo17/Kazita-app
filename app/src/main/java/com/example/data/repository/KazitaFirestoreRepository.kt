@@ -48,6 +48,7 @@ import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.MAX_BULK_STORE_BATCH_OPS
 import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.MAX_PREVIOUS_STORE_CODES
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
 import com.example.data.model.PLATFORM_STORE_NOTES_COLLECTION
 import com.example.data.model.PreOrderStatus
@@ -70,7 +71,10 @@ import com.example.data.model.SalePaymentStatus
 import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SaleReturnCalculation
 import com.example.data.model.SaleReturnOrExchangeCalculation
+import com.example.data.model.POSTER_SETTINGS_DOC_ID
 import com.example.data.model.SellerCommission
+import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.appendPreviousStoreCode
 import com.example.data.model.availableComboUnits
 import com.example.data.model.comboRegularPrice
 import com.example.data.model.SolicitudStatus
@@ -3152,7 +3156,7 @@ class KazitaFirestoreRepository(context: Context) {
 
         val candidateItems = (comboCatalogItems + regularItems).take(MAX_PUBLIC_CATALOG_ITEMS)
 
-        fun buildPayloadWith(itemsList: List<PublicCatalogSnapshotItem>): Map<String, Any> = buildMap {
+        fun buildPayloadWith(itemsList: List<PublicCatalogSnapshotItem>, previousCodes: List<String> = emptyList()): Map<String, Any> = buildMap {
             put("storeId", store.id)
             put("storeCode", cleanCode)
             put("name", cleanName)
@@ -3164,6 +3168,9 @@ class KazitaFirestoreRepository(context: Context) {
             put("publicSellers", publicSellersMap)
             put("items", itemsList.map(::buildSingleDocItemMap))
             put("promotions", activePromos.map(::buildSingleDocPromotionMap))
+            if (previousCodes.isNotEmpty()) {
+                put("previousCodes", previousCodes.take(MAX_PREVIOUS_STORE_CODES))
+            }
             put("updatedAtMs", nowMs)
             put("updatedAt", FieldValue.serverTimestamp())
         }
@@ -3254,8 +3261,25 @@ class KazitaFirestoreRepository(context: Context) {
                 promotions = promotions,
                 nowMs = nowMs
             )
-            pubRef.set(payload).await()
-            Result.success(publishResult)
+            val existingPrevCodes = runCatching {
+                val existingSnap = pubRef.get().await()
+                val oldStoredCode = existingSnap.getString("storeCode").orEmpty()
+                val rawPrev = (existingSnap.get("previousCodes") as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.uppercase()?.takeIf { s -> s.length >= 4 } }
+                    .orEmpty()
+                appendPreviousStoreCode(rawPrev, oldStoredCode, store.effectiveStoreCode())
+            }.getOrDefault(emptyList())
+            val finalPayload = if (existingPrevCodes.isNotEmpty()) {
+                payload.toMutableMap().apply { put("previousCodes", existingPrevCodes) }
+            } else {
+                payload
+            }
+            pubRef.set(finalPayload).await()
+            Result.success(
+                publishResult.copy(
+                    snapshot = publishResult.snapshot.copy(previousCodes = existingPrevCodes)
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -3409,6 +3433,10 @@ class KazitaFirestoreRepository(context: Context) {
                     publicSellers = sellers,
                     items = parsedItems,
                     promotions = parsedPromos,
+                    previousCodes = (snap.get("previousCodes") as? List<*>)
+                        ?.mapNotNull { it?.toString()?.trim()?.uppercase()?.takeIf { s -> s.length >= 4 } }
+                        ?.take(MAX_PREVIOUS_STORE_CODES)
+                        .orEmpty(),
                     updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                     isFromLegacySubcollection = isLegacy
                 )
@@ -8183,6 +8211,161 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, payoutRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPosterSettings(storeId: String): Result<StoreQrPosterSettings> {
+        val docPath = "stores/$storeId/settings/$POSTER_SETTINGS_DOC_ID"
+        return try {
+            requireUserId()
+            val snap = db.document(docPath).get().await()
+            if (!snap.exists()) {
+                return Result.success(StoreQrPosterSettings(storeId = storeId))
+            }
+            val parsed = snap.toObject(StoreQrPosterSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.sanitized(storeId)
+                ?: StoreQrPosterSettings(storeId = storeId)
+            Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePosterSettings(
+        storeId: String,
+        settings: StoreQrPosterSettings
+    ): Result<StoreQrPosterSettings> {
+        val docPath = "stores/$storeId/settings/$POSTER_SETTINGS_DOC_ID"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = settings.sanitized(storeId).copy(updatedAtMs = nowMs)
+            val payload = mapOf(
+                "storeId" to clean.storeId,
+                "headline" to clean.headline,
+                "formatRaw" to clean.formatRaw,
+                "orientationRaw" to clean.orientationRaw,
+                "styleRaw" to clean.styleRaw,
+                "showWhatsapp" to clean.showWhatsapp,
+                "whatsappPhone" to clean.whatsappPhone,
+                "customNote" to clean.customNote,
+                "showWhatsappQr" to clean.showWhatsappQr,
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.document(docPath).set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observePosterSettings(storeId: String): Flow<StoreQrPosterSettings> = callbackFlow {
+        val uid = currentFirebaseUser()?.uid
+        if (uid.isNullOrBlank() || storeId.isBlank()) {
+            trySend(StoreQrPosterSettings(storeId = storeId))
+            close()
+            return@callbackFlow
+        }
+        val docPath = "stores/$storeId/settings/$POSTER_SETTINGS_DOC_ID"
+        val reg = db.document(docPath).addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.GET, docPath)
+                close(error)
+                return@addSnapshotListener
+            }
+            val parsed = if (snap != null && snap.exists()) {
+                snap.toObject(StoreQrPosterSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.sanitized(storeId)
+                    ?: StoreQrPosterSettings(storeId = storeId)
+            } else {
+                StoreQrPosterSettings(storeId = storeId)
+            }
+            trySend(parsed)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    /**
+     * Cambia el código de una tienda (exclusivo Superusuario) y guarda el código anterior
+     * en `previousCodes` (máximo 5) dentro de `public_catalog/{storeId}` para que los carteles
+     * impresos con el código viejo sigan funcionando.
+     */
+    suspend fun changeStoreCodeBySuperuser(
+        store: StoreSummary,
+        newCodeRaw: String
+    ): Result<List<String>> {
+        val storeId = store.id
+        val oldCode = store.effectiveStoreCode()
+        val newCode = newCodeRaw.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+        if (newCode.length !in 4..12) {
+            return Result.failure(IllegalArgumentException("El código debe tener entre 4 y 12 caracteres (A-Z, 0-9 o -)."))
+        }
+        if (newCode == oldCode) {
+            return Result.success(emptyList())
+        }
+        val storePath = "stores/$storeId"
+        return try {
+            requireUserId()
+            val codeRef = db.collection("store_codes").document(newCode)
+            val existingCodeSnap = codeRef.get().await()
+            if (existingCodeSnap.exists() && existingCodeSnap.getString("storeId") != storeId) {
+                return Result.failure(IllegalStateException("Ese código ya pertenece a otra tienda."))
+            }
+            val pubRef = db.collection("public_catalog").document(storeId)
+            val pubSnap = pubRef.get().await()
+            val currentPrev = if (pubSnap.exists()) {
+                (pubSnap.get("previousCodes") as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.uppercase()?.takeIf { s -> s.length >= 4 } }
+                    .orEmpty()
+            } else emptyList()
+            val nextPrev = appendPreviousStoreCode(currentPrev, oldCode, newCode)
+            val nowMs = System.currentTimeMillis()
+            val batch = db.batch()
+            batch.update(
+                db.document(storePath),
+                mapOf(
+                    "storeCode" to newCode,
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val ownerEmails = store.resolvedOwnerEmails()
+            batch.set(
+                codeRef,
+                mapOf(
+                    "storeCode" to newCode,
+                    "storeId" to storeId,
+                    "storeName" to store.name.trim().take(60),
+                    "ownerEmails" to ownerEmails,
+                    "active" to store.active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (pubSnap.exists()) {
+                batch.update(
+                    pubRef,
+                    mapOf(
+                        "storeCode" to newCode,
+                        "previousCodes" to nextPrev,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(nextPrev)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
             Result.failure(e)
         }
     }

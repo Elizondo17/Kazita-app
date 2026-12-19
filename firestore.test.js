@@ -5728,6 +5728,148 @@ test("Returns & exchanges rules, sellersCanRegisterReturns toggle, stock increme
   );
 });
 
+test("qr_poster_settings_and_public_catalog_previous_codes", async () => {
+  const storeId = "store_poster_1";
+  const ownerEmail = "owner_poster@example.com";
+  const sellerEmail = "seller_poster@example.com";
+  const superEmail = SUPERUSER_EMAIL;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set({
+      name: "Moda Poster",
+      storeCode: "MPOST1",
+      active: true,
+      ownerEmail,
+      ownerName: "Owner Poster",
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [sellerEmail],
+      memberEmails: [ownerEmail, sellerEmail],
+      maxOwners: 2,
+      maxAdmins: 2,
+      maxSellers: 5,
+      expiresAtMs: Date.now() + 86_400_000 * 30,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner").set({
+      storeId,
+      uid: "owner_poster_uid",
+      name: "Owner Poster",
+      email: ownerEmail,
+      roleRaw: "OWNER",
+      whatsappPhone: "",
+      sellerCode: "OWN1",
+      catalogCode: "OWN1",
+      active: true,
+      enabled: true,
+      todaySalesTotal: 0,
+      todayFixedProfitTotal: 0,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller").set({
+      storeId,
+      uid: "seller_poster_uid",
+      name: "Seller Poster",
+      email: sellerEmail,
+      roleRaw: "SELLER",
+      whatsappPhone: "",
+      sellerCode: "SEL1",
+      catalogCode: "SEL1",
+      active: true,
+      enabled: true,
+      todaySalesTotal: 0,
+      todayFixedProfitTotal: 0,
+      createdAt: pastDate(5),
+      updatedAt: pastDate(5),
+    });
+    await db.collection("public_catalog").doc(storeId).set({
+      storeId,
+      storeCode: "MPOST1",
+      name: "Moda Poster",
+      active: true,
+      expiresAtMs: Date.now() + 86_400_000 * 30,
+      publicSellers: [],
+      ownerWhatsapp: "",
+      items: [],
+      updatedAtMs: Date.now() - 1000,
+      updatedAt: pastDate(1),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("owner_poster_uid", { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("seller_poster_uid", { email: sellerEmail, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext("intruder_poster_uid", { email: "intruder@example.com", email_verified: true }).firestore();
+  const superDb = testEnv.authenticatedContext("super_poster_uid", { email: superEmail, email_verified: true }).firestore();
+
+  const posterRef = (db) => db.collection("stores").doc(storeId).collection("settings").doc("poster");
+  const validPoster = {
+    storeId,
+    headline: "Mirá nuestro catálogo",
+    formatRaw: "A4",
+    orientationRaw: "VERTICAL",
+    styleRaw: "CLASICO",
+    showWhatsapp: true,
+    whatsappPhone: "5491112345678",
+    customNote: "Lun a Vie 9 a 19",
+    showWhatsappQr: false,
+    updatedAtMs: Date.now() - 1000,
+    updatedAt: pastDate(1),
+  };
+
+  // Seller cannot write poster settings; owner can
+  await assertFails(posterRef(sellerDb).set(validPoster));
+  await assertFails(posterRef(intruderDb).set(validPoster));
+  await assertSucceeds(posterRef(ownerDb).set(validPoster));
+
+  // Seller and owner can read poster settings; intruder cannot
+  await assertSucceeds(posterRef(ownerDb).get());
+  await assertSucceeds(posterRef(sellerDb).get());
+  await assertFails(posterRef(intruderDb).get());
+
+  // Invalid style / extra field / oversized note rejected
+  await assertFails(posterRef(ownerDb).set({ ...validPoster, styleRaw: "NEON" }));
+  await assertFails(posterRef(ownerDb).set({ ...validPoster, extraField: true }));
+  await assertFails(posterRef(ownerDb).set({ ...validPoster, customNote: "x".repeat(121) }));
+
+  // Superuser can update storeCode and preserve previousCodes (<= 5 valid codes)
+  await assertSucceeds(
+    superDb.collection("public_catalog").doc(storeId).update({
+      storeCode: "MPOST2",
+      previousCodes: ["MPOST1", "OLD01", "OLD02", "OLD03", "OLD04"],
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(1),
+    })
+  );
+  // > 5 previousCodes rejected
+  await assertFails(
+    superDb.collection("public_catalog").doc(storeId).update({
+      previousCodes: ["C1111", "C2222", "C3333", "C4444", "C5555", "C6666"],
+      updatedAtMs: Date.now() - 400,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Non-super cannot change storeCode via partial update on store
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      storeCode: "HACK99",
+      updatedAtMs: Date.now() - 300,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Superuser CAN update storeCode on store doc
+  await assertSucceeds(
+    superDb.collection("stores").doc(storeId).update({
+      storeCode: "MPOST2",
+      updatedAtMs: Date.now() - 200,
+      updatedAt: pastDate(1),
+    })
+  );
+});
+
+
 
 
 

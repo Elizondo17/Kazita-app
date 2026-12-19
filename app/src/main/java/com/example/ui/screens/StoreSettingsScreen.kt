@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SettingsBrightness
@@ -136,7 +137,8 @@ enum class SettingsInitialFocus {
 fun StoreSettingsScreen(
     viewModel: KazitaViewModel,
     initialFocus: SettingsInitialFocus = SettingsInitialFocus.DEFAULT,
-    onConsumeInitialFocus: () -> Unit = {}
+    onConsumeInitialFocus: () -> Unit = {},
+    onOpenQrPoster: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -249,6 +251,7 @@ fun StoreSettingsScreen(
         if (myMemberProfile != null) idx += 1 // Mi WhatsApp
         if (isSuperuser) idx += 2 // Superuser WhatsApp + Battery optimization card
         if (isAdmin) idx += 1 // ShareKazitaStoreCard
+        idx += 1 // Cartel con QR card (all active store members)
         if (hasSolicitudesRetryBanner) idx += 1 // SolicitudRetryBannerCard
         if (hasPendingSolicitudesSection) idx += 1 + pendingStoreSolicitudes.size
         if (isAdmin) idx += 3 // Nombre de Tienda + Logo + Paleta
@@ -875,6 +878,62 @@ fun StoreSettingsScreen(
                         sharePlainText(context, viewModel.buildAppShareText(), "Compartir Kazita")
                     }
                 )
+            }
+        }
+
+        // 3b. Cartel con QR para imprimir (visible para todo el equipo; solo dueño/admin configuran)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCode2,
+                        contentDescription = null,
+                        tint = brand.primaryContent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.qr_poster_settings_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.qr_poster_settings_subtitle),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenQrPoster,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_qr_poster_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.qr_poster_open_cta),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
 

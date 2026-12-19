@@ -29,6 +29,10 @@
       {
         "source": "/catalogo/**",
         "destination": "/catalogo.html"
+      },
+      {
+        "source": "/c/**",
+        "destination": "/catalogo.html"
       }
     ],
     "headers": [

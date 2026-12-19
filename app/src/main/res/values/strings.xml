@@ -692,4 +692,40 @@
     <string name="commissions_receipt_pdf_chooser">Compartir PDF de comisiones</string>
     <string name="commissions_receipt_pdf_subject">Recibo de comisiones %1$s — %2$s</string>
     <string name="commissions_seller_hidden_notice">Tenés activado ocultar tu ganancia en pantalla.</string>
+
+    <!-- Cartel con QR imprimible -->
+    <string name="qr_poster_title">Cartel con QR</string>
+    <string name="qr_poster_open_cta">Cartel con QR</string>
+    <string name="qr_poster_settings_title">Cartel con QR para imprimir</string>
+    <string name="qr_poster_settings_subtitle">Generá un cartel A4 o A5 con tu QR permanente para pegar en el local.</string>
+    <string name="qr_poster_stable_legend">Este QR no cambia aunque actualices el catálogo</string>
+    <string name="qr_poster_readonly_seller_hint">Solo el dueño o admin pueden cambiar el diseño. Vos podés verlo, imprimirlo y compartirlo.</string>
+    <string name="qr_poster_headline_label">Titular del cartel</string>
+    <string name="qr_poster_headline_chip_catalog">Mirá nuestro catálogo</string>
+    <string name="qr_poster_headline_chip_whatsapp">Escaneá y pedí por WhatsApp</string>
+    <string name="qr_poster_format_label">Formato de hoja</string>
+    <string name="qr_poster_orientation_label">Orientación</string>
+    <string name="qr_poster_style_label">Estilo</string>
+    <string name="qr_poster_show_whatsapp_toggle">Mostrar WhatsApp de la tienda</string>
+    <string name="qr_poster_whatsapp_phone_label">WhatsApp de la tienda</string>
+    <string name="qr_poster_show_whatsapp_qr_toggle">Sumar segundo QR de WhatsApp</string>
+    <string name="qr_poster_custom_note_label">Horarios o dirección (hasta 2 líneas)</string>
+    <string name="qr_poster_save_cta">Guardar diseño</string>
+    <string name="qr_poster_print_cta">Imprimir</string>
+    <string name="qr_poster_share_pdf_cta">Compartir PDF</string>
+    <string name="qr_poster_save_png_cta">Guardar PNG</string>
+    <string name="qr_poster_pdf_chooser">Compartir cartel PDF</string>
+    <string name="qr_poster_pdf_subject">Cartel con QR — %1$s</string>
+    <string name="qr_poster_png_chooser">Compartir cartel PNG</string>
+    <string name="qr_poster_png_saved">Imagen guardada en la galería (300 dpi).</string>
+    <string name="qr_poster_png_error">No se pudo guardar la imagen PNG.</string>
+    <string name="qr_poster_pdf_error">No se pudo generar el PDF del cartel.</string>
+    <string name="qr_poster_print_error">No se pudo abrir el servicio de impresión.</string>
+    <string name="qr_poster_whatsapp_qr_caption">Escribinos por WhatsApp</string>
+    <string name="qr_poster_min_size_info">Márgenes seguros: 10 mm · QR mínimo: %1$d cm</string>
+    <string name="superuser_change_store_code_menu">Cambiar código de tienda</string>
+    <string name="superuser_change_store_code_title">Cambiar código de %1$s</string>
+    <string name="superuser_change_store_code_warning">Los carteles impresos con el código anterior seguirán funcionando. Guardaremos el código viejo como alias (máximo 5).</string>
+    <string name="superuser_change_store_code_label">Nuevo código (4 a 12 caracteres)</string>
+    <string name="superuser_change_store_code_confirm">Confirmar cambio</string>
 </resources>

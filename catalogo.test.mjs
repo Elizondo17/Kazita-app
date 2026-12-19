@@ -177,3 +177,28 @@ test('evaluateCatalogPricing matches app rules for 2x1, 2da 50%, combos, offers 
   assert.ok(res3.appliedPromotions.some((p) => p.discountAmount === 6000));
 });
 
+test('permanent /c/CODIGO links, previousCodes alias matching, and unavailable message', () => {
+  assert.equal(Helpers.extractStoreCodeFromLocation('/c/msur24', ''), 'MSUR24');
+  assert.equal(Helpers.extractStoreCodeFromLocation('/c/MSUR-24/', ''), 'MSUR-24');
+  assert.equal(Helpers.extractStoreCodeFromLocation('/catalogo.html', '?tienda=abc123&v=sof'), 'ABC123');
+  assert.equal(Helpers.extractStoreCodeFromLocation('/otro', ''), '');
+
+  const primaryQuery = Helpers.buildCatalogQueryBody('storeCode', 'EQUAL', 'MSUR24');
+  assert.equal(primaryQuery.structuredQuery.where.fieldFilter.field.fieldPath, 'storeCode');
+  assert.equal(primaryQuery.structuredQuery.where.fieldFilter.op, 'EQUAL');
+  assert.equal(primaryQuery.structuredQuery.where.fieldFilter.value.stringValue, 'MSUR24');
+
+  const aliasQuery = Helpers.buildCatalogQueryBody('previousCodes', 'ARRAY_CONTAINS', 'OLD01');
+  assert.equal(aliasQuery.structuredQuery.where.fieldFilter.field.fieldPath, 'previousCodes');
+  assert.equal(aliasQuery.structuredQuery.where.fieldFilter.op, 'ARRAY_CONTAINS');
+  assert.equal(aliasQuery.structuredQuery.where.fieldFilter.value.stringValue, 'OLD01');
+
+  const snap = { storeCode: 'NEW2026', previousCodes: ['OLD01', 'MSUR24'] };
+  assert.equal(Helpers.matchesCatalogStoreCode(snap, 'new2026'), true);
+  assert.equal(Helpers.matchesCatalogStoreCode(snap, 'OLD01'), true);
+  assert.equal(Helpers.matchesCatalogStoreCode(snap, 'UNKNOWN'), false);
+
+  assert.equal(Helpers.unavailableMessage, 'Este catálogo ya no está disponible.');
+});
+
+

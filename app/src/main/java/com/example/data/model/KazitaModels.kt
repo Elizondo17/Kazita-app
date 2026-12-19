@@ -546,6 +546,7 @@ data class PublicCatalogSnapshot(
     val publicSellers: Map<String, PublicCatalogSellerInfo> = emptyMap(),
     val items: List<PublicCatalogSnapshotItem> = emptyList(),
     val promotions: List<KazitaPromotion> = emptyList(),
+    val previousCodes: List<String> = emptyList(),
     val updatedAtMs: Long = 0L,
     val isFromLegacySubcollection: Boolean = false
 )
@@ -1607,6 +1608,7 @@ enum class WhatsNewDestination {
     DAILY_CLOSING,
     EXPENSES_CASH,
     DISCOUNT_CODES,
+    QR_POSTER,
     SETTINGS,
     SUPERUSER_PANEL;
 
@@ -1615,7 +1617,7 @@ enum class WhatsNewDestination {
         DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES -> role.isStoreManager
         SUPERUSER_PANEL -> role == KazitaRole.SUPERUSER
         NEW_SALE, STOCK, CATALOG, PRE_ORDERS, CLIENTS, SOCIAL_POST,
-        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, SETTINGS -> true
+        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, SETTINGS -> true
     }
 
     companion object {
@@ -7642,8 +7644,199 @@ fun buildCommissionPayoutWhatsappText(
     return sb.toString().trim()
 }
 
+// ==================== CARTEL CON QR IMPRIMIBLE ====================
 
+const val MAX_PREVIOUS_STORE_CODES = 5
+const val POSTER_HEADLINE_DEFAULT = "Mirá nuestro catálogo"
+const val POSTER_HEADLINE_ALT = "Escaneá y pedí por WhatsApp"
+const val POSTER_MARGIN_MM = 10.0
+const val POSTER_MIN_QR_A4_MM = 60.0
+const val POSTER_MIN_QR_A5_MM = 40.0
+const val POSTER_DPI = 300
+const val MM_PER_INCH = 25.4
+const val PT_PER_INCH = 72.0
+const val POSTER_SETTINGS_DOC_ID = "poster"
 
+enum class QrPosterFormat(
+    val label: String,
+    val widthMmPortrait: Double,
+    val heightMmPortrait: Double,
+    val minQrMm: Double
+) {
+    A4("A4", 210.0, 297.0, POSTER_MIN_QR_A4_MM),
+    A5("A5", 148.0, 210.0, POSTER_MIN_QR_A5_MM);
 
+    companion object {
+        fun fromRaw(raw: String?): QrPosterFormat =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: A4
+    }
+}
 
+enum class QrPosterOrientation(val label: String) {
+    VERTICAL("Vertical"),
+    HORIZONTAL("Horizontal");
 
+    companion object {
+        fun fromRaw(raw: String?): QrPosterOrientation =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: VERTICAL
+    }
+}
+
+enum class QrPosterStyle(val label: String) {
+    CLASICO("Clásico"),
+    MODERNO("Moderno"),
+    OSCURO("Oscuro");
+
+    companion object {
+        fun fromRaw(raw: String?): QrPosterStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CLASICO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreQrPosterSettings(
+    val storeId: String = "",
+    val headline: String = POSTER_HEADLINE_DEFAULT,
+    val formatRaw: String = QrPosterFormat.A4.name,
+    val orientationRaw: String = QrPosterOrientation.VERTICAL.name,
+    val styleRaw: String = QrPosterStyle.CLASICO.name,
+    val showWhatsapp: Boolean = false,
+    val whatsappPhone: String = "",
+    val customNote: String = "",
+    val showWhatsappQr: Boolean = false,
+    val updatedAtMs: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val format: QrPosterFormat get() = QrPosterFormat.fromRaw(formatRaw)
+    val orientation: QrPosterOrientation get() = QrPosterOrientation.fromRaw(orientationRaw)
+    val style: QrPosterStyle get() = QrPosterStyle.fromRaw(styleRaw)
+
+    fun sanitized(targetStoreId: String = storeId): StoreQrPosterSettings = copy(
+        storeId = targetStoreId,
+        headline = headline.trim().ifBlank { POSTER_HEADLINE_DEFAULT }.take(80),
+        formatRaw = format.name,
+        orientationRaw = orientation.name,
+        styleRaw = style.name,
+        whatsappPhone = sanitizeWhatsappNumber(whatsappPhone).take(20),
+        customNote = customNote.replace("\r", "")
+            .split("\n")
+            .take(2)
+            .joinToString("\n") { it.trim() }
+            .trim()
+            .take(120)
+    )
+}
+
+/**
+ * URL permanente y determinística del catálogo para el QR imprimible.
+ * No incluye vendedor, fechas, versiones ni ningún parámetro variable.
+ */
+fun buildPermanentCatalogQrUrl(
+    baseUrl: String,
+    storeCode: String
+): String {
+    val cleanBase = baseUrl.trim().trimEnd('/').ifBlank {
+        KazitaSampleData.effectiveHostingBaseUrl().trimEnd('/')
+    }
+    val cleanCode = storeCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+    return "$cleanBase/c/$cleanCode"
+}
+
+/**
+ * URL directa de chat de WhatsApp sin parámetros variables.
+ */
+fun buildWhatsappChatQrUrl(phoneRaw: String): String {
+    val digits = sanitizeWhatsappNumber(phoneRaw)
+    return if (digits.length >= 8) "https://wa.me/$digits" else ""
+}
+
+/**
+ * Agrega un código anterior a la lista de alias `previousCodes` (máximo 5, sin duplicados
+ * y sin incluir el código nuevo actual).
+ */
+fun appendPreviousStoreCode(
+    existing: List<String>,
+    oldCode: String,
+    newCode: String
+): List<String> {
+    val cleanNew = newCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+    val cleanOld = oldCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+    val ordered = buildList {
+        if (cleanOld.length >= 4 && cleanOld != cleanNew) add(cleanOld)
+        existing.forEach { raw ->
+            val clean = raw.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+            if (clean.length >= 4 && clean != cleanNew && clean !in this) {
+                add(clean)
+            }
+        }
+    }
+    return ordered.take(MAX_PREVIOUS_STORE_CODES)
+}
+
+data class QrPosterLayoutMetrics(
+    val pageWidthMm: Double,
+    val pageHeightMm: Double,
+    val marginMm: Double,
+    val logoSizeMm: Double,
+    val mainQrSizeMm: Double,
+    val whatsappQrSizeMm: Double
+) {
+    val contentWidthMm: Double get() = pageWidthMm - marginMm * 2.0
+    val contentHeightMm: Double get() = pageHeightMm - marginMm * 2.0
+    val pageWidthPt: Int get() = kotlin.math.round(pageWidthMm * PT_PER_INCH / MM_PER_INCH).toInt()
+    val pageHeightPt: Int get() = kotlin.math.round(pageHeightMm * PT_PER_INCH / MM_PER_INCH).toInt()
+    val pageWidthPx300: Int get() = kotlin.math.round(pageWidthMm * POSTER_DPI / MM_PER_INCH).toInt()
+    val pageHeightPx300: Int get() = kotlin.math.round(pageHeightMm * POSTER_DPI / MM_PER_INCH).toInt()
+    val aspectRatio: Float get() = (pageWidthMm / pageHeightMm).toFloat()
+}
+
+/**
+ * Calcula las medidas exactas del cartel en milímetros respetando márgenes seguros de 10 mm
+ * y tamaños mínimos del QR principal: 60 mm en A4 y 40 mm en A5.
+ */
+fun computeQrPosterLayout(
+    format: QrPosterFormat,
+    orientation: QrPosterOrientation,
+    hasWhatsappQr: Boolean
+): QrPosterLayoutMetrics {
+    val pageW = if (orientation == QrPosterOrientation.VERTICAL) format.widthMmPortrait else format.heightMmPortrait
+    val pageH = if (orientation == QrPosterOrientation.VERTICAL) format.heightMmPortrait else format.widthMmPortrait
+    val minQr = format.minQrMm
+    val margin = POSTER_MARGIN_MM
+
+    val isA4 = format == QrPosterFormat.A4
+    val isPortrait = orientation == QrPosterOrientation.VERTICAL
+
+    val mainQr = when {
+        isA4 && isPortrait -> if (hasWhatsappQr) 92.0 else 112.0
+        isA4 && !isPortrait -> if (hasWhatsappQr) 82.0 else 96.0
+        !isA4 && isPortrait -> if (hasWhatsappQr) 64.0 else 78.0
+        else -> if (hasWhatsappQr) 58.0 else 68.0
+    }.coerceAtLeast(minQr)
+
+    val waQr = if (hasWhatsappQr) {
+        when {
+            isA4 && isPortrait -> 36.0
+            isA4 && !isPortrait -> 38.0
+            !isA4 && isPortrait -> 28.0
+            else -> 30.0
+        }
+    } else 0.0
+
+    val logoMm = when {
+        isA4 && isPortrait -> 38.0
+        isA4 && !isPortrait -> 32.0
+        !isA4 && isPortrait -> 28.0
+        else -> 24.0
+    }
+
+    return QrPosterLayoutMetrics(
+        pageWidthMm = pageW,
+        pageHeightMm = pageH,
+        marginMm = margin,
+        logoSizeMm = logoMm,
+        mainQrSizeMm = mainQr,
+        whatsappQrSizeMm = waQr
+    )
+}

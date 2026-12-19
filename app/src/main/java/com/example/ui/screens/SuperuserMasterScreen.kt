@@ -249,6 +249,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var manualDateStore by remember { mutableStateOf<StoreSummary?>(null) }
     var deleteCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
     var blockPaymentCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
+    var changeCodeCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
     var registerPaymentCandidateStore by remember { mutableStateOf<StoreSummary?>(null) }
     var removeOwnerCandidate by remember { mutableStateOf<Triple<StoreSummary, String, StoreMember?>?>(null) }
 
@@ -1043,6 +1044,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                         onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
                                         onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onRequestChangeStoreCode = { changeCodeCandidateStore = store },
                                         onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
                                         onRequestRegisterPayment = { registerPaymentCandidateStore = store },
                                         onRemindPayment = {
@@ -1129,6 +1131,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                             onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
                                             onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                            onRequestChangeStoreCode = { changeCodeCandidateStore = store },
                                             onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
                                             onRequestRegisterPayment = { registerPaymentCandidateStore = store },
                                             onRemindPayment = {
@@ -1201,6 +1204,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                         onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
                                         onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onRequestChangeStoreCode = { changeCodeCandidateStore = store },
                                         onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
                                         onRequestRegisterPayment = { registerPaymentCandidateStore = store },
                                         onRemindPayment = {
@@ -1272,6 +1276,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                         onArchiveStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = true) },
                                         onRestoreStore = { viewModel.setStoreArchivedBySuperuser(store.id, archived = false) },
                                         onRequestBlockPayment = { blockPaymentCandidateStore = store },
+                                        onRequestChangeStoreCode = { changeCodeCandidateStore = store },
                                         onUnblockPayment = { viewModel.unblockStoreFromPayment(store.id) },
                                         onRequestRegisterPayment = { registerPaymentCandidateStore = store },
                                         onRemindPayment = {
@@ -1668,6 +1673,52 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         )
     }
 
+    changeCodeCandidateStore?.let { store ->
+        var nextCodeInput by remember(store.id) { mutableStateOf(store.effectiveStoreCode()) }
+        AlertDialog(
+            onDismissRequest = { changeCodeCandidateStore = null },
+            title = { Text(stringResource(R.string.superuser_change_store_code_title, store.name)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.superuser_change_store_code_warning),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    OutlinedTextField(
+                        value = nextCodeInput,
+                        onValueChange = { raw ->
+                            nextCodeInput = raw.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+                        },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.superuser_change_store_code_label)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("change_store_code_input_${store.id}")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (viewModel.changeStoreCodeBySuperuser(store.id, nextCodeInput)) {
+                            changeCodeCandidateStore = null
+                        }
+                    },
+                    enabled = nextCodeInput.length in 4..12 && nextCodeInput != store.effectiveStoreCode(),
+                    modifier = Modifier.testTag("confirm_change_store_code_${store.id}")
+                ) {
+                    Text(stringResource(R.string.superuser_change_store_code_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { changeCodeCandidateStore = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     registerPaymentCandidateStore?.let { store ->
         RegisterStorePaymentDialog(
             store = store,
@@ -1720,6 +1771,7 @@ private fun StoreQuotaCard(
     onArchiveStore: () -> Unit,
     onRestoreStore: () -> Unit,
     onRequestBlockPayment: () -> Unit,
+    onRequestChangeStoreCode: () -> Unit = {},
     onUnblockPayment: () -> Unit,
     onRequestRegisterPayment: () -> Unit,
     onRemindPayment: () -> Unit,
@@ -1977,6 +2029,17 @@ private fun StoreQuotaCard(
                                         onRequestRegisterPayment()
                                     },
                                     modifier = Modifier.testTag("menu_register_payment_${store.id}")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.superuser_change_store_code_menu), fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Edit, contentDescription = null, tint = brand.textPrimary)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRequestChangeStoreCode()
+                                    },
+                                    modifier = Modifier.testTag("menu_change_store_code_${store.id}")
                                 )
                                 if (isPaymentBlocked) {
                                     DropdownMenuItem(
