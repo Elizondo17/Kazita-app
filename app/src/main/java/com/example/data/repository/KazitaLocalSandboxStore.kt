@@ -66,7 +66,6 @@ import com.example.data.model.PaymentInfoConfig
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreNote
-import com.example.data.model.TermsConfig
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.first
@@ -470,8 +469,6 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("enabled", m.enabled)
                     put("todaySalesTotal", m.todaySalesTotal)
                     put("todayFixedProfitTotal", m.todayFixedProfitTotal)
-                    put("termsAcceptedVersion", m.termsAcceptedVersion)
-                    put("termsAcceptedAtMs", m.termsAcceptedAtMs)
                 })
             }
         })
@@ -1008,9 +1005,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 active = o.optBoolean("active", true),
                 enabled = o.optBoolean("enabled", true),
                 todaySalesTotal = o.optDouble("todaySalesTotal", 0.0),
-                todayFixedProfitTotal = o.optDouble("todayFixedProfitTotal", 0.0),
-                termsAcceptedVersion = o.optInt("termsAcceptedVersion", 0),
-                termsAcceptedAtMs = o.optLong("termsAcceptedAtMs", 0L)
+                todayFixedProfitTotal = o.optDouble("todayFixedProfitTotal", 0.0)
             )
         }
 
@@ -1877,30 +1872,6 @@ class KazitaLocalSandboxStore(context: Context) {
             put("updatedAtMs", config.updatedAtMs)
         }
         prefs.edit().putString("issuer_config_cache_json", obj.toString()).apply()
-    }
-
-    fun loadTermsConfig(): TermsConfig {
-        val raw = prefs.getString("terms_config_cache_json", null) ?: return TermsConfig.defaults()
-        return runCatching {
-            val o = JSONObject(raw)
-            val defaults = TermsConfig.defaults()
-            TermsConfig(
-                version = o.optInt("version", defaults.version).coerceAtLeast(1),
-                title = o.optString("title", defaults.title).ifBlank { defaults.title },
-                body = o.optString("body", defaults.body).ifBlank { defaults.body },
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
-            )
-        }.getOrElse { TermsConfig.defaults() }
-    }
-
-    fun saveTermsConfig(config: TermsConfig) {
-        val obj = JSONObject().apply {
-            put("version", config.version)
-            put("title", config.title)
-            put("body", config.body)
-            put("updatedAtMs", config.updatedAtMs)
-        }
-        prefs.edit().putString("terms_config_cache_json", obj.toString()).apply()
     }
 
     fun loadPaymentInfoConfig(): PaymentInfoConfig {

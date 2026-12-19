@@ -11,13 +11,6 @@
         "text": "Consultá y compartí en WhatsApp o PDF los recibos de renovación de tu tienda desde Plan y vencimiento.",
         "audience": "OWNER_ADMIN",
         "destination": "SETTINGS"
-      },
-      {
-        "icon": "description",
-        "title": "Términos y condiciones",
-        "text": "Revisá y aceptá la versión vigente al ingresar, y consultala cuando quieras desde Ayuda o en la web.",
-        "audience": "OWNER_ADMIN",
-        "destination": "NONE"
       }
     ]
   },

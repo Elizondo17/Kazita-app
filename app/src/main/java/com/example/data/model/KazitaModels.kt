@@ -381,8 +381,6 @@ data class StoreMember(
     val enabled: Boolean = true,
     val todaySalesTotal: Double = 0.0,
     val todayFixedProfitTotal: Double = 0.0,
-    val termsAcceptedVersion: Int = 0,
-    val termsAcceptedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -779,7 +777,7 @@ data class KazitaSale(
     }
 
     fun shortReceiptCode(): String {
-        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(createdAtMs.coerceAtLeast(1L)))
+        val dateStamp = formatShortCodeDateStamp(createdAtMs)
         val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
         return "V-$dateStamp-$suffix"
     }
@@ -1189,6 +1187,12 @@ fun formatDateTimeShort(epochMs: Long): String {
     if (epochMs <= 0L) return "Sin publicar aún"
     return SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("es-AR")).format(Date(epochMs))
 }
+
+fun formatTimeShort(epochMs: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
+
+fun formatShortCodeDateStamp(epochMs: Long): String =
+    SimpleDateFormat("yyMMdd", Locale.US).format(Date(epochMs.coerceAtLeast(1L)))
 
 fun sanitizeWhatsappNumber(rawPhone: String): String =
     rawPhone.filter { it.isDigit() }.take(20)
@@ -5845,7 +5849,6 @@ const val STORE_STATS_RETENTION_DAYS = 14
 const val APP_CONFIG_PLANS_DOC = "plans"
 const val APP_CONFIG_MESSAGE_TEMPLATES_DOC = "message_templates"
 const val APP_CONFIG_ISSUER_DOC = "issuer"
-const val APP_CONFIG_TERMS_DOC = "terms"
 const val APP_CONFIG_PAYMENT_INFO_DOC = "payment_info"
 const val PLATFORM_STORE_NOTES_COLLECTION = "platform_store_notes"
 const val PAYMENT_RECEIPT_FOOTER_LEGAL = "Comprobante de pago. No válido como factura."
@@ -5885,58 +5888,6 @@ data class PaymentInfoConfig(
         alias.isNotBlank() || cbuCvu.isNotBlank() || holderName.isNotBlank() ||
             bankName.isNotBlank() || paymentLink.isNotBlank()
 }
-
-@Keep
-@IgnoreExtraProperties
-data class TermsConfig(
-    val version: Int = 1,
-    val title: String = "Términos y condiciones de uso de Kazita",
-    val body: String = defaultTermsBody(),
-    val updatedAtMs: Long = 0L
-) {
-    companion object {
-        const val DEFAULT_TITLE = "Términos y condiciones de uso de Kazita"
-
-        fun defaultTermsBody(): String = buildString {
-            appendLine("AVISO: Este es un texto base que conviene revisar con un profesional antes de usarlo con clientes.")
-            appendLine()
-            appendLine("1. Qué es el servicio")
-            appendLine("Kazita es una herramienta digital para gestionar productos, stock, ventas, clientes, equipo de trabajo, comprobantes y catálogo web de tu tienda desde el celular.")
-            appendLine()
-            appendLine("2. La cuenta y quién es responsable")
-            appendLine("El acceso se realiza mediante tu cuenta de Google. El dueño y los administradores designados son responsables de mantener segura su cuenta, autorizar solo a personas de confianza en su equipo y verificar la exactitud de los datos cargados (precios, stock, descuentos y ventas).")
-            appendLine()
-            appendLine("3. Plan, cupos y vigencia")
-            appendLine("Cada tienda funciona según el plan acordado, que define los cupos máximos de dueños, administradores y vendedores habilitados, y una fecha de vigencia. La renovación extiende la vigencia por el período contratado.")
-            appendLine()
-            appendLine("4. Pagos y bloqueo por falta de pago")
-            appendLine("Los pagos del servicio se acuerdan con el administrador de la plataforma y se respaldan con un recibo no fiscal. Si el plan vence o queda impago, luego del plazo de gracia informado la tienda y su catálogo público pueden pausarse temporalmente sin borrar tus datos hasta regularizar el pago.")
-            appendLine()
-            appendLine("5. Datos y privacidad")
-            appendLine("Tus datos operativos (productos, costos, clientes y ventas) pertenecen a tu tienda y se resguardan bajo control de acceso por rol. Podés consultar más información en la política de privacidad: {{POLITICA_PRIVACIDAD_URL}}.")
-            appendLine()
-            appendLine("6. Uso aceptable")
-            appendLine("No está permitido usar Kazita para publicar contenido ilícito, fraudulento o que vulnere derechos de terceros, ni intentar acceder a información de otras tiendas o eludir los límites del sistema.")
-            appendLine()
-            appendLine("7. Soporte")
-            appendLine("Para consultas técnicas, renovaciones o solicitudes sobre tu cuenta podés comunicarte por los canales oficiales de contacto: {{CONTACTO}}.")
-            appendLine()
-            appendLine("8. Límites de responsabilidad")
-            appendLine("Kazita se ofrece como herramienta de gestión y no reemplaza asesoramiento contable, fiscal ni legal. La plataforma hace esfuerzos razonables para mantener el servicio disponible, pero no se responsabiliza por interrupciones ajenas, errores de carga de usuarios ni pérdidas indirectas.")
-            appendLine()
-            appendLine("9. Cambios en los términos")
-            appendLine("Podemos actualizar estos términos para mejorar el servicio o adecuarnos a cambios normativos. Cuando publiquemos una nueva versión, te pediremos revisarla y aceptarla antes de seguir usando la aplicación.")
-            appendLine()
-            appendLine("10. Ley aplicable")
-            appendLine("Estos términos se rigen por {{LEY_APLICABLE}}.")
-        }.trim()
-
-        fun defaults(): TermsConfig = TermsConfig()
-    }
-}
-
-fun buildPublicTermsUrl(baseUrl: String = KazitaSampleData.effectiveHostingBaseUrl()): String =
-    baseUrl.trim().trimEnd('/') + "/terminos"
 
 fun buildStorePaymentReceiptNumber(paidAtMs: Long, seed: String = ""): String {
     val safeTime = if (paidAtMs > 0L) paidAtMs else System.currentTimeMillis()
@@ -6007,16 +5958,6 @@ fun buildStorePaymentReceiptWhatsappText(
     }.trim()
 }
 
-fun needsTermsAcceptance(
-    role: KazitaRole,
-    publishedVersion: Int,
-    acceptedVersion: Int
-): Boolean {
-    if (role != KazitaRole.OWNER && role != KazitaRole.ADMIN) return false
-    if (publishedVersion <= 0) return false
-    return acceptedVersion < publishedVersion
-}
-
 enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
     ALL("Todas", "all"),
     ACTIVE("Activas", "active"),
@@ -6026,8 +5967,7 @@ enum class SuperuserStoreFilter(val label: String, val tagKey: String) {
     ARCHIVED("Archivadas", "archived"),
     QUOTA_FULL("Cupo lleno", "quota_full"),
     INACTIVE("Sin actividad", "inactive"),
-    OLD_VERSION("Versión vieja", "old_version"),
-    PENDING_TERMS("Términos pendientes", "pending_terms")
+    OLD_VERSION("Versión vieja", "old_version")
 }
 
 enum class SuperuserStoreSort(val label: String) {
@@ -6533,9 +6473,7 @@ fun filterAndSortSuperuserStores(
     statsByStore: Map<String, StoreStatsSummary>,
     notesByStore: Map<String, SuperuserStoreNote>,
     latestVersionCode: Int,
-    nowMs: Long = System.currentTimeMillis(),
-    managersByStore: Map<String, List<StoreMember>> = emptyMap(),
-    publishedTermsVersion: Int = 0
+    nowMs: Long = System.currentTimeMillis()
 ): List<StoreSummary> {
     val q = query.trim().lowercase()
     return stores
@@ -6562,13 +6500,6 @@ fun filterAndSortSuperuserStores(
                 SuperuserStoreFilter.QUOTA_FULL -> store.isAnyQuotaFull()
                 SuperuserStoreFilter.INACTIVE -> stats != null && stats.isInactiveSince(7, store.createdAtMs, nowMs)
                 SuperuserStoreFilter.OLD_VERSION -> stats != null && stats.hasOutdatedMembers(latestVersionCode)
-                SuperuserStoreFilter.PENDING_TERMS -> if (publishedTermsVersion <= 0) {
-                    false
-                } else {
-                    val managers = managersByStore[store.id].orEmpty()
-                        .filter { it.active && (it.role == StoreMemberRole.OWNER || it.role == StoreMemberRole.ADMIN) }
-                    managers.isEmpty() || managers.any { it.termsAcceptedVersion < publishedTermsVersion }
-                }
             }
             matchesQuery && matchesFilter
         }
@@ -7352,7 +7283,7 @@ data class KazitaReturn(
     val isCommissionSettled: Boolean get() = commissionPayoutId.isNotBlank()
 
     fun shortReturnCode(): String {
-        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(createdAtMs.coerceAtLeast(1L)))
+        val dateStamp = formatShortCodeDateStamp(createdAtMs)
         val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
         return "D-$dateStamp-$suffix"
     }
@@ -7688,7 +7619,7 @@ data class CommissionPayout(
     val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
 
     fun shortPayoutCode(): String {
-        val dateStamp = SimpleDateFormat("yyMMdd", Locale.US).format(Date(paidAtMs.coerceAtLeast(1L)))
+        val dateStamp = formatShortCodeDateStamp(paidAtMs)
         val suffix = id.uppercase().filter { it.isLetterOrDigit() }.takeLast(4).padStart(4, '0')
         return "LC-$dateStamp-$suffix"
     }

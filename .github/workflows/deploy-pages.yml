@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+    paths:
+      - "public/**"
+      - "whats_new.json"
+      - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
 permissions:

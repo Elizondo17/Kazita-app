@@ -113,6 +113,7 @@ import com.example.data.model.countUnpublishedCatalogChanges
 import com.example.data.model.extractAttendantFirstName
 import com.example.data.model.formatCurrency
 import com.example.data.model.formatShortDate
+import com.example.data.model.formatTimeShort
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.KazitaFormDialog
@@ -1026,7 +1027,7 @@ fun StoreDashboardScreen(
         } else {
             items(sales.take(10), key = { it.id }) { sale ->
                 val timeStr = remember(sale.createdAtMs) {
-                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sale.createdAtMs))
+                    formatTimeShort(sale.createdAtMs)
                 }
                 val isPendingSync = sale.id in pendingSyncSaleIds
                 val balancePending = sale.resolvedBalancePending()

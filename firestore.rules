@@ -729,7 +729,8 @@ service cloud.firestore {
     function canUpdateStoreMemberDoc(storeId, memberId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return changed.size() > 0 &&
-             (canSelfAcceptTerms(memberId, changed) ||
+             ((changed.hasAny(['termsAcceptedVersion', 'termsAcceptedAtMs']) &&
+               canSelfAcceptTerms(memberId, changed)) ||
               (validChangedMemberFields(request.resource.data, changed) &&
                (canMemberSelfUpdate(storeId, memberId, changed) ||
                 canManagerUpdateMember(storeId, changed))));
@@ -2483,6 +2484,7 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidHierarchyRequestId(requestId) &&
                        isValidHierarchyRequest(request.resource.data, requestId) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedByEmail', 'approvedBy', 'approvedAtMs', 'updatedAt']) &&
                        resource.data.status == 'PENDING' &&
                        request.resource.data.status in ['APPROVED', 'REJECTED'] &&
                        (
@@ -2525,7 +2527,7 @@ service cloud.firestore {
                        (
                          isSuper() ||
                          (request.resource.data.targetMode == 'USER' &&
-                          !(request.resource.data.type in ['APP_UPDATE', 'SUPERUSER_GLOBAL', 'ACCESS_APPROVED', 'ACCESS_REJECTED']))
+                          !(request.resource.data.type in ['APP_UPDATE', 'SUPERUSER_GLOBAL', 'SUPERUSER_DIRECT', 'ACCESS_APPROVED', 'ACCESS_REJECTED']))
                        );
       allow read: if isSuper() ||
                      (isSignedIn() &&

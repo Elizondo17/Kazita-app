@@ -3455,8 +3455,9 @@ class KazitaAppTest {
     fun whatsNew_singleVersionUpdateFiltersByRoleByReleaseSeq() {
         val versions = WhatsNewParser.loadFromAssets(app)
 
+        val release3Versions = versions.filter { it.releaseSeq <= 3 }
         val ownerRes = evaluateWhatsNewPresentation(
-            versions = versions,
+            versions = release3Versions,
             installedVersionCode = BuildConfig.VERSION_CODE,
             installedVersionName = BuildConfig.VERSION_NAME,
             lastSeenReleaseSeq = 2,
@@ -3467,6 +3468,17 @@ class KazitaAppTest {
         assertTrue(ownerRes!!.entries.any { it.title == "Publicaciones en collage" })
         assertTrue(ownerRes.entries.any { it.title == "Limpiar pendientes" })
         assertFalse(ownerRes.entries.any { it.audience == WhatsNewAudience.SUPERUSER })
+
+        val latestOwnerRes = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = 5,
+            hasSeenOnboarding = true,
+            role = KazitaRole.OWNER
+        ).presentation
+        assertNotNull(latestOwnerRes)
+        assertTrue(latestOwnerRes!!.entries.any { it.title == "Pagos y recibos" })
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3684,7 +3696,16 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
-        assertTrue(directPreview!!.entries.any { it.destination == WhatsNewDestination.PRE_ORDERS })
+        assertTrue(directPreview!!.entries.any { it.title == "Pagos y recibos" })
+
+        val legacyPreview = buildWhatsNewPreviewPresentation(
+            versions = versions.filter { it.releaseSeq <= 3 },
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            role = KazitaRole.OWNER
+        )
+        assertNotNull(legacyPreview)
+        assertTrue(legacyPreview!!.entries.any { it.destination == WhatsNewDestination.PRE_ORDERS })
     }
 
     @Test
@@ -5455,21 +5476,7 @@ class KazitaAppTest {
         val pdfFile = SaleReceiptGenerator.generateStorePaymentReceiptPdf(app, paymentVisible)
         assertTrue(pdfFile.exists() && pdfFile.length() > 100L)
 
-        // 3) Terms acceptance gate logic
-        assertTrue(com.example.data.model.needsTermsAcceptance(KazitaRole.OWNER, publishedVersion = 1, acceptedVersion = 0))
-        assertTrue(com.example.data.model.needsTermsAcceptance(KazitaRole.ADMIN, publishedVersion = 2, acceptedVersion = 1))
-        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.OWNER, publishedVersion = 2, acceptedVersion = 2))
-        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.ADMIN, publishedVersion = 0, acceptedVersion = 0))
-        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.SELLER, publishedVersion = 5, acceptedVersion = 0))
-        assertFalse(com.example.data.model.needsTermsAcceptance(KazitaRole.SUPERUSER, publishedVersion = 5, acceptedVersion = 0))
-
-        // Base terms text has required placeholders and review notice
-        val baseTerms = com.example.data.model.TermsConfig.defaultTermsBody()
-        assertTrue(baseTerms.contains("{{LEY_APLICABLE}}"))
-        assertTrue(baseTerms.contains("{{CONTACTO}}"))
-        assertTrue(baseTerms.contains("revisar con un profesional", ignoreCase = true))
-
-        // 4) Payment template variables replacement
+        // 3) Payment template variables replacement
         val rendered = com.example.data.model.renderSuperuserMessageTemplate(
             templateText = "Hola {dueno}, alias {alias}, CBU {cbu}, titular {titular}, link {linkpago}",
             dueno = "Lucía",
@@ -5492,7 +5499,102 @@ class KazitaAppTest {
         assertFalse(rendered.contains("{titular}"))
         assertFalse(rendered.contains("{linkpago}"))
     }
+
+    @Test
+    fun consolidation_saleWithPromoAndCode_returnAndShortCodesStayConsistent() {
+        val now = 1_766_100_000_000L
+        val prod = KazitaProduct(
+            id = "p_char_1",
+            storeId = "s_char",
+            name = "Remera Básica",
+            category = "Remeras",
+            salePrice = 10_000.0,
+            unitCost = 4_000.0,
+            stock = 10,
+            commission = com.example.data.model.SellerCommission(type = "PERCENT", value = 10.0, enabled = true)
+        )
+        val promo = com.example.data.model.KazitaPromotion(
+            id = "promo_2x1_char",
+            storeId = "s_char",
+            name = "2x1 Remeras",
+            typeRaw = com.example.data.model.PromotionType.BUY_X_PAY_Y.name,
+            scopeRaw = com.example.data.model.PromotionScope.PRODUCTS.name,
+            productIds = listOf("p_char_1"),
+            buyQuantity = 2,
+            payQuantity = 1,
+            allowDiscountCode = true,
+            active = true
+        )
+        val code = com.example.data.model.DiscountCode(
+            code = "EXTRA10",
+            storeId = "s_char",
+            typeRaw = com.example.data.model.DiscountCodeType.PERCENT.name,
+            value = 10.0,
+            active = true
+        )
+
+        val pricing = com.example.data.model.evaluateCartPricing(
+            cartLines = listOf(CartLineItem(product = prod, quantity = 2)),
+            promotions = listOf(promo),
+            discountCodes = listOf(code),
+            discountCodeInput = code.code,
+            nowMs = now
+        )
+        assertEquals(20_000.0, pricing.prePromoSubtotal, 0.01)
+        assertEquals(10_000.0, pricing.promoDiscountTotal, 0.01)
+        assertEquals(1_000.0, pricing.codeDiscountAmount, 0.01)
+        assertEquals(9_000.0, pricing.finalTotal, 0.01)
+
+        val sale = KazitaSale(
+            id = "sale_ab12",
+            storeId = "s_char",
+            itemsSummary = "2x Remera Básica",
+            totalAmount = pricing.finalTotal,
+            amountPaid = pricing.finalTotal,
+            balancePending = 0.0,
+            paymentStatusRaw = "PAGADA",
+            discountCode = pricing.appliedDiscountCode,
+            discountAmount = pricing.codeDiscountAmount,
+            createdAtMs = now,
+            lineItems = pricing.lines.map { pl ->
+                SaleReceiptLine(
+                    productId = pl.line.product.id,
+                    productName = pl.line.product.name,
+                    quantity = pl.line.quantity,
+                    unitPrice = pl.prePromoUnitPrice,
+                    subtotal = pl.netSubtotalBeforeCode,
+                    promoId = pl.promoId,
+                    promoDiscount = pl.promoDiscount
+                )
+            }
+        )
+        assertTrue(sale.shortReceiptCode().startsWith("V-"))
+        assertTrue(sale.shortReceiptCode().endsWith("-AB12"))
+
+        val ret = com.example.data.model.KazitaReturn(
+            id = "ret_cd34",
+            storeId = "s_char",
+            saleId = sale.id,
+            totalReturnedAmount = 4_500.0,
+            createdAtMs = now
+        )
+        assertTrue(ret.shortReturnCode().startsWith("D-"))
+        assertTrue(ret.shortReturnCode().endsWith("-CD34"))
+
+        val payout = com.example.data.model.CommissionPayout(
+            id = "pay_ef56",
+            storeId = "s_char",
+            netAmount = 900.0,
+            paidAtMs = now
+        )
+        assertTrue(payout.shortPayoutCode().startsWith("LC-"))
+        assertTrue(payout.shortPayoutCode().endsWith("-EF56"))
+
+        val receiptNo = com.example.data.model.buildStorePaymentReceiptNumber(now, seed = "seed-1")
+        assertTrue(Regex("^R-\\d{6}-[A-Z0-9]{4}$").matches(receiptNo))
+    }
 }
+
 
 
 

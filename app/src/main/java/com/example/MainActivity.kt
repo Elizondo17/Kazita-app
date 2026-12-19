@@ -117,23 +117,12 @@ import com.example.data.model.AppUpdateGateState
 import com.example.data.model.KazitaPalettes
 import com.example.data.model.KazitaRole
 import com.example.data.model.StartScreenOption
-import com.example.data.model.TermsConfig
 import com.example.data.model.WhatsNewDestination
 import com.example.data.model.WhatsNewVersion
-import com.example.data.model.buildPublicTermsUrl
 import com.example.data.model.buildWhatsNewHighlightsEntries
 import com.example.data.model.hasValidWhatsappNumber
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import com.example.ui.components.AnnouncementGateDialogOverlay
 import com.example.ui.components.KazitaLogoutConfirmDialog
 import com.example.ui.components.KazitaTopHeader
@@ -336,9 +325,6 @@ private fun KazitaAppContentShell(
     val activeStore by viewModel.activeStore.collectAsState()
     val showMasterPanel by viewModel.showSuperuserMasterPanel.collectAsState()
     val isActiveStoreBlocked by viewModel.isActiveStoreBlocked.collectAsState()
-    val requiresTermsAcceptance by viewModel.requiresTermsAcceptance.collectAsState()
-    val termsConfig by viewModel.termsConfig.collectAsState()
-    val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
     val activeUpdateGate by viewModel.activeUpdateGate.collectAsState()
     val announcementPreview by viewModel.announcementPreview.collectAsState()
     val showOnboardingTour by viewModel.showOnboardingTour.collectAsState()
@@ -682,24 +668,6 @@ private fun KazitaAppContentShell(
             onDismiss = { viewModel.dismissAnnouncement(it) },
             highlights = userHighlights
         )
-        return
-    }
-
-    if (requiresTermsAcceptance) {
-        Scaffold(
-            containerColor = brand.background,
-            contentWindowInsets = WindowInsets(0.dp),
-            snackbarHost = { SnackbarHost(snackbarHostState) }
-        ) { innerPadding ->
-            Box(modifier = Modifier.padding(innerPadding)) {
-                TermsAcceptanceGateScreen(
-                    terms = termsConfig,
-                    publicTermsUrl = buildPublicTermsUrl(publicBaseUrl),
-                    onAccept = { viewModel.acceptCurrentTerms() },
-                    onLogout = { viewModel.logout() }
-                )
-            }
-        }
         return
     }
 
@@ -1532,8 +1500,6 @@ private fun KazitaAppContentShell(
                             storeName = activeStore?.name.orEmpty(),
                             userEmail = currentUser.email,
                             hasWhatsNewHistory = whatsNewHistoryVersions.isNotEmpty(),
-                            termsConfig = termsConfig,
-                            publicTermsUrl = buildPublicTermsUrl(publicBaseUrl),
                             onOpenWhatsNewHistory = { showWhatsNewHistoryScreen = true },
                             onBack = { showHelpScreen = false }
                         )
@@ -1966,187 +1932,11 @@ private fun OnboardingTourOverlay(
 }
 
 @Composable
-private fun TermsAcceptanceGateScreen(
-    terms: TermsConfig,
-    publicTermsUrl: String,
-    onAccept: () -> Unit,
-    onLogout: () -> Unit
-) {
-    val context = LocalContext.current
-    val brand = LocalKazitaBrand.current
-    var acceptedChecked by rememberSaveable(terms.version) { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(brand.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(20.dp)
-            .testTag("terms_acceptance_gate_screen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 600.dp)
-                .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = null,
-                        tint = brand.primaryContent
-                    )
-                    Text(
-                        text = terms.title.ifBlank { stringResource(R.string.terms_screen_title) },
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 19.sp
-                    )
-                }
-                Surface(
-                    color = brand.primary.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.terms_version_badge, terms.version),
-                        color = brand.primaryContent,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = stringResource(R.string.terms_gate_subtitle),
-                color = brand.textSecondary,
-                fontSize = 13.sp
-            )
-
-            Surface(
-                color = brand.surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, brand.border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = terms.body,
-                        color = brand.textPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.testTag("terms_gate_body_text")
-                    )
-                    OutlinedButton(
-                        onClick = { openSafeExternalUrl(context, publicTermsUrl) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("terms_gate_open_web_button")
-                    ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ver en la web", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            Surface(
-                color = brand.surface,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, if (acceptedChecked) brand.primary else brand.border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { acceptedChecked = !acceptedChecked }
-                    .testTag("terms_accept_checkbox_row")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = acceptedChecked,
-                        onCheckedChange = { acceptedChecked = it },
-                        modifier = Modifier.testTag("terms_accept_checkbox")
-                    )
-                    Text(
-                        text = stringResource(R.string.terms_accept_checkbox),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                }
-            }
-
-            Button(
-                onClick = onAccept,
-                enabled = acceptedChecked,
-                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .testTag("terms_accept_continue_button")
-            ) {
-                Text(
-                    text = stringResource(R.string.terms_accept_button),
-                    color = brand.onPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            OutlinedButton(
-                onClick = onLogout,
-                border = BorderStroke(1.dp, brand.border),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("terms_logout_button")
-            ) {
-                Text(
-                    text = stringResource(R.string.terms_logout_button),
-                    color = brand.textSecondary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun KazitaHelpScreen(
     superuserWhatsapp: String,
     storeName: String,
     userEmail: String,
     hasWhatsNewHistory: Boolean,
-    termsConfig: TermsConfig,
-    publicTermsUrl: String,
     onOpenWhatsNewHistory: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -2160,7 +1950,6 @@ private fun KazitaHelpScreen(
         stringResource(R.string.help_faq_5_q) to stringResource(R.string.help_faq_5_a)
     )
     var expandedIndex by rememberSaveable { mutableIntStateOf(0) }
-    var showTermsDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(onBack = onBack)
 
@@ -2226,58 +2015,6 @@ private fun KazitaHelpScreen(
                         )
                     }
                 }
-            }
-        }
-
-        Card(
-            onClick = { showTermsDialog = true },
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = brand.surface),
-            border = BorderStroke(1.dp, brand.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("help_terms_button")
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(brand.primary.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = null,
-                        tint = brand.primaryContent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = stringResource(R.string.terms_help_card_title),
-                        color = brand.textPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.5.sp
-                    )
-                    Text(
-                        text = stringResource(R.string.terms_help_card_subtitle),
-                        color = brand.textMuted,
-                        fontSize = 12.sp
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Default.OpenInNew,
-                    contentDescription = null,
-                    tint = brand.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
 
@@ -2357,51 +2094,6 @@ private fun KazitaHelpScreen(
                 )
             }
         }
-    }
-
-    if (showTermsDialog) {
-        AlertDialog(
-            onDismissRequest = { showTermsDialog = false },
-            title = {
-                Column {
-                    Text(termsConfig.title.ifBlank { stringResource(R.string.terms_screen_title) }, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = stringResource(R.string.terms_version_badge, termsConfig.version),
-                        fontSize = 11.5.sp,
-                        color = brand.primaryContent
-                    )
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = termsConfig.body,
-                        color = brand.textPrimary,
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp
-                    )
-                    OutlinedButton(
-                        onClick = { openSafeExternalUrl(context, publicTermsUrl) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Abrir en navegador", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showTermsDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cerrar", fontWeight = FontWeight.Bold)
-                }
-            }
-        )
     }
 }
 

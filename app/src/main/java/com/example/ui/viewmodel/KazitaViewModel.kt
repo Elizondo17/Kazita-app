@@ -130,9 +130,7 @@ import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.IssuerConfig
 import com.example.data.model.PaymentInfoConfig
 import com.example.data.model.SuperuserStoreNote
-import com.example.data.model.TermsConfig
 import com.example.data.model.buildStorePaymentReceiptNumber
-import com.example.data.model.needsTermsAcceptance
 import com.example.data.model.ORDER_SOURCE_WHATSAPP
 import com.example.data.model.UNASSIGNED_RECEIVABLE_PREFIX
 import com.example.data.model.WhatsappDuplicateMatch
@@ -402,12 +400,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _issuerConfig = MutableStateFlow(localStore.loadIssuerConfig())
     val issuerConfig: StateFlow<IssuerConfig> = _issuerConfig.asStateFlow()
-
-    private val _publishedTermsConfig = MutableStateFlow<TermsConfig?>(null)
-    val publishedTermsConfig: StateFlow<TermsConfig?> = _publishedTermsConfig.asStateFlow()
-
-    private val _termsConfig = MutableStateFlow(localStore.loadTermsConfig())
-    val termsConfig: StateFlow<TermsConfig> = _termsConfig.asStateFlow()
 
     private val _paymentInfoConfig = MutableStateFlow(localStore.loadPaymentInfoConfig())
     val paymentInfoConfig: StateFlow<PaymentInfoConfig> = _paymentInfoConfig.asStateFlow()
@@ -701,32 +693,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 emptyMap()
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-
-    val requiresTermsAcceptance: StateFlow<Boolean> =
-        combine(_sessionUser, _members, _publishedTermsConfig) { user, members, publishedTerms ->
-            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || publishedTerms == null) {
-                false
-            } else if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN) {
-                false
-            } else {
-                val emailNorm = normalizeGoogleEmail(user.email)
-                val myMember = members.firstOrNull { m ->
-                    m.storeId == user.activeStoreId && (
-                        (user.uid.isNotBlank() && m.uid == user.uid) ||
-                            (emailNorm.isNotBlank() && normalizeGoogleEmail(m.email) == emailNorm)
-                        )
-                }
-                if (myMember == null) {
-                    false
-                } else {
-                    needsTermsAcceptance(
-                        role = user.role,
-                        publishedVersion = publishedTerms.version,
-                        acceptedVersion = myMember.termsAcceptedVersion
-                    )
-                }
-            }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val storeExpiryWarnings: StateFlow<List<StoreExpiryWarning>> =
         combine(_stores, _sessionUser, _clockTickMs) { stores, user, now ->
@@ -2201,13 +2167,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (!cloudRepo.isFirebaseAvailable() || cloudRepo.currentFirebaseUser() == null) return
 
         cloudListenersJob = viewModelScope.launch {
-            // 0. Enlace público remoto (app_config) sin recompilar la app
+            // 0. Enlace público remoto (app_config) sin recompilar la app (snapshot inicial evita fetch duplicado)
             launch {
-                val initialRemote = runCatching { cloudRepo.fetchPublicBaseUrl() }.getOrNull()
-                if (initialRemote != null) {
-                    KazitaSampleData.updateRemoteHostingBaseUrl(initialRemote)
-                    _publicBaseUrl.value = KazitaSampleData.effectiveHostingBaseUrl()
-                }
                 cloudRepo.observePublicBaseUrl()
                     .catch { }
                     .collect { remote ->
@@ -2218,12 +2179,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
             // 0b. Contacto global de soporte + vista previa pública de cobro (app_config/contact)
             launch {
-                val initialContact = runCatching { cloudRepo.fetchAppContactConfig() }.getOrDefault(
-                    com.example.data.model.AppContactConfig()
-                )
-                _superuserWhatsapp.value = initialContact.superuserWhatsapp
-                _publicContactPaymentAlias.value = initialContact.paymentAlias
-                _publicContactPaymentLink.value = initialContact.paymentLink
                 cloudRepo.observeAppContactConfig()
                     .catch { }
                     .collect { cfg ->
@@ -2233,25 +2188,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
 
-            // 0c. Términos y condiciones vigentes (app_config/terms, lectura pública) y datos del emisor
-            launch {
-                cloudRepo.fetchTermsConfig().onSuccess { remoteTerms ->
-                    _publishedTermsConfig.value = remoteTerms
-                    if (remoteTerms != null) {
-                        _termsConfig.value = remoteTerms
-                        localStore.saveTermsConfig(remoteTerms)
-                    }
-                }
-                cloudRepo.observeTermsConfig()
-                    .catch { }
-                    .collect { remoteTerms ->
-                        _publishedTermsConfig.value = remoteTerms
-                        if (remoteTerms != null) {
-                            _termsConfig.value = remoteTerms
-                            localStore.saveTermsConfig(remoteTerms)
-                        }
-                    }
-            }
+            // 0c. Datos del emisor (app_config/issuer)
             launch {
                 cloudRepo.fetchIssuerConfig().onSuccess { issuer ->
                     _issuerConfig.value = issuer
@@ -5553,45 +5490,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _members.value = merged
             persistLocal()
         }
-    }
-
-    fun acceptCurrentTerms(): Boolean {
-        val user = _sessionUser.value ?: return false
-        val published = _publishedTermsConfig.value ?: return false
-        if (user.role != KazitaRole.OWNER && user.role != KazitaRole.ADMIN) return false
-        val emailNorm = normalizeGoogleEmail(user.email)
-        val myMember = _members.value.firstOrNull { m ->
-            m.storeId == user.activeStoreId && (
-                (user.uid.isNotBlank() && m.uid == user.uid) ||
-                    (emailNorm.isNotBlank() && normalizeGoogleEmail(m.email) == emailNorm)
-                )
-        } ?: return false
-        val nowMs = System.currentTimeMillis()
-        val prevMembers = _members.value
-        val updatedMember = myMember.copy(
-            termsAcceptedVersion = published.version,
-            termsAcceptedAtMs = nowMs
-        )
-        _members.value = prevMembers.map { if (it.id == myMember.id && it.storeId == myMember.storeId) updatedMember else it }
-        persistLocal()
-        _actionFeedback.value = "Términos aceptados (versión ${published.version})."
-
-        if (user.isCloudAuthenticated) {
-            viewModelScope.launch {
-                val res = cloudRepo.acceptTermsOnOwnMemberDoc(
-                    storeId = myMember.storeId,
-                    memberId = myMember.id,
-                    version = published.version,
-                    acceptedAtMs = nowMs
-                )
-                if (res.isFailure) {
-                    _members.value = prevMembers
-                    persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar tu aceptación."
-                }
-            }
-        }
-        return true
     }
 
     fun setPrimaryStoreOwner(
@@ -10646,36 +10544,6 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     _issuerConfig.value = prev
                     localStore.saveIssuerConfig(prev)
                     _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error guardando datos del emisor."
-                }
-            }
-        }
-    }
-
-    fun publishNewTermsVersion(title: String, body: String) {
-        val user = _sessionUser.value
-        if (user == null || user.role != KazitaRole.SUPERUSER) return
-        val prevPublished = _publishedTermsConfig.value
-        val prevDraft = _termsConfig.value
-        val nextVersion = ((prevPublished?.version ?: 0) + 1).coerceAtLeast(1)
-        val clean = TermsConfig(
-            version = nextVersion,
-            title = title.trim().ifBlank { TermsConfig.DEFAULT_TITLE }.take(160),
-            body = body.trim().ifBlank { TermsConfig.defaultTermsBody() }.take(20000),
-            updatedAtMs = System.currentTimeMillis()
-        )
-        _publishedTermsConfig.value = clean
-        _termsConfig.value = clean
-        localStore.saveTermsConfig(clean)
-        emitPlatformAudit("TERMS_PUBLISHED", "terms", "Términos publicados en versión $nextVersion.")
-        _actionFeedback.value = "Términos y condiciones publicados (versión $nextVersion)."
-        if (user.isCloudAuthenticated) {
-            viewModelScope.launch {
-                val res = cloudRepo.saveTermsConfig(clean)
-                if (res.isFailure) {
-                    _publishedTermsConfig.value = prevPublished
-                    _termsConfig.value = prevDraft
-                    localStore.saveTermsConfig(prevDraft)
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error publicando términos."
                 }
             }
         }

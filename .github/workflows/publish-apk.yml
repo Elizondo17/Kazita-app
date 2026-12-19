@@ -34,8 +34,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify:
+    name: Verificar pruebas (Android, Catálogo Web y Reglas Firestore)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v5
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Ejecutar pruebas del catálogo web
+        run: node --test catalogo.test.mjs
+
+      - name: Instalar herramientas de Firebase y ejecutar pruebas de reglas en emulador
+        run: |
+          npm install --no-save firebase-tools @firebase/rules-unit-testing
+          npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+
+      - name: Configurar Java 21 y caché Gradle
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Ejecutar pruebas unitarias Android
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
   build-and-publish:
     name: Compilar y Publicar Kazita.apk
+    needs: verify
     runs-on: ubuntu-latest
     env:
       FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

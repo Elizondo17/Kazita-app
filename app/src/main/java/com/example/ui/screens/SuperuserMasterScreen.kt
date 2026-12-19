@@ -167,11 +167,9 @@ import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreFilter
 import com.example.data.model.SuperuserStoreNote
 import com.example.data.model.SuperuserStoreSort
-import com.example.data.model.TermsConfig
 import com.example.data.model.WhatsNewVersion
 import com.example.data.model.WhatsappNormalizationResult
 import com.example.data.model.buildDefaultAnnouncementMessageFromWhatsNew
-import com.example.data.model.buildPublicTermsUrl
 import com.example.data.model.buildStorePaymentReceiptWhatsappText
 import com.example.data.model.buildWhatsappUrlForMessage
 import com.example.data.model.calculateRenewalExpiresAtMs
@@ -245,8 +243,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     val storePlans by viewModel.storePlans.collectAsState()
     val messageTemplates by viewModel.messageTemplates.collectAsState()
     val issuerConfig by viewModel.issuerConfig.collectAsState()
-    val publishedTermsConfig by viewModel.publishedTermsConfig.collectAsState()
-    val termsConfig by viewModel.termsConfig.collectAsState()
     val paymentInfoConfig by viewModel.paymentInfoConfig.collectAsState()
     val isRefreshingStoreStats by viewModel.isRefreshingStoreStats.collectAsState()
     val showHealthMonetaryAmounts by viewModel.showHealthMonetaryAmounts.collectAsState()
@@ -265,7 +261,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
     var showPlansDialog by remember { mutableStateOf(false) }
     var showTemplatesDialog by remember { mutableStateOf(false) }
     var showIssuerDialog by remember { mutableStateOf(false) }
-    var showTermsDialog by remember { mutableStateOf(false) }
     var showPaymentInfoDialog by remember { mutableStateOf(false) }
     var createdReceiptPair by remember { mutableStateOf<Pair<StoreSummary, StorePayment>?>(null) }
     var healthAndNotesStore by remember { mutableStateOf<StoreSummary?>(null) }
@@ -315,13 +310,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         stores.filter { it.isExpiringWithinDaysAt(days = 7L, nowMs = nowMs) }
             .sortedBy { it.expiresAtMs }
     }
-    LaunchedEffect(storeFilter) {
-        if (storeFilter == SuperuserStoreFilter.PENDING_TERMS) {
-            viewModel.loadAllStoresManagersForSuperuser()
-        }
-    }
-
-    val publishedTermsVersion = publishedTermsConfig?.version ?: 0
     val displayedStores = remember(
         stores,
         storeQuery,
@@ -330,8 +318,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
         storeStatsByStore,
         storeNotesByStore,
         latestKnownAppVersionCode,
-        managersByStore,
-        publishedTermsVersion,
         nowMs
     ) {
         filterAndSortSuperuserStores(
@@ -342,9 +328,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
             statsByStore = storeStatsByStore,
             notesByStore = storeNotesByStore,
             latestVersionCode = latestKnownAppVersionCode,
-            nowMs = nowMs,
-            managersByStore = managersByStore,
-            publishedTermsVersion = publishedTermsVersion
+            nowMs = nowMs
         )
     }
     val useSectionedStoreLayout = storeSort == SuperuserStoreSort.NAME &&
@@ -702,25 +686,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                 softWrap = false
                                             )
                                         }
-                                        OutlinedButton(
-                                            onClick = { showTermsDialog = true },
-                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("su_open_terms_button")
-                                        ) {
-                                            Icon(Icons.Default.Description, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = stringResource(R.string.su_terms_btn),
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -1034,9 +999,7 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             statsByStore = storeStatsByStore,
                                             notesByStore = storeNotesByStore,
                                             latestVersionCode = latestKnownAppVersionCode,
-                                            nowMs = nowMs,
-                                            managersByStore = managersByStore,
-                                            publishedTermsVersion = publishedTermsVersion
+                                            nowMs = nowMs
                                         ).size
                                         FilterChip(
                                             selected = storeFilter == f,
@@ -1165,7 +1128,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
                                         },
                                         managerMembers = managersByStore[store.id].orEmpty(),
-                                        publishedTermsVersion = publishedTermsVersion,
                                         issuerConfig = issuerConfig,
                                         onResendReceiptWhatsapp = { payment ->
                                             scope.launch {
@@ -1288,7 +1250,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                                 viewModel.setStoreKazitaBrandHidden(store.id, hidden)
                                             },
                                             managerMembers = managersByStore[store.id].orEmpty(),
-                                            publishedTermsVersion = publishedTermsVersion,
                                             issuerConfig = issuerConfig,
                                             onResendReceiptWhatsapp = { payment ->
                                                 scope.launch {
@@ -1397,7 +1358,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
                                         },
                                         managerMembers = managersByStore[store.id].orEmpty(),
-                                        publishedTermsVersion = publishedTermsVersion,
                                         issuerConfig = issuerConfig,
                                         onResendReceiptWhatsapp = { payment ->
                                             scope.launch {
@@ -1505,7 +1465,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                                             viewModel.setStoreKazitaBrandHidden(store.id, hidden)
                                         },
                                         managerMembers = managersByStore[store.id].orEmpty(),
-                                        publishedTermsVersion = publishedTermsVersion,
                                         issuerConfig = issuerConfig,
                                         onResendReceiptWhatsapp = { payment ->
                                             scope.launch {
@@ -1764,20 +1723,6 @@ fun SuperuserMasterScreen(viewModel: KazitaViewModel) {
                 showPaymentInfoDialog = false
             },
             onDismiss = { showPaymentInfoDialog = false }
-        )
-    }
-
-    if (showTermsDialog) {
-        TermsEditorDialog(
-            initialConfig = termsConfig,
-            publishedVersion = publishedTermsVersion,
-            publicTermsUrl = buildPublicTermsUrl(publicBaseUrl),
-            onPublish = { title, body ->
-                viewModel.publishNewTermsVersion(title, body)
-                showTermsDialog = false
-            },
-            onOpenWeb = { url -> openSafeExternalUrl(context, url) },
-            onDismiss = { showTermsDialog = false }
         )
     }
 
@@ -2117,7 +2062,6 @@ private fun StoreQuotaCard(
     onOpenOwnStore: () -> Unit,
     onToggleKazitaBrandHidden: (Boolean) -> Unit = {},
     managerMembers: List<StoreMember> = emptyList(),
-    publishedTermsVersion: Int = 0,
     issuerConfig: IssuerConfig = IssuerConfig(),
     onResendReceiptWhatsapp: (StorePayment) -> Unit = {},
     onResendReceiptPdf: (StorePayment) -> Unit = {}
@@ -2717,76 +2661,6 @@ private fun StoreQuotaCard(
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = CoralVibrant, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Fecha manual", color = CoralVibrant, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-
-                if (isSuperuser && publishedTermsVersion > 0) {
-                    val effectiveManagers = managerMembers.ifEmpty { ownerMembers }
-                    val activeManagers = effectiveManagers.filter { it.active }
-                    val hasAnyAcceptedCurrent = activeManagers.any { it.termsAcceptedVersion >= publishedTermsVersion }
-                    Surface(
-                        color = if (hasAnyAcceptedCurrent) EmeraldDeep.copy(alpha = 0.08f) else StockAmber.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasAnyAcceptedCurrent) EmeraldDeep.copy(alpha = 0.3f) else StockAmber.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("store_terms_status_${store.id}")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.terms_screen_title),
-                                    color = brand.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp
-                                )
-                                Text(
-                                    text = if (hasAnyAcceptedCurrent) {
-                                        stringResource(R.string.terms_version_badge, publishedTermsVersion)
-                                    } else {
-                                        stringResource(R.string.su_terms_status_pending)
-                                    },
-                                    color = if (hasAnyAcceptedCurrent) EmeraldDeep else StockAmberTextLight,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (activeManagers.isNotEmpty()) {
-                                activeManagers.forEach { mgr ->
-                                    val label = mgr.name.ifBlank { mgr.email.substringBefore("@") }
-                                    val statusText = if (mgr.termsAcceptedVersion >= publishedTermsVersion && mgr.termsAcceptedAtMs > 0L) {
-                                        stringResource(
-                                            R.string.su_terms_status_accepted,
-                                            mgr.termsAcceptedVersion,
-                                            formatDateTimeShort(mgr.termsAcceptedAtMs)
-                                        )
-                                    } else {
-                                        stringResource(R.string.su_terms_status_pending)
-                                    }
-                                    Text(
-                                        text = "• $label (${mgr.role.label}): $statusText",
-                                        color = if (mgr.termsAcceptedVersion >= publishedTermsVersion) brand.textSecondary else StockAmberTextLight,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = stringResource(R.string.su_terms_status_pending),
-                                    color = StockAmberTextLight,
-                                    fontSize = 11.sp
-                                )
-                            }
                         }
                     }
                 }
@@ -4433,9 +4307,7 @@ private fun ManualExpirationDateDialog(
 ) {
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
-    val initialText = if (store.expiresAtMs > 0L) {
-        SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")).format(java.util.Date(store.expiresAtMs))
-    } else ""
+    val initialText = if (store.expiresAtMs > 0L) formatShortDate(store.expiresAtMs) else ""
     var dateText by rememberSaveable(store.id) { mutableStateOf(initialText) }
     var errorMsg by rememberSaveable(store.id) { mutableStateOf<String?>(null) }
 
@@ -4921,7 +4793,7 @@ private fun RegisterStorePaymentDialog(
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
     val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-AR")) }
-    val todayLabel = remember { dateFormatter.format(System.currentTimeMillis()) }
+    val todayLabel = remember { formatShortDate(System.currentTimeMillis()) }
 
     var amountText by rememberSaveable(store.id) { mutableStateOf("") }
     var dateText by rememberSaveable(store.id) { mutableStateOf(todayLabel) }
@@ -4987,7 +4859,7 @@ private fun RegisterStorePaymentDialog(
                         .testTag("payment_date_input")
                 )
                 OutlinedButton(
-                    onClick = { dateText = dateFormatter.format(System.currentTimeMillis()) },
+                    onClick = { dateText = formatShortDate(System.currentTimeMillis()) },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -7765,158 +7637,3 @@ private fun PaymentInfoConfigDialog(
         }
     )
 }
-
-@Composable
-private fun TermsEditorDialog(
-    initialConfig: TermsConfig,
-    publishedVersion: Int,
-    publicTermsUrl: String,
-    onPublish: (title: String, body: String) -> Unit,
-    onOpenWeb: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val brand = LocalKazitaBrand.current
-    var title by remember(initialConfig) { mutableStateOf(initialConfig.title) }
-    var body by remember(initialConfig) { mutableStateOf(initialConfig.body) }
-    var previewMode by remember { mutableStateOf(false) }
-
-    KazitaFormDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.su_terms_dialog_title),
-                    color = brand.textPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-                if (publishedVersion > 0) {
-                    Surface(
-                        color = brand.primary.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.terms_version_badge, publishedVersion),
-                            color = brand.primaryContent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-        },
-        modifier = Modifier.testTag("terms_editor_dialog"),
-        content = {
-            Surface(
-                color = StockAmber.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = stringResource(R.string.su_terms_base_notice),
-                    color = StockAmberTextLight,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = !previewMode,
-                    onClick = { previewMode = false },
-                    label = { Text(stringResource(R.string.su_terms_edit_tab)) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
-                FilterChip(
-                    selected = previewMode,
-                    onClick = { previewMode = true },
-                    label = { Text(stringResource(R.string.su_terms_preview_tab)) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(
-                    onClick = { onOpenWeb(publicTermsUrl) },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Web", fontSize = 12.sp)
-                }
-            }
-            if (!previewMode) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { if (it.length <= 160) title = it },
-                    label = { Text(stringResource(R.string.su_terms_title_label)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("terms_title_input")
-                )
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { if (it.length <= 20000) body = it },
-                    label = { Text(stringResource(R.string.su_terms_body_label)) },
-                    minLines = 8,
-                    maxLines = 16,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("terms_body_input")
-                )
-            } else {
-                Surface(
-                    color = brand.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, brand.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = title.ifBlank { TermsConfig.DEFAULT_TITLE },
-                            color = brand.textPrimary,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = body,
-                            color = brand.textPrimary,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp
-                        )
-                    }
-                }
-            }
-        },
-        buttons = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = brand.textMuted)
-            }
-            Button(
-                onClick = { onPublish(title, body) },
-                enabled = body.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("terms_publish_button")
-            ) {
-                Text(stringResource(R.string.su_terms_publish_button), color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        }
-    )
-}
-
-
-
-
-
-

@@ -6102,6 +6102,267 @@ test("Payment receipts, terms & conditions acceptance, issuer config, and paymen
   );
 });
 
+test("Negative privilege-escalation checks: roles, quotas, expiry, private reads, SUPERUSER_DIRECT, and hierarchy_requests immutability", async () => {
+  const storeId = "store_escalation_guard";
+  const ownerEmail = "owner.esc@example.com";
+  const adminEmail = "admin.esc@example.com";
+  const sellerEmail = "seller.esc@example.com";
+  const intruderEmail = "intruder.esc@example.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(
+      buildStoreDoc(storeId, {
+        ownerEmail,
+        ownerEmails: [ownerEmail],
+        adminEmails: [adminEmail],
+        sellerEmails: [sellerEmail],
+        memberEmails: [ownerEmail, adminEmail, sellerEmail],
+        maxOwners: 1,
+        maxAdmins: 1,
+        maxSellers: 2,
+        currentOwnersCount: 1,
+        currentAdminsCount: 1,
+        currentSellersCount: 1,
+        expiresAtMs: futureMs(30),
+        active: true,
+      })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_owner_esc").set(
+      buildMemberDoc(storeId, { uid: "uid-owner-esc", email: ownerEmail, roleRaw: "OWNER", sellerCode: "ESCOWN1", catalogCode: "ESCOWN1" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin_esc").set(
+      buildMemberDoc(storeId, { uid: "uid-admin-esc", email: adminEmail, roleRaw: "ADMIN", sellerCode: "ESCADM1", catalogCode: "ESCADM1" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_esc").set(
+      buildMemberDoc(storeId, { uid: "uid-seller-esc", email: sellerEmail, roleRaw: "SELLER", sellerCode: "ESCSEL1", catalogCode: "ESCSEL1" })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_esc_1").set(
+      buildProductDoc(storeId, { id: "prod_esc_1", name: "Producto Protegido", stock: 5, visible: true })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("prod_esc_1").collection("private").doc("data").set({
+      unitCost: 1200,
+      updatedAtMs: Date.now() - 500,
+      updatedAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("expenses").doc("exp_esc_1").set({
+      id: "exp_esc_1",
+      storeId,
+      concept: "Alquiler",
+      categoryRaw: "LOCAL",
+      amount: 100000,
+      paymentMethodRaw: "TRANSFERENCIA",
+      createdAtMs: Date.now() - 500,
+      createdAt: pastDate(5),
+      recordedByEmail: ownerEmail,
+    });
+    await db.collection("stores").doc(storeId).collection("cash_movements").doc("cm_esc_1").set({
+      id: "cm_esc_1",
+      storeId,
+      typeRaw: "RETIRO",
+      amount: 5000,
+      note: "Retiro",
+      createdAtMs: Date.now() - 500,
+      createdAt: pastDate(5),
+      recordedByEmail: ownerEmail,
+    });
+    await db.collection("stores").doc(storeId).collection("cash_sessions").doc("cs_esc_1").set({
+      id: "cs_esc_1",
+      storeId,
+      openingAmount: 10000,
+      openedAtMs: Date.now() - 500,
+      openedByEmail: ownerEmail,
+      closed: false,
+      createdAtMs: Date.now() - 500,
+      createdAt: pastDate(5),
+    });
+    await db.collection("stores").doc(storeId).collection("payments").doc("pay_esc_1").set({
+      id: "pay_esc_1",
+      storeId,
+      amount: 25000,
+      paidAtMs: Date.now() - 500,
+      days: 30,
+      newExpiresAtMs: futureMs(60),
+      paymentMethod: "TRANSFERENCIA",
+      note: "Renovación",
+      recordedByUid: "uid-super",
+      recordedByEmail: SUPERUSER_EMAIL,
+      receiptNumber: "R-261219-ESC1",
+      periodStartMs: Date.now() - 500,
+      storeNameSnapshot: "Tienda Esc",
+      ownerNameSnapshot: "Dueño Esc",
+      ownerEmailSnapshot: ownerEmail,
+      concept: "Renovación de plan",
+      createdAt: pastDate(5),
+    });
+    await db.collection("hierarchy_requests").doc("hr_esc_1").set({
+      id: "hr_esc_1",
+      requestType: "NEW_SUB_USER",
+      requestedParentEmail: ownerEmail,
+      requestedParentName: "Dueño Esc",
+      targetEmail: intruderEmail,
+      targetUsername: "Solicitante",
+      targetStoreId: storeId,
+      suggestedDays: 30,
+      maxDevices: 1,
+      notes: "Pedido inicial",
+      requestedByUid: "uid-intruder-esc",
+      requestedByEmail: intruderEmail,
+      status: "PENDING",
+      resolvedByEmail: "",
+      approvedBy: "",
+      approvedAtMs: 0,
+      createdAt: pastDate(50),
+      updatedAt: pastDate(50),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner-esc", { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-seller-esc", { email: sellerEmail, email_verified: true }).firestore();
+  const intruderDb = testEnv.authenticatedContext("uid-intruder-esc", { email: intruderEmail, email_verified: true }).firestore();
+
+  // 1) Seller cannot escalate own role or alter admin member
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_esc").update({
+      roleRaw: "ADMIN",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("members").doc("mem_seller_esc").update({
+      roleRaw: "OWNER",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+
+  // 2) Owner cannot tamper with quotas, expiry, active flag, or blockedReason
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      maxSellers: 99,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      maxAdmins: 99,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      maxOwners: 99,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      expiresAtMs: futureMs(365),
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      active: false,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).update({
+      blockedReason: "FORCED",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+
+  // 3) Seller cannot read costs, expenses, cashbox, or subscription payments
+  await assertFails(
+    sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_esc_1").collection("private").doc("data").get()
+  );
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("expenses").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("cash_movements").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("cash_sessions").get());
+  await assertFails(sellerDb.collection("stores").doc(storeId).collection("payments").get());
+
+  // 4) Non-superuser cannot spoof SUPERUSER_DIRECT notification
+  await assertFails(
+    intruderDb.collection("team_notifications").doc("tn_spoof_direct").set({
+      id: "tn_spoof_direct",
+      type: "SUPERUSER_DIRECT",
+      priority: "URGENT",
+      targetMode: "USER",
+      targetEmail: ownerEmail,
+      senderEmail: intruderEmail,
+      senderName: "Soporte falso",
+      senderUid: "uid-intruder-esc",
+      title: "Aviso falso",
+      body: "Tu tienda fue bloqueada",
+      read: false,
+      createdAtMs: Date.now() - 100,
+      createdAt: pastDate(1),
+    })
+  );
+
+  // 5) Manager cannot alter immutable fields when approving/rejecting hierarchy_requests
+  await assertFails(
+    ownerDb.collection("hierarchy_requests").doc("hr_esc_1").update({
+      status: "APPROVED",
+      resolvedByEmail: ownerEmail,
+      approvedBy: "uid-owner-esc",
+      approvedAtMs: Date.now() - 100,
+      targetEmail: "otro@example.com",
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("hierarchy_requests").doc("hr_esc_1").update({
+      status: "APPROVED",
+      resolvedByEmail: ownerEmail,
+      approvedBy: "uid-owner-esc",
+      approvedAtMs: Date.now() - 100,
+      suggestedDays: 3650,
+      updatedAt: pastDate(1),
+    })
+  );
+
+  // 6) Non-superuser cannot write store payments or app_announcements
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("payments").doc("pay_esc_fake").set({
+      id: "pay_esc_fake",
+      storeId,
+      amount: 1,
+      paidAtMs: Date.now() - 100,
+      days: 365,
+      newExpiresAtMs: futureMs(365),
+      paymentMethod: "EFECTIVO",
+      note: "fake",
+      recordedByUid: "uid-owner-esc",
+      recordedByEmail: ownerEmail,
+      createdAt: pastDate(1),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("app_announcements").doc("ann_esc_fake").set({
+      id: "ann_esc_fake",
+      title: "Fake update",
+      message: "Install fake",
+      typeRaw: "INFORMATIVE",
+      minVersionCode: 999,
+      downloadUrl: "https://evil.example",
+      active: true,
+      publishedAtMs: Date.now() - 100,
+      createdAt: pastDate(1),
+    })
+  );
+});
+
+
 
 
 

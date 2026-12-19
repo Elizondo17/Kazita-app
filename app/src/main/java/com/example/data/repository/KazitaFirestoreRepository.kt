@@ -13,12 +13,10 @@ import com.example.data.model.APP_CONFIG_ISSUER_DOC
 import com.example.data.model.APP_CONFIG_MESSAGE_TEMPLATES_DOC
 import com.example.data.model.APP_CONFIG_PAYMENT_INFO_DOC
 import com.example.data.model.APP_CONFIG_PLANS_DOC
-import com.example.data.model.APP_CONFIG_TERMS_DOC
 import com.example.data.model.AccessSolicitud
 import com.example.data.model.AppContactConfig
 import com.example.data.model.IssuerConfig
 import com.example.data.model.PaymentInfoConfig
-import com.example.data.model.TermsConfig
 import com.example.data.model.buildStorePaymentReceiptNumber
 import com.example.data.model.AnnouncementLevel
 import com.example.data.model.AnnouncementScope
@@ -1274,6 +1272,8 @@ class KazitaFirestoreRepository(context: Context) {
         val uid = requireUserId()
         emitAll(
             db.collection("solicitudes")
+                .orderBy("fechaMs", Query.Direction.DESCENDING)
+                .limit(150)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(AccessSolicitud::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -1290,6 +1290,8 @@ class KazitaFirestoreRepository(context: Context) {
         val uid = requireUserId()
         emitAll(
             db.collection("superuser_inbox")
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(100)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(SuperuserInboxNotice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -1623,6 +1625,8 @@ class KazitaFirestoreRepository(context: Context) {
         val uid = requireUserId()
         emitAll(
             db.collection("hierarchy_requests")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(150)
                 .snapshots()
                 .map { snap -> snap.toObjects(KazitaHierarchyRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).sortedByDescending { it.createdAtMs } }
                 .catch { error ->
@@ -2596,33 +2600,6 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun acceptTermsOnOwnMemberDoc(
-        storeId: String,
-        memberId: String,
-        version: Int,
-        acceptedAtMs: Long
-    ): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId)
-            .collection("members").document(memberId)
-        return try {
-            requireUserId()
-            docRef.update(
-                mapOf(
-                    "termsAcceptedVersion" to version.coerceAtLeast(1),
-                    "termsAcceptedAtMs" to acceptedAtMs.coerceAtLeast(0L),
-                    "updatedAtMs" to acceptedAtMs.coerceAtLeast(0L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(KazitaFirestoreWriteException(json, e))
-        }
-    }
-
     suspend fun fetchStoreOwnerWhatsapp(
         storeId: String,
         preferredOwnerEmail: String = ""
@@ -2722,7 +2699,17 @@ class KazitaFirestoreRepository(context: Context) {
             val clientRefs = storeRef.collection("clients").get().await().documents.map { it.reference }
 
             currentPath = "${storeRef.path}/sales"
-            val saleRefs = storeRef.collection("sales").get().await().documents.map { it.reference }
+            val saleDocs = storeRef.collection("sales").get().await().documents
+            val salePaymentRefs = mutableListOf<DocumentReference>()
+            for (saleDoc in saleDocs) {
+                currentPath = "${saleDoc.reference.path}/payments"
+                val payDocs = saleDoc.reference.collection("payments").get().await().documents
+                payDocs.forEach { salePaymentRefs.add(it.reference) }
+            }
+            val saleRefs = saleDocs.map { it.reference }
+
+            currentPath = "${storeRef.path}/daily"
+            val dailyRefs = storeRef.collection("daily").get().await().documents.map { it.reference }
 
             currentPath = "${storeRef.path}/pre_orders"
             val preOrderRefs = storeRef.collection("pre_orders").get().await().documents.map { it.reference }
@@ -2733,6 +2720,21 @@ class KazitaFirestoreRepository(context: Context) {
             currentPath = "${storeRef.path}/payments"
             val paymentRefs = storeRef.collection("payments").get().await().documents.map { it.reference }
 
+            currentPath = "${storeRef.path}/returns"
+            val returnRefs = storeRef.collection("returns").get().await().documents.map { it.reference }
+
+            currentPath = "${storeRef.path}/commission_payouts"
+            val commissionPayoutRefs = storeRef.collection("commission_payouts").get().await().documents.map { it.reference }
+
+            currentPath = "${storeRef.path}/expenses"
+            val expenseRefs = storeRef.collection("expenses").get().await().documents.map { it.reference }
+
+            currentPath = "${storeRef.path}/cash_movements"
+            val cashMovementRefs = storeRef.collection("cash_movements").get().await().documents.map { it.reference }
+
+            currentPath = "${storeRef.path}/cash_sessions"
+            val cashSessionRefs = storeRef.collection("cash_sessions").get().await().documents.map { it.reference }
+
             currentPath = "${storeRef.path}/promotions"
             val promotionRefs = storeRef.collection("promotions").get().await().documents.map { it.reference }
 
@@ -2741,6 +2743,11 @@ class KazitaFirestoreRepository(context: Context) {
 
             currentPath = "${storeRef.path}/private"
             val storePrivateRefs = storeRef.collection("private").get().await().documents.map { it.reference }
+
+            val posterSettingsRef = storeRef.collection("settings").document("poster")
+            val storeSettingsRefs = if (runCatching { posterSettingsRef.get().await().exists() }.getOrDefault(false)) {
+                listOf(posterSettingsRef)
+            } else emptyList()
 
             val storeStatsSummaryRef = storeRef.collection("stats").document("summary")
             val storeStatsRefs = if (runCatching { storeStatsSummaryRef.get().await().exists() }.getOrDefault(false)) {
@@ -2816,12 +2823,16 @@ class KazitaFirestoreRepository(context: Context) {
                 StoreDeletionStage("Eliminando productos", productRefs),
                 StoreDeletionStage("Eliminando miembros", memberRefs),
                 StoreDeletionStage("Eliminando clientes", clientRefs),
+                StoreDeletionStage("Eliminando cobros de ventas", salePaymentRefs),
                 StoreDeletionStage("Eliminando ventas", saleRefs),
+                StoreDeletionStage("Eliminando resúmenes diarios", dailyRefs),
                 StoreDeletionStage("Eliminando encargos", preOrderRefs),
+                StoreDeletionStage("Eliminando devoluciones y comisiones", returnRefs + commissionPayoutRefs),
+                StoreDeletionStage("Eliminando gastos y caja", expenseRefs + cashMovementRefs + cashSessionRefs),
                 StoreDeletionStage("Eliminando auditoría de tienda", auditLogRefs),
                 StoreDeletionStage("Eliminando historial de pagos", paymentRefs),
                 StoreDeletionStage("Eliminando promociones y códigos", promotionRefs + discountCodeRefs),
-                StoreDeletionStage("Eliminando configuración privada de tienda", storePrivateRefs),
+                StoreDeletionStage("Eliminando configuración privada y cartel QR", storePrivateRefs + storeSettingsRefs),
                 StoreDeletionStage("Eliminando resumen de salud y notas", storeStatsRefs + platformNoteRefs),
                 StoreDeletionStage("Eliminando subcolecciones de catálogo público", pubSubRefs),
                 StoreDeletionStage("Eliminando catálogo público", pubRootRefs),
@@ -6526,79 +6537,6 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun fetchTermsConfig(): Result<TermsConfig?> {
-        if (!isFirebaseAvailable()) return Result.success(null)
-        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
-        return try {
-            val snap = docRef.get().await()
-            if (!snap.exists()) return Result.success(null)
-            val defaults = TermsConfig.defaults()
-            Result.success(
-                TermsConfig(
-                    version = (snap.getLong("version") ?: 1L).toInt().coerceAtLeast(1),
-                    title = snap.getString("title")?.takeIf { it.isNotBlank() } ?: defaults.title,
-                    body = snap.getString("body")?.takeIf { it.isNotBlank() } ?: defaults.body,
-                    updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, docRef.path)
-            Result.failure(e)
-        }
-    }
-
-    fun observeTermsConfig(): Flow<TermsConfig?> = flow {
-        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
-        emitAll(
-            docRef.snapshots()
-                .map { snap ->
-                    if (!snap.exists()) null
-                    else {
-                        val defaults = TermsConfig.defaults()
-                        TermsConfig(
-                            version = (snap.getLong("version") ?: 1L).toInt().coerceAtLeast(1),
-                            title = snap.getString("title")?.takeIf { it.isNotBlank() } ?: defaults.title,
-                            body = snap.getString("body")?.takeIf { it.isNotBlank() } ?: defaults.body,
-                            updatedAtMs = snap.getLong("updatedAtMs") ?: 0L
-                        )
-                    }
-                }
-                .catch { emit(null) }
-        )
-    }
-
-    suspend fun saveTermsConfig(config: TermsConfig): Result<TermsConfig> {
-        val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_TERMS_DOC)
-        return try {
-            requireUserId()
-            val nowMs = System.currentTimeMillis()
-            val defaults = TermsConfig.defaults()
-            val clean = TermsConfig(
-                version = config.version.coerceAtLeast(1),
-                title = config.title.trim().ifBlank { defaults.title }.take(160),
-                body = config.body.trim().ifBlank { defaults.body }.take(20000),
-                updatedAtMs = nowMs
-            )
-            docRef.set(
-                mapOf(
-                    "version" to clean.version,
-                    "title" to clean.title,
-                    "body" to clean.body,
-                    "updatedAtMs" to nowMs,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(clean)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val json = handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(KazitaFirestoreWriteException(json, e))
-        }
-    }
-
     suspend fun fetchPaymentInfoConfig(): Result<PaymentInfoConfig> {
         if (!isFirebaseAvailable()) return Result.success(PaymentInfoConfig())
         val docRef = db.collection(KazitaSampleData.APP_CONFIG_COLLECTION).document(APP_CONFIG_PAYMENT_INFO_DOC)
@@ -6676,6 +6614,8 @@ class KazitaFirestoreRepository(context: Context) {
         val uid = requireUserId()
         emitAll(
             db.collection("app_announcements")
+                .orderBy("publishedAtMs", Query.Direction.DESCENDING)
+                .limit(50)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(AppAnnouncementConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
