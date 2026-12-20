@@ -6556,6 +6556,121 @@ test("Public profiles rules: public read, manager-only write, https & size & no-
   await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({ unitCost: 500 })));
 });
 
+test("41. public_photos packs allow public read, manager-only writes, enforce 12-photo and 700KB limits, and public_catalog validates photoRef/lqip/watermarkEnabled", async () => {
+  const storeId = "store_photos_test";
+  const ownerEmail = "owner.photos@gmail.com";
+  const sellerEmail = "seller.photos@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc({
+      id: storeId,
+      name: "Tienda Fotos",
+      storeCode: "FOTOS1",
+      ownerEmail,
+      ownerUid: "uid-photo-owner",
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [sellerEmail],
+      memberEmails: [ownerEmail, sellerEmail],
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 1,
+      maxSellers: 5,
+      maxAdmins: 2,
+    }));
+    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
+      id: "m_owner", storeId, uid: "uid-photo-owner", email: ownerEmail, displayName: "Dueña", roleRaw: "OWNER", active: true, updatedAt: pastDate(10),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_seller").set({
+      id: "m_seller", storeId, uid: "uid-photo-seller", email: sellerEmail, displayName: "Vend", roleRaw: "SELLER", active: true, updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-photo-owner", { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-photo-seller", { email: sellerEmail, email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const tinyWebp = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+  const buildPhotosMap = (count, dataUri = tinyWebp) => {
+    const map = {};
+    for (let i = 1; i <= count; i++) {
+      map[`p_${i}`] = { data: dataUri, v: `v${i}`, w: 480, h: 360 };
+    }
+    return map;
+  };
+  const makePack = (count, overrides = {}) => ({
+    storeId,
+    packId: "pack_001",
+    photos: buildPhotosMap(count),
+    totalBytes: count * 200,
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(1),
+    ...overrides,
+  });
+
+  const packRef = (db) => db.collection("public_photos").doc(storeId).collection("packs").doc("pack_001");
+
+  // Seller cannot create
+  await assertFails(packRef(sellerDb).set(makePack(1)));
+  // Owner creates full 12-photo pack (also verifies Firestore rules stay under 1000-expression cap)
+  await assertSucceeds(packRef(ownerDb).set(makePack(12)));
+  // Unauthenticated public read succeeds
+  await assertSucceeds(packRef(unauthDb).get());
+  // 13 photos rejected
+  await assertFails(packRef(ownerDb).set(makePack(13)));
+  // totalBytes >= 700000 rejected
+  await assertFails(packRef(ownerDb).set(makePack(1, { totalBytes: 700000 })));
+  // Oversized single data URI (> 72000 chars) rejected
+  await assertFails(packRef(ownerDb).set(makePack(1, {
+    photos: buildPhotosMap(1, "data:image/webp;base64," + "A".repeat(72001)),
+  })));
+  // Extra unauthorized key rejected
+  await assertFails(packRef(ownerDb).set(makePack(1, { secretNote: "nope" })));
+  // Seller cannot delete
+  await assertFails(packRef(sellerDb).delete());
+
+  // public_catalog validates optional photoRef, lqip, and watermarkEnabled
+  const makeCatalog = (itemOverrides = {}, docOverrides = {}) => ({
+    storeId,
+    storeCode: "FOTOS1",
+    name: "Tienda Fotos",
+    active: true,
+    expiresAtMs: futureMs(30),
+    ownerWhatsapp: "5491155551234",
+    publicSellers: {},
+    watermarkEnabled: true,
+    items: [
+      {
+        id: "p_1",
+        name: "Remera",
+        category: "Ropa",
+        photoUrl: "",
+        salePrice: 12000,
+        stock: 5,
+        availabilityStatus: "DISPONIBLE",
+        photoRef: { pack: "pack_001", key: "p_1", v: "v1" },
+        lqip: tinyWebp,
+        ...itemOverrides,
+      },
+    ],
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(1),
+    ...docOverrides,
+  });
+
+  await assertSucceeds(ownerDb.collection("public_catalog").doc(storeId).set(makeCatalog()));
+  // Invalid lqip rejected
+  await assertFails(ownerDb.collection("public_catalog").doc(storeId).set(makeCatalog({ lqip: "javascript:alert(1)" })));
+  // Invalid photoRef extra key rejected
+  await assertFails(ownerDb.collection("public_catalog").doc(storeId).set(makeCatalog({
+    photoRef: { pack: "pack_001", key: "p_1", v: "v1", extra: "bad" },
+  })));
+  // Owner can delete pack
+  await assertSucceeds(packRef(ownerDb).delete());
+});
+
+
 
 
 

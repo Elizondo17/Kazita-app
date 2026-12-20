@@ -264,11 +264,52 @@
       overflow: hidden;
     }
 
-    .img-frame img {
+    .img-frame img,
+    .img-frame canvas.photo-canvas {
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
+    }
+
+    .img-frame img.lqip-img {
+      filter: blur(12px);
+      transform: scale(1.1);
+    }
+
+    .img-retry-wrap {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.35);
+      padding: 8px;
+    }
+
+    .img-retry-btn {
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      background: rgba(15, 23, 42, 0.82);
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .debug-photo-list {
+      margin-top: 8px;
+      padding: 8px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.08);
+      font-size: 11.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
     .mono-avatar {
@@ -1445,6 +1486,57 @@
         return false;
       }
 
+      function isSafeHttpsPhotoUrl(url) {
+        var clean = String(url || "").trim();
+        if (!clean || clean.length > 600) return false;
+        return /^https:\/\/[^\s]+$/i.test(clean);
+      }
+
+      function isSafeDataImageUri(uri) {
+        var clean = String(uri || "").trim();
+        if (!clean || clean.length > 72000) return false;
+        return /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(clean);
+      }
+
+      function classifyPhotoSource(item) {
+        if (!item || typeof item !== "object") return { kind: "NONE" };
+        var ext = String(item.photoUrl || "").trim();
+        if (isSafeHttpsPhotoUrl(ext)) {
+          return { kind: "EXTERNAL_URL", url: ext };
+        }
+        var ref = item.photoRef;
+        if (ref && typeof ref === "object") {
+          var pack = String(ref.pack || "").trim();
+          var key = String(ref.key || "").trim();
+          var v = String(ref.v || "").trim();
+          if (/^[A-Za-z0-9_-]{1,64}$/.test(pack) && key && v) {
+            var lqip = isSafeDataImageUri(item.lqip) ? String(item.lqip).trim() : "";
+            return { kind: "PACK", pack: pack, key: key, v: v, lqip: lqip };
+          }
+        }
+        return { kind: "NONE" };
+      }
+
+      function packEntryMatchesRef(cachedPack, ref) {
+        if (!cachedPack || typeof cachedPack !== "object" || !ref || typeof ref !== "object") return false;
+        var photos = cachedPack.photos;
+        if (!photos || typeof photos !== "object") return false;
+        var entry = photos[ref.key];
+        if (!entry || typeof entry !== "object") return false;
+        return String(entry.v || "") === String(ref.v || "") && isSafeDataImageUri(entry.data);
+      }
+
+      function resolvePhotoDebugLabel(state) {
+        if (!state || typeof state !== "object") return "sin foto";
+        var s = String(state.status || "none");
+        if (s === "none") return "sin foto";
+        if (s === "external") return "URL externa";
+        if (s === "pack") return "paquete" + (state.pack ? " (" + state.pack + ")" : "");
+        if (s === "loading") return "cargando";
+        if (s === "error") return "falló la carga: " + String(state.reason || "error desconocido");
+        return "sin foto";
+      }
+
       var Helpers = {
         filterCatalogItems: filterCatalogItems,
         resolveItemStatus: resolveItemStatus,
@@ -1461,6 +1553,11 @@
         extractStoreCodeFromLocation: extractStoreCodeFromLocation,
         buildCatalogQueryBody: buildCatalogQueryBody,
         matchesCatalogStoreCode: matchesCatalogStoreCode,
+        isSafeHttpsPhotoUrl: isSafeHttpsPhotoUrl,
+        isSafeDataImageUri: isSafeDataImageUri,
+        classifyPhotoSource: classifyPhotoSource,
+        packEntryMatchesRef: packEntryMatchesRef,
+        resolvePhotoDebugLabel: resolvePhotoDebugLabel,
         unavailableMessage: MESSAGES.notPublishedYet,
         formatMoney: formatMoney
       };
@@ -1620,6 +1717,284 @@
         window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : ""));
       }
 
+      var photoMemoryPacks = {};
+      var photoPackInFlight = {};
+      var photoStatusByItemId = {};
+      var photoObserver = null;
+      var PHOTO_IDB_NAME = "kazita_photo_packs_v1";
+      var PHOTO_IDB_STORE = "packs";
+      var photoIdbPromise = null;
+
+      function openPhotoIdb() {
+        if (photoIdbPromise) return photoIdbPromise;
+        if (typeof indexedDB === "undefined") {
+          photoIdbPromise = Promise.resolve(null);
+          return photoIdbPromise;
+        }
+        photoIdbPromise = new Promise(function (resolve) {
+          try {
+            var req = indexedDB.open(PHOTO_IDB_NAME, 1);
+            req.onupgradeneeded = function () {
+              var db = req.result;
+              if (!db.objectStoreNames.contains(PHOTO_IDB_STORE)) {
+                db.createObjectStore(PHOTO_IDB_STORE);
+              }
+            };
+            req.onsuccess = function () { resolve(req.result); };
+            req.onerror = function () { resolve(null); };
+          } catch (e) {
+            resolve(null);
+          }
+        });
+        return photoIdbPromise;
+      }
+
+      function readPackFromIdb(cacheKey) {
+        return openPhotoIdb().then(function (db) {
+          if (!db) return null;
+          return new Promise(function (resolve) {
+            try {
+              var tx = db.transaction(PHOTO_IDB_STORE, "readonly");
+              var req = tx.objectStore(PHOTO_IDB_STORE).get(cacheKey);
+              req.onsuccess = function () { resolve(req.result || null); };
+              req.onerror = function () { resolve(null); };
+            } catch (e) {
+              resolve(null);
+            }
+          });
+        });
+      }
+
+      function writePackToIdb(cacheKey, packObj) {
+        return openPhotoIdb().then(function (db) {
+          if (!db) return;
+          return new Promise(function (resolve) {
+            try {
+              var tx = db.transaction(PHOTO_IDB_STORE, "readwrite");
+              tx.objectStore(PHOTO_IDB_STORE).put(packObj, cacheKey);
+              tx.oncomplete = function () { resolve(); };
+              tx.onerror = function () { resolve(); };
+            } catch (e) {
+              resolve();
+            }
+          });
+        });
+      }
+
+      function setItemPhotoStatus(itemId, status, extra) {
+        var next = { status: status };
+        if (extra && extra.pack) next.pack = extra.pack;
+        if (extra && extra.reason) next.reason = extra.reason;
+        photoStatusByItemId[itemId] = next;
+        if (isDebug) updateDebugPanel();
+      }
+
+      function drawDataUriOnCanvas(canvas, dataUri, storeName, withWatermark, onError) {
+        var img = new Image();
+        img.onload = function () {
+          var w = img.naturalWidth || 320;
+          var h = img.naturalHeight || 320;
+          canvas.width = w;
+          canvas.height = h;
+          var ctx = canvas.getContext("2d");
+          if (!ctx) {
+            if (onError) onError("sin contexto canvas");
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          if (withWatermark) {
+            var wm = String(storeName || "Kazita").trim() || "Kazita";
+            ctx.save();
+            ctx.translate(w / 2, h / 2);
+            ctx.rotate(-Math.PI / 6);
+            var fontSize = Math.max(12, Math.round(Math.min(w, h) * 0.085));
+            ctx.font = "700 " + fontSize + "px -apple-system, BlinkMacSystemFont, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
+            ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+            ctx.shadowBlur = 4;
+            ctx.fillText(wm, 0, 0);
+            ctx.restore();
+          }
+        };
+        img.onerror = function () {
+          if (onError) onError("data URI inválido");
+        };
+        img.src = dataUri;
+      }
+
+      function fetchPhotoPack(storeId, packId, forceRefresh) {
+        var key = storeId + "/" + packId;
+        if (!forceRefresh && photoMemoryPacks[key]) {
+          return Promise.resolve(photoMemoryPacks[key]);
+        }
+        if (photoPackInFlight[key]) return photoPackInFlight[key];
+        var loadPromise = (!forceRefresh ? readPackFromIdb(key) : Promise.resolve(null))
+          .then(function (cached) {
+            if (cached && cached.photos && typeof cached.photos === "object") {
+              photoMemoryPacks[key] = cached;
+              return cached;
+            }
+            var url = FIRESTORE_BASE + "/public_photos/" + encodeURIComponent(storeId) + "/packs/" + encodeURIComponent(packId);
+            return fetch(url)
+              .then(function (r) {
+                if (!r.ok) throw new Error("HTTP " + r.status);
+                return r.json();
+              })
+              .then(function (doc) {
+                var decoded = decodeDoc(doc);
+                photoMemoryPacks[key] = decoded;
+                writePackToIdb(key, decoded);
+                return decoded;
+              });
+          })
+          .finally(function () {
+            delete photoPackInFlight[key];
+          });
+        photoPackInFlight[key] = loadPromise;
+        return loadPromise;
+      }
+
+      function renderAvatarWithRetryHtml(item, reason, retryKind) {
+        var initial = escapeHtml((String((item && item.name) || "K").trim().charAt(0) || "K").toUpperCase());
+        var bg = avatarColorFor((item && item.name) || "K");
+        var idAttr = escapeHtml((item && item.id) || "");
+        var kindAttr = escapeHtml(retryKind || "pack");
+        var titleAttr = escapeHtml(reason || "error de carga");
+        return '<div class="mono-avatar" style="background:' + bg + ';">' + initial + '</div>' +
+          '<div class="img-retry-wrap" title="' + titleAttr + '">' +
+            '<button type="button" class="img-retry-btn" data-act="retry-photo" data-id="' + idAttr + '" data-retry-kind="' + kindAttr + '">Reintentar</button>' +
+          '</div>';
+      }
+
+      function applySlotError(slot, item, reason, retryKind) {
+        if (!slot) return;
+        slot.setAttribute("data-photo-state", "error");
+        slot.innerHTML = renderAvatarWithRetryHtml(item, reason, retryKind);
+        if (item && item.id) setItemPhotoStatus(item.id, "error", { reason: reason });
+      }
+
+      function hydratePackSlot(slot, forceRefresh) {
+        if (!slot || !activeStore) return;
+        var storeId = activeStore.storeId || activeStore.id || "";
+        var itemId = slot.getAttribute("data-photo-item-id") || "";
+        var packId = slot.getAttribute("data-photo-pack") || "";
+        var key = slot.getAttribute("data-photo-key") || "";
+        var v = slot.getAttribute("data-photo-v") || "";
+        var item = allItems.find(function (x) { return x.id === itemId; });
+        if (!storeId || !packId || !key || !v) {
+          applySlotError(slot, item, "referencia incompleta", "pack");
+          return;
+        }
+        setItemPhotoStatus(itemId, "loading", { pack: packId });
+        var ref = { pack: packId, key: key, v: v };
+        fetchPhotoPack(storeId, packId, Boolean(forceRefresh))
+          .then(function (packDoc) {
+            if (!packEntryMatchesRef(packDoc, ref)) {
+              if (!forceRefresh) {
+                return fetchPhotoPack(storeId, packId, true);
+              }
+              return null;
+            }
+            return packDoc;
+          })
+          .then(function (packDoc) {
+            if (!packDoc || !packEntryMatchesRef(packDoc, ref)) {
+              applySlotError(slot, item, "versión no encontrada", "pack");
+              return;
+            }
+            var entry = packDoc.photos[key];
+            var useWatermark = Boolean(activeStore && activeStore.watermarkEnabled === true);
+            slot.setAttribute("data-photo-state", "loaded");
+            slot.innerHTML = "";
+            if (useWatermark) {
+              var canvas = document.createElement("canvas");
+              canvas.className = "photo-canvas";
+              canvas.setAttribute("role", "img");
+              canvas.setAttribute("aria-label", (item && item.name) || "Producto");
+              slot.appendChild(canvas);
+              drawDataUriOnCanvas(canvas, entry.data, activeStore && activeStore.name, true, function (errMsg) {
+                applySlotError(slot, item, errMsg || "error de dibujo", "pack");
+              });
+            } else {
+              var img = document.createElement("img");
+              img.src = entry.data;
+              img.alt = (item && item.name) || "Producto";
+              img.width = Number(entry.w || 320);
+              img.height = Number(entry.h || 320);
+              img.decoding = "async";
+              img.onerror = function () {
+                applySlotError(slot, item, "imagen corrupta", "pack");
+              };
+              slot.appendChild(img);
+            }
+            setItemPhotoStatus(itemId, "pack", { pack: packId });
+          })
+          .catch(function (err) {
+            var reason = (err && err.message) ? err.message : "sin conexión";
+            applySlotError(slot, item, reason, "pack");
+          });
+      }
+
+      function attachPhotoObservers(container) {
+        if (!container) return;
+        var extImgs = container.querySelectorAll("img[data-ext-photo-id]");
+        extImgs.forEach(function (img) {
+          var itemId = img.getAttribute("data-ext-photo-id") || "";
+          setItemPhotoStatus(itemId, "external");
+          img.onerror = function () {
+            var slot = img.closest("[data-photo-slot]");
+            var item = allItems.find(function (x) { return x.id === itemId; });
+            applySlotError(slot, item, "falló URL externa", "external");
+          };
+        });
+
+        var slots = container.querySelectorAll("[data-photo-pack]");
+        if (slots.length === 0) return;
+        if (typeof IntersectionObserver !== "undefined") {
+          if (!photoObserver) {
+            photoObserver = new IntersectionObserver(function (entries) {
+              entries.forEach(function (entry) {
+                if (entry.isIntersecting) {
+                  photoObserver.unobserve(entry.target);
+                  hydratePackSlot(entry.target, false);
+                }
+              });
+            }, { rootMargin: "160px 0px" });
+          }
+          slots.forEach(function (slot) {
+            var itemId = slot.getAttribute("data-photo-item-id") || "";
+            setItemPhotoStatus(itemId, "loading", { pack: slot.getAttribute("data-photo-pack") || "" });
+            photoObserver.observe(slot);
+          });
+        } else {
+          slots.forEach(function (slot) { hydratePackSlot(slot, false); });
+        }
+      }
+
+      function buildProductPhotoSlotHtml(item, sizePx) {
+        var safeName = escapeHtml((item && item.name) || "Producto");
+        var safeId = escapeHtml((item && item.id) || "");
+        var initial = escapeHtml((String((item && item.name) || "K").trim().charAt(0) || "K").toUpperCase());
+        var src = classifyPhotoSource(item);
+        if (src.kind === "EXTERNAL_URL") {
+          return '<div data-photo-slot="1" data-photo-item-id="' + safeId + '" style="width:100%;height:100%;position:relative;">' +
+            '<img src="' + escapeHtml(src.url) + '" data-ext-photo-id="' + safeId + '" alt="' + safeName + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="' + sizePx + '" height="' + sizePx + '">' +
+          '</div>';
+        }
+        if (src.kind === "PACK") {
+          var placeholder = src.lqip
+            ? '<img class="lqip-img" src="' + escapeHtml(src.lqip) + '" alt="' + safeName + '" width="' + sizePx + '" height="' + sizePx + '">'
+            : '<div class="mono-avatar" style="background:' + avatarColorFor(item.name) + ';">' + initial + '</div>';
+          return '<div data-photo-slot="1" data-photo-item-id="' + safeId + '" data-photo-pack="' + escapeHtml(src.pack) + '" data-photo-key="' + escapeHtml(src.key) + '" data-photo-v="' + escapeHtml(src.v) + '" style="width:100%;height:100%;position:relative;">' +
+            placeholder +
+          '</div>';
+        }
+        if (item && item.id) setItemPhotoStatus(item.id, "none");
+        return '<div class="mono-avatar" style="background:' + avatarColorFor((item && item.name) || "K") + ';">' + initial + '</div>';
+      }
+
       function updateDebugPanel() {
         if (!isDebug || !debugPanel) return;
         debugPanel.classList.add("visible");
@@ -1635,10 +2010,23 @@
           "items totales: " + debugState.totalItems + " | visibles: " + debugState.visibleItems + " | filtrados: " + debugState.filteredItems + "\n" +
           "error: " + debugState.errorExacto + "\n" +
           "build: " + CATALOG_VERSION + " (" + CATALOG_BUILD_DATE + ")";
+        var photoLines = allItems.map(function (it) {
+          var st = photoStatusByItemId[it.id] || (function () {
+            var cls = classifyPhotoSource(it);
+            if (cls.kind === "EXTERNAL_URL") return { status: "external" };
+            if (cls.kind === "PACK") return { status: "loading", pack: cls.pack };
+            return { status: "none" };
+          })();
+          return "• " + (it.name || it.id) + ": " + resolvePhotoDebugLabel(st);
+        });
+        var photoBox = document.createElement("div");
+        photoBox.className = "debug-photo-list";
+        photoBox.textContent = "Estado de fotos (" + photoLines.length + "):\n" + (photoLines.length ? photoLines.join("\n") : "(sin productos)");
         var pre = document.createElement("pre");
         pre.className = "debug-raw-pre";
         pre.textContent = debugState.rawJson;
         debugPanel.appendChild(summary);
+        debugPanel.appendChild(photoBox);
         debugPanel.appendChild(pre);
       }
 
@@ -1896,12 +2284,7 @@
         var priceInfo = resolveCatalogItemPrice(item);
         var safeName = escapeHtml(item.name || "Producto");
         var safeCat = escapeHtml(item.category || "General");
-        var safePhotoUrl = String(item.photoUrl || "").trim();
-        var isSafeImgUrl = /^https?:\/\//i.test(safePhotoUrl);
-        var initial = escapeHtml((String(item.name || "K").trim().charAt(0) || "K").toUpperCase());
-        var imgHtml = isSafeImgUrl
-          ? '<img src="' + escapeHtml(safePhotoUrl) + '" alt="' + safeName + '" width="480" height="480">'
-          : '<div class="mono-avatar" style="background:' + avatarColorFor(item.name) + ';">' + initial + '</div>';
+        var imgHtml = buildProductPhotoSlotHtml(item, 480);
         var badgeCls = status === "DISPONIBLE" ? "badge-ok" : (status === "POCO_STOCK" ? "badge-low" : (status === "POR_ENCARGO" ? "badge-pre" : "badge-out"));
         var promoTagText = item.isCombo ? "COMBO" : String(item.promoTag || "").trim();
         var promoPill = promoTagText ? '<span class="badge badge-ok" style="background:#0F766E;color:#fff;margin-right:6px;">' + escapeHtml(promoTagText) + '</span>' : '';
@@ -1919,6 +2302,7 @@
           priceHtml +
           '<div style="margin:8px 0 14px;">' + promoPill + '<span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span></div>' +
           buildActionControlHtml(item, status);
+        attachPhotoObservers(detailBody);
         detailModal.classList.add("visible");
       }
 
@@ -1956,12 +2340,7 @@
           var priceInfo = resolveCatalogItemPrice(item);
           var safeName = escapeHtml(item.name || "Producto");
           var safeCat = escapeHtml(item.category || "General");
-          var initial = escapeHtml((String(item.name || "K").trim().charAt(0) || "K").toUpperCase());
-          var safePhotoUrl = String(item.photoUrl || "").trim();
-          var isSafeImgUrl = /^https?:\/\//i.test(safePhotoUrl);
-          var imgHtml = isSafeImgUrl
-            ? '<img src="' + escapeHtml(safePhotoUrl) + '" alt="' + safeName + '" loading="lazy" decoding="async" width="320" height="320">'
-            : '<div class="mono-avatar" style="background:' + avatarColorFor(item.name) + ';">' + initial + '</div>';
+          var imgHtml = buildProductPhotoSlotHtml(item, 320);
           var stampHtml = item.isCombo
             ? '<span class="combo-stamp">COMBO</span>'
             : (priceInfo.hasActiveOffer ? '<span class="discount-stamp">-' + priceInfo.discountPercent + '%</span>' : '');
@@ -1991,6 +2370,7 @@
           '</article>';
         }).join("");
         productsList.innerHTML = cardsHtml;
+        attachPhotoObservers(productsList);
       }
 
       function applyStoreSnapshot(storeObj) {
@@ -2060,6 +2440,18 @@
                 (activeStore && activeStore.storeCode) || storeCode
               );
               openWhatsappOrShare(msgWait);
+            }
+          } else if (act === "retry-photo") {
+            var retryItem = allItems.find(function (x) { return x.id === id; });
+            var slot = actBtn.closest("[data-photo-slot]");
+            if (retryItem && slot) {
+              var retryKind = actBtn.getAttribute("data-retry-kind") || "pack";
+              if (retryKind === "external") {
+                slot.innerHTML = buildProductPhotoSlotHtml(retryItem, 320);
+                attachPhotoObservers(slot.parentElement || slot);
+              } else {
+                hydratePackSlot(slot, true);
+              }
             }
           }
           return;

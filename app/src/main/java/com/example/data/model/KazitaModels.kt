@@ -511,11 +511,22 @@ fun resolveEffectivePriceForOffer(
     )
 }
 
+data class PublicPhotoRef(
+    val pack: String = "",
+    val key: String = "",
+    val v: String = ""
+) {
+    val isValid: Boolean
+        get() = pack.isNotBlank() && key.isNotBlank() && v.isNotBlank()
+}
+
 data class PublicCatalogSnapshotItem(
     val id: String = "",
     val name: String = "",
     val category: String = "General",
     val photoUrl: String = "",
+    val photoRef: PublicPhotoRef? = null,
+    val lqip: String = "",
     val salePrice: Double = 0.0,
     val stock: Int = 0,
     val availabilityStatus: String = "DISPONIBLE",
@@ -571,6 +582,7 @@ data class PublicCatalogSnapshot(
     val items: List<PublicCatalogSnapshotItem> = emptyList(),
     val promotions: List<KazitaPromotion> = emptyList(),
     val previousCodes: List<String> = emptyList(),
+    val watermarkEnabled: Boolean = false,
     val updatedAtMs: Long = 0L,
     val isFromLegacySubcollection: Boolean = false
 )
@@ -580,7 +592,13 @@ data class CatalogPublishResult(
     val estimatedBytes: Int,
     val photosStripped: Boolean = false,
     val truncatedItems: Boolean = false,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val photoPacksWritten: Int = 0,
+    val photoPacksDeleted: Int = 0,
+    val photosRegenerated: Int = 0,
+    val photosReused: Int = 0,
+    val totalPhotoBytes: Int = 0,
+    val quotaExceeded: Boolean = false
 )
 
 @Keep

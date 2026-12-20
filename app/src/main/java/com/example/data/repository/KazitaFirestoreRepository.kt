@@ -69,6 +69,15 @@ import com.example.data.model.PublicCatalogOrder
 import com.example.data.model.PublicCatalogSellerInfo
 import com.example.data.model.PublicCatalogSnapshot
 import com.example.data.model.PublicCatalogSnapshotItem
+import com.example.data.model.PublicPhotoRef
+import com.example.util.CatalogPhotoPlanner
+import com.example.util.CatalogPhotoProcessor
+import com.example.util.CatalogPhotoQuotaReport
+import com.example.util.EncodedCatalogPhoto
+import com.example.util.PublicPhotoPack
+import com.example.util.PublicPhotoPackEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.data.model.SALE_PAYMENT_ENTRY_PAYMENT
 import com.example.data.model.SALE_PAYMENT_ENTRY_VOID
 import com.example.data.model.SalePaymentMethod
@@ -2777,6 +2786,16 @@ class KazitaFirestoreRepository(context: Context) {
             pubRef.collection("items").get().await().documents.forEach { pubSubRefs.add(it.reference) }
             currentPath = "${pubRef.path}/orders"
             pubRef.collection("orders").get().await().documents.forEach { pubSubRefs.add(it.reference) }
+            currentPath = "${CatalogPhotoPlanner.PUBLIC_PHOTOS_COLLECTION}/$storeId/${CatalogPhotoPlanner.PUBLIC_PHOTOS_PACKS_SUBCOLLECTION}"
+            runCatching {
+                db.collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_COLLECTION)
+                    .document(storeId)
+                    .collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_PACKS_SUBCOLLECTION)
+                    .get()
+                    .await()
+                    .documents
+                    .forEach { pubSubRefs.add(it.reference) }
+            }
             currentOp = OperationType.GET
             currentPath = pubRef.path
             val pubRootRefs = if (runCatching { pubRef.get().await().exists() }.getOrDefault(false)) listOf(pubRef) else emptyList()
@@ -3138,6 +3157,17 @@ class KazitaFirestoreRepository(context: Context) {
             "visible" to item.visible,
             "allowPreOrderWithoutStock" to item.allowPreOrderWithoutStock
         )
+        val ref = item.photoRef
+        if (ref != null && ref.isValid) {
+            m["photoRef"] = mapOf(
+                "pack" to ref.pack.trim().take(40),
+                "key" to ref.key.trim().take(120),
+                "v" to ref.v.trim().take(24)
+            )
+        }
+        if (item.lqip.isNotBlank()) {
+            m["lqip"] = item.lqip.trim().take(CatalogPhotoPlanner.MAX_LQIP_CHARS)
+        }
         if (item.originalPrice > item.salePrice + 0.005 && item.salePrice > 0.0) {
             m["originalPrice"] = item.originalPrice
             m["offerLabel"] = item.offerLabel.trim().take(24)
@@ -3185,11 +3215,89 @@ class KazitaFirestoreRepository(context: Context) {
         "allowDiscountCode" to promo.allowDiscountCode
     )
 
+    suspend fun fetchPublicPhotoPacks(storeId: String): Result<List<PublicPhotoPack>> {
+        val packsCol = db.collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_COLLECTION)
+            .document(storeId)
+            .collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_PACKS_SUBCOLLECTION)
+        return try {
+            requireUserId()
+            val docs = packsCol.get().await().documents
+            val parsed = docs.mapNotNull { doc ->
+                val rawPhotos = doc.get("photos") as? Map<*, *> ?: return@mapNotNull null
+                val entries = linkedMapOf<String, PublicPhotoPackEntry>()
+                rawPhotos.forEach { (k, v) ->
+                    val key = k?.toString()?.trim().orEmpty()
+                    val m = v as? Map<*, *>
+                    val data = m?.get("data")?.toString().orEmpty()
+                    val ver = m?.get("v")?.toString().orEmpty()
+                    if (key.isNotBlank() && data.isNotBlank() && ver.isNotBlank()) {
+                        entries[key] = PublicPhotoPackEntry(
+                            data = data,
+                            v = ver,
+                            w = (m?.get("w") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1,
+                            h = (m?.get("h") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                        )
+                    }
+                }
+                PublicPhotoPack(
+                    storeId = storeId,
+                    packId = doc.id,
+                    photos = entries,
+                    totalBytes = (doc.getLong("totalBytes") ?: 0L).toInt()
+                        .takeIf { it > 0 } ?: CatalogPhotoPlanner.estimatePackBytes(entries),
+                    updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                )
+            }.sortedBy { it.packId }
+            Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(wrapFirestoreFailure(e, OperationType.LIST, packsCol.path))
+        }
+    }
+
+    private suspend fun savePublicPhotoPack(pack: PublicPhotoPack) {
+        val ref = db.collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_COLLECTION)
+            .document(pack.storeId)
+            .collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_PACKS_SUBCOLLECTION)
+            .document(pack.packId)
+        val photosPayload = linkedMapOf<String, Any>()
+        pack.photos.forEach { (k, entry) ->
+            photosPayload[k] = mapOf(
+                "data" to entry.data,
+                "v" to entry.v,
+                "w" to entry.w,
+                "h" to entry.h
+            )
+        }
+        val payload = mapOf(
+            "storeId" to pack.storeId,
+            "packId" to pack.packId,
+            "photos" to photosPayload,
+            "totalBytes" to pack.totalBytes.coerceAtLeast(0),
+            "updatedAtMs" to pack.updatedAtMs.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        ref.set(payload).await()
+    }
+
+    private suspend fun deletePublicPhotoPack(storeId: String, packId: String) {
+        db.collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_COLLECTION)
+            .document(storeId)
+            .collection(CatalogPhotoPlanner.PUBLIC_PHOTOS_PACKS_SUBCOLLECTION)
+            .document(packId)
+            .delete()
+            .await()
+    }
+
     private fun buildSingleDocPublicCatalog(
         store: StoreSummary,
         members: List<StoreMember>,
         products: List<KazitaProduct>,
         promotions: List<KazitaPromotion> = emptyList(),
+        photoRefsByProductId: Map<String, PublicPhotoRef> = emptyMap(),
+        lqipByProductId: Map<String, String> = emptyMap(),
+        watermarkEnabled: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Map<String, Any>, CatalogPublishResult> {
         val cleanName = store.name.trim().ifBlank { "Kazita" }.take(60)
@@ -3223,13 +3331,19 @@ class KazitaFirestoreRepository(context: Context) {
                 val avail = availableComboUnits(promo, matched.map { it.second }).coerceIn(0, 1_000_000)
                 val regular = kotlin.math.round(comboRegularPrice(promo, matched.map { it.second }, nowMs))
                 val fixedRounded = kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0)
-                val heroPhoto = matched.firstOrNull { it.second.photoUrl.isNotBlank() }
-                    ?.second?.photoUrl.orEmpty().trim().take(600)
+                val heroProd = matched.firstOrNull {
+                    CatalogPhotoPlanner.isPublicHttpsUrl(it.second.photoUrl) || photoRefsByProductId.containsKey(it.second.id)
+                }?.second
+                val heroHttps = heroProd?.photoUrl?.trim()?.takeIf { CatalogPhotoPlanner.isPublicHttpsUrl(it) }.orEmpty().take(600)
+                val heroRef = if (heroHttps.isEmpty()) heroProd?.let { photoRefsByProductId[it.id] } else null
+                val heroLqip = if (heroRef != null) heroProd?.let { lqipByProductId[it.id] }.orEmpty() else ""
                 PublicCatalogSnapshotItem(
                     id = "combo_${promo.id}",
                     name = promo.name.trim().ifBlank { "Combo" }.take(80),
                     category = "Combos",
-                    photoUrl = heroPhoto,
+                    photoUrl = heroHttps,
+                    photoRef = heroRef,
+                    lqip = heroLqip,
                     salePrice = fixedRounded,
                     stock = avail,
                     availabilityStatus = if (avail > 0) "DISPONIBLE" else "AGOTADO",
@@ -3262,11 +3376,16 @@ class KazitaFirestoreRepository(context: Context) {
                     ?.shortBadgeLabel()
                     ?.take(32)
                     .orEmpty()
+                val publicHttps = product.photoUrl.trim().takeIf { CatalogPhotoPlanner.isPublicHttpsUrl(it) }.orEmpty().take(600)
+                val ref = if (publicHttps.isEmpty()) photoRefsByProductId[product.id] else null
+                val lqip = if (ref != null) lqipByProductId[product.id].orEmpty() else ""
                 PublicCatalogSnapshotItem(
                     id = product.id,
                     name = product.name.trim().ifBlank { "Producto" }.take(80),
                     category = product.category.trim().take(40),
-                    photoUrl = product.photoUrl.trim().take(600),
+                    photoUrl = publicHttps,
+                    photoRef = ref,
+                    lqip = lqip,
                     salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
                     stock = cleanStock,
                     availabilityStatus = normalizedProd.publicAvailabilityStatusCode(),
@@ -3293,6 +3412,7 @@ class KazitaFirestoreRepository(context: Context) {
             put("publicSellers", publicSellersMap)
             put("items", itemsList.map(::buildSingleDocItemMap))
             put("promotions", activePromos.map(::buildSingleDocPromotionMap))
+            put("watermarkEnabled", watermarkEnabled)
             if (previousCodes.isNotEmpty()) {
                 put("previousCodes", previousCodes.take(MAX_PREVIOUS_STORE_CODES))
             }
@@ -3308,7 +3428,7 @@ class KazitaFirestoreRepository(context: Context) {
 
         if (estimatedBytes > MAX_PUBLIC_CATALOG_SAFE_BYTES) {
             photosStripped = true
-            workingItems = workingItems.map { it.copy(photoUrl = "") }
+            workingItems = workingItems.map { it.copy(photoUrl = "", lqip = "") }
             payload = buildPayloadWith(workingItems)
             estimatedBytes = estimateFirestorePayloadBytes(payload)
         }
@@ -3346,6 +3466,7 @@ class KazitaFirestoreRepository(context: Context) {
             publicSellers = publicSellersModels,
             items = workingItems,
             promotions = activePromos,
+            watermarkEnabled = watermarkEnabled,
             updatedAtMs = nowMs,
             isFromLegacySubcollection = false
         )
@@ -3363,7 +3484,15 @@ class KazitaFirestoreRepository(context: Context) {
         store: StoreSummary,
         members: List<StoreMember>,
         products: List<KazitaProduct>,
-        promotions: List<KazitaPromotion> = emptyList()
+        promotions: List<KazitaPromotion> = emptyList(),
+        context: Context? = null,
+        existingSnapshot: PublicCatalogSnapshot? = null,
+        reducedQuality: Boolean = false,
+        watermarkEnabled: Boolean = false,
+        forceReencodeAll: Boolean = false,
+        batchLimit: Int? = null,
+        resumeStartIndex: Int = 0,
+        onPhotoProgress: ((processed: Int, total: Int, failed: Int) -> Unit)? = null
     ): Result<CatalogPublishResult> {
         val storeRef = db.collection("stores").document(store.id)
         val pubRef = db.collection("public_catalog").document(store.id)
@@ -3379,11 +3508,111 @@ class KazitaFirestoreRepository(context: Context) {
                 }.getOrDefault(emptyList())
             }
             val nowMs = System.currentTimeMillis()
+
+            // Planificación incremental de fotos locales/no públicas en public_photos/{storeId}/packs
+            val existingPacks = runCatching { fetchPublicPhotoPacks(store.id).getOrDefault(emptyList()) }
+                .getOrDefault(emptyList())
+            val existingPackEntryByProdId = hashMapOf<String, PublicPhotoPackEntry>()
+            existingPacks.forEach { pack ->
+                pack.photos.forEach { (k, v) -> existingPackEntryByProdId[k] = v }
+            }
+            val existingLqipByProdId = existingSnapshot?.items
+                ?.mapNotNull { item -> item.lqip.takeIf { it.isNotBlank() }?.let { item.id to it } }
+                ?.toMap()
+                .orEmpty()
+                .toMutableMap()
+
+            val localCandidates = products
+                .filter { it.active && it.visible && CatalogPhotoPlanner.isLocalOrNonPublicPhoto(it.photoUrl) }
+                .sortedBy { it.id }
+            val newlyEncoded = linkedMapOf<String, EncodedCatalogPhoto>()
+            var failedPhotoCount = 0
+
+            if (context != null && localCandidates.isNotEmpty()) {
+                val slice = if (batchLimit != null && batchLimit > 0) {
+                    localCandidates.drop(resumeStartIndex.coerceAtLeast(0)).take(batchLimit)
+                } else {
+                    localCandidates
+                }
+                var processed = resumeStartIndex.coerceAtLeast(0)
+                withContext(Dispatchers.IO) {
+                    for (prod in slice) {
+                        val srcHash = CatalogPhotoPlanner.computeSourceVersion(prod.photoUrl)
+                        val cachedMeta = CatalogPhotoProcessor.readCachedMeta(context, store.id, prod.id)
+                        val existingEntry = existingPackEntryByProdId[prod.id]
+                        val alreadyUpToDate = !forceReencodeAll &&
+                            cachedMeta != null &&
+                            cachedMeta.sourceHash == srcHash &&
+                            cachedMeta.reducedQuality == reducedQuality &&
+                            existingEntry != null &&
+                            existingEntry.v == cachedMeta.v
+                        if (alreadyUpToDate && cachedMeta != null) {
+                            if (cachedMeta.lqip.isNotBlank()) {
+                                existingLqipByProdId[prod.id] = cachedMeta.lqip
+                            }
+                            processed++
+                            onPhotoProgress?.invoke(processed, localCandidates.size, failedPhotoCount)
+                            continue
+                        }
+                        val encoded = CatalogPhotoProcessor.encodeThumbnailAndLqip(
+                            context = context,
+                            source = prod.photoUrl,
+                            reducedQuality = reducedQuality
+                        )
+                        if (encoded != null && encoded.dataUri.length <= CatalogPhotoPlanner.MAX_PHOTO_DATA_URI_CHARS) {
+                            newlyEncoded[prod.id] = encoded
+                            CatalogPhotoProcessor.writeCachedMeta(
+                                context,
+                                store.id,
+                                prod.id,
+                                CatalogPhotoProcessor.CachedPhotoMeta(
+                                    sourceHash = srcHash,
+                                    v = encoded.v,
+                                    lqip = encoded.lqipDataUri,
+                                    reducedQuality = reducedQuality
+                                )
+                            )
+                        } else {
+                            failedPhotoCount++
+                        }
+                        processed++
+                        onPhotoProgress?.invoke(processed, localCandidates.size, failedPhotoCount)
+                    }
+                }
+            }
+
+            val packPlan = CatalogPhotoPlanner.planPacks(
+                storeId = store.id,
+                existingPacks = existingPacks,
+                currentProducts = products,
+                newlyEncoded = newlyEncoded,
+                existingLqipByProductId = existingLqipByProdId,
+                nowMs = nowMs
+            )
+
+            // Escribe SOLO paquetes modificados y borra los que quedaron vacíos
+            for (pack in packPlan.packsToWrite) {
+                savePublicPhotoPack(pack)
+            }
+            for (emptyPackId in packPlan.packIdsToDelete) {
+                runCatching { deletePublicPhotoPack(store.id, emptyPackId) }
+            }
+            // Limpia caché local de productos removidos
+            if (context != null) {
+                val activeLocalIds = localCandidates.map { it.id }.toSet()
+                existingPackEntryByProdId.keys
+                    .filter { it !in activeLocalIds }
+                    .forEach { CatalogPhotoProcessor.removeCachedMeta(context, store.id, it) }
+            }
+
             val (payload, publishResult) = buildSingleDocPublicCatalog(
                 store = store,
                 members = resolvedMembers,
                 products = products,
                 promotions = promotions,
+                photoRefsByProductId = packPlan.photoRefsByProductId,
+                lqipByProductId = packPlan.lqipByProductId,
+                watermarkEnabled = watermarkEnabled,
                 nowMs = nowMs
             )
             val existingPrevCodes = runCatching {
@@ -3400,9 +3629,25 @@ class KazitaFirestoreRepository(context: Context) {
                 payload
             }
             pubRef.set(finalPayload).await()
+            val quotaWarning = if (packPlan.quota.needsWarning) {
+                val mb = String.format(java.util.Locale.ROOT, "%.1f", packPlan.quota.totalPackBytes / (1024.0 * 1024.0))
+                "Ojo: ${packPlan.quota.totalLocalPhotos} fotos ($mb MB). Podés reducir la calidad desde Ajustes."
+            } else null
+            val mergedWarning = listOfNotNull(
+                publishResult.warningMessage,
+                quotaWarning,
+                if (failedPhotoCount > 0) "$failedPhotoCount foto(s) no se pudieron leer en este teléfono." else null
+            ).joinToString(" ").ifBlank { null }
             Result.success(
                 publishResult.copy(
-                    snapshot = publishResult.snapshot.copy(previousCodes = existingPrevCodes)
+                    snapshot = publishResult.snapshot.copy(previousCodes = existingPrevCodes),
+                    warningMessage = mergedWarning,
+                    photoPacksWritten = packPlan.packsToWrite.size,
+                    photoPacksDeleted = packPlan.packIdsToDelete.size,
+                    photosRegenerated = packPlan.regeneratedCount,
+                    photosReused = packPlan.reusedCount,
+                    totalPhotoBytes = packPlan.quota.totalPackBytes,
+                    quotaExceeded = packPlan.quota.needsWarning
                 )
             )
         } catch (e: CancellationException) {
@@ -3499,11 +3744,20 @@ class KazitaFirestoreRepository(context: Context) {
                             productName = cm["productName"]?.toString().orEmpty()
                         )
                     }.orEmpty()
+                    val rawPhotoRef = m["photoRef"] as? Map<*, *>
+                    val parsedPhotoRef = rawPhotoRef?.let { rm ->
+                        val pk = rm["pack"]?.toString()?.trim().orEmpty()
+                        val ky = rm["key"]?.toString()?.trim().orEmpty()
+                        val vv = rm["v"]?.toString()?.trim().orEmpty()
+                        if (pk.isNotBlank() && ky.isNotBlank() && vv.isNotBlank()) PublicPhotoRef(pk, ky, vv) else null
+                    }
                     PublicCatalogSnapshotItem(
                         id = id,
                         name = name,
                         category = m["category"]?.toString()?.ifBlank { "General" } ?: "General",
                         photoUrl = m["photoUrl"]?.toString().orEmpty(),
+                        photoRef = parsedPhotoRef,
+                        lqip = m["lqip"]?.toString().orEmpty(),
                         salePrice = priceVal.coerceAtLeast(0.0),
                         stock = stockVal.coerceAtLeast(0),
                         availabilityStatus = m["availabilityStatus"]?.toString()
@@ -3562,6 +3816,7 @@ class KazitaFirestoreRepository(context: Context) {
                         ?.mapNotNull { it?.toString()?.trim()?.uppercase()?.takeIf { s -> s.length >= 4 } }
                         ?.take(MAX_PREVIOUS_STORE_CODES)
                         .orEmpty(),
+                    watermarkEnabled = snap.getBoolean("watermarkEnabled") ?: false,
                     updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                     isFromLegacySubcollection = isLegacy
                 )

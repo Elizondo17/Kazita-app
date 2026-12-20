@@ -3478,8 +3478,9 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         ).presentation
         assertNotNull(latestOwnerRes)
-        assertTrue(latestOwnerRes!!.entries.any { it.title == "Pagos y recibos" })
+        assertTrue(latestOwnerRes!!.entries.any { it.title == "Lista de espera" })
         assertTrue(latestOwnerRes.entries.any { it.title == "Tarjeta de la tienda" })
+        assertTrue(latestOwnerRes.entries.any { it.title == "Fotos en el catálogo" })
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3697,7 +3698,8 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
-        assertTrue(directPreview!!.entries.any { it.title == "Pagos y recibos" })
+        assertTrue(directPreview!!.entries.any { it.title == "Fotos en el catálogo" })
+        assertTrue(directPreview.entries.any { it.title == "Tarjeta de la tienda" })
 
         val legacyPreview = buildWhatsNewPreviewPresentation(
             versions = versions.filter { it.releaseSeq <= 3 },
@@ -5678,6 +5680,137 @@ class KazitaAppTest {
         val instant = java.time.Instant.parse("2026-12-19T04:15:00Z").toEpochMilli()
         assertTrue(com.example.data.model.evaluateStoreOpenStatus(overnight, "America/Argentina/Buenos_Aires", instant).isOpen)
         assertFalse(com.example.data.model.evaluateStoreOpenStatus(overnight, "Europe/Madrid", instant).isOpen)
+    }
+
+    @Test
+    fun catalogPhotoPacks_encodingPlanningIncrementalCleanupQuotaAndCounter() {
+        // 1. URL classification
+        assertTrue(com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl("https://cdn.example.com/foto.webp"))
+        assertFalse(com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl("http://insecure.example.com/foto.jpg"))
+        assertFalse(com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl("content://media/external/images/42"))
+        assertTrue(com.example.util.CatalogPhotoPlanner.isLocalOrNonPublicPhoto("content://media/external/images/42"))
+        assertFalse(com.example.util.CatalogPhotoPlanner.isLocalOrNonPublicPhoto("https://cdn.example.com/foto.webp"))
+
+        // 2. Encoding preserves aspect ratio, enforces <= 40 KB, and creates LQIP
+        val srcBitmap = android.graphics.Bitmap.createBitmap(800, 400, android.graphics.Bitmap.Config.ARGB_8888)
+        srcBitmap.eraseColor(android.graphics.Color.rgb(16, 120, 90))
+        val encoded = com.example.util.CatalogPhotoProcessor.encodeFromBitmap(
+            source = srcBitmap,
+            reducedQuality = false
+        )
+        srcBitmap.recycle()
+        assertNotNull(encoded)
+        assertTrue(encoded.rawBytes <= com.example.util.CatalogPhotoPlanner.TARGET_PHOTO_MAX_BYTES)
+        assertTrue(encoded.w <= com.example.util.CatalogPhotoPlanner.TARGET_PHOTO_MAX_DIM_PX)
+        assertTrue(encoded.h <= com.example.util.CatalogPhotoPlanner.TARGET_PHOTO_MAX_DIM_PX)
+        assertTrue(encoded.w > encoded.h) // preserves 2:1 landscape aspect ratio
+        assertTrue(encoded.lqipDataUri.startsWith("data:image/"))
+        assertTrue(encoded.dataUri.startsWith("data:image/"))
+
+        // 3. Pack splitting (13 local photos -> 2 packs; https photo NOT duplicated)
+        val localProducts = (1..13).map { idx ->
+            KazitaProduct(
+                id = "p_$idx",
+                storeId = "s1",
+                name = "Prod $idx",
+                photoUrl = "content://media/images/$idx",
+                salePrice = 1000.0,
+                stock = 5,
+                visible = true,
+                active = true
+            )
+        }
+        val httpsProduct = KazitaProduct(
+            id = "p_https",
+            storeId = "s1",
+            name = "Prod HTTPS",
+            photoUrl = "https://cdn.example.com/ext.jpg",
+            salePrice = 2000.0,
+            stock = 3,
+            visible = true,
+            active = true
+        )
+        val allProds = localProducts + httpsProduct
+        val encodedMap = localProducts.associate { prod ->
+            prod.id to encoded.copy(v = "v_${prod.id}")
+        }
+        val plan1 = com.example.util.CatalogPhotoPlanner.planPacks(
+            storeId = "s1",
+            existingPacks = emptyList(),
+            currentProducts = allProds,
+            newlyEncoded = encodedMap
+        )
+        assertEquals(2, plan1.finalPacks.size)
+        assertTrue(plan1.finalPacks.all { it.photos.size <= com.example.util.CatalogPhotoPlanner.MAX_PHOTOS_PER_PACK })
+        assertTrue(plan1.finalPacks.all { it.totalBytes < com.example.util.CatalogPhotoPlanner.MAX_PACK_BYTES })
+        assertFalse(plan1.photoRefsByProductId.containsKey("p_https"))
+        assertEquals(13, plan1.regeneratedCount)
+        assertEquals(1, plan1.quota.totalExternalHttpsPhotos)
+
+        // 4. Incremental regeneration: changing only p_1 rewrites only 1 pack
+        val plan2 = com.example.util.CatalogPhotoPlanner.planPacks(
+            storeId = "s1",
+            existingPacks = plan1.finalPacks,
+            currentProducts = allProds,
+            newlyEncoded = mapOf("p_1" to encoded.copy(v = "v_p_1_new"))
+        )
+        assertEquals(1, plan2.packsToWrite.size)
+        assertEquals(1, plan2.regeneratedCount)
+        assertEquals(12, plan2.reusedCount)
+
+        // 5. Cleanup: deleting all products from pack_002 marks pack_002 for deletion
+        val onlyFirstPackProds = allProds.filter { prod ->
+            plan2.photoRefsByProductId[prod.id]?.pack == plan2.finalPacks.first().packId || prod.id == "p_https"
+        }
+        val plan3 = com.example.util.CatalogPhotoPlanner.planPacks(
+            storeId = "s1",
+            existingPacks = plan2.finalPacks,
+            currentProducts = onlyFirstPackProds,
+            newlyEncoded = emptyMap()
+        )
+        assertEquals(1, plan3.packIdsToDelete.size)
+
+        // 6. Quota warning for > 150 photos and > 6 MB
+        val quota151 = com.example.util.CatalogPhotoPlanner.buildQuotaReport(
+            localPhotosCount = 151,
+            externalHttpsCount = 0,
+            packs = plan1.finalPacks
+        )
+        assertTrue(quota151.exceedsCountLimit)
+        assertTrue(quota151.needsWarning)
+
+        val hugePack = com.example.util.PublicPhotoPack(
+            storeId = "s1",
+            packId = "pack_big",
+            photos = emptyMap(),
+            totalBytes = com.example.util.CatalogPhotoPlanner.STORE_PHOTO_QUOTA_WARN_BYTES + 1
+        )
+        val quotaBytes = com.example.util.CatalogPhotoPlanner.buildQuotaReport(
+            localPhotosCount = 10,
+            externalHttpsCount = 0,
+            packs = listOf(hugePack)
+        )
+        assertTrue(quotaBytes.exceedsBytesLimit)
+        assertTrue(quotaBytes.needsWarning)
+
+        // 7. Unpublished photos counter
+        val snapWithSome = com.example.data.model.PublicCatalogSnapshot(
+            storeId = "s1",
+            storeCode = "S1CODE",
+            name = "Tienda",
+            items = listOf(
+                com.example.data.model.PublicCatalogSnapshotItem(id = "p_https", name = "HTTPS", photoUrl = "https://cdn.example.com/ext.jpg"),
+                com.example.data.model.PublicCatalogSnapshotItem(
+                    id = "p_1",
+                    name = "Prod 1",
+                    photoRef = com.example.data.model.PublicPhotoRef(pack = "pack_001", key = "p_1", v = "v1")
+                )
+            )
+        )
+        assertEquals(
+            12, // p_2..p_13 still unpublished
+            com.example.util.CatalogPhotoPlanner.countUnpublishedCatalogPhotos(allProds, snapWithSome)
+        )
     }
 }
 

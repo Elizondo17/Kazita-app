@@ -73,6 +73,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -133,6 +134,7 @@ import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.CatalogPhotoPlanner
 import com.example.util.LogoColorExtractor
 
 enum class SettingsInitialFocus {
@@ -165,6 +167,9 @@ fun StoreSettingsScreen(
     val publicBaseUrl by viewModel.publicBaseUrl.collectAsState()
     val solicitudRetryState by viewModel.solicitudRetryState.collectAsState()
     val solicitudStepInFlight by viewModel.solicitudStepInFlight.collectAsState()
+    val storeProducts by viewModel.activeStoreProducts.collectAsState()
+    val photoMigrationState by viewModel.catalogPhotoMigrationState.collectAsState()
+    val photoQuotaReport by viewModel.catalogPhotoQuotaReport.collectAsState()
 
     val currentStore = store ?: return
     val isAdmin = session?.role?.isStoreManager == true
@@ -994,6 +999,182 @@ fun StoreSettingsScreen(
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                }
+            }
+            if (isAdmin) {
+                val localPhotosCount = remember(storeProducts) {
+                    storeProducts.count {
+                        it.active && CatalogPhotoPlanner.isLocalOrNonPublicPhoto(it.photoUrl)
+                    }
+                }
+                val activeQuotaWarning = photoQuotaReport?.needsWarning == true ||
+                    photoMigrationState.quotaReport?.needsWarning == true ||
+                    localPhotosCount > CatalogPhotoPlanner.STORE_PHOTO_QUOTA_WARN_COUNT
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = brand.surface),
+                    border = BorderStroke(1.dp, brand.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_catalog_photos_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.catalog_photos_card_title),
+                                    color = brand.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp
+                                )
+                                Text(
+                                    text = stringResource(R.string.catalog_photos_card_subtitle),
+                                    color = brand.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (activeQuotaWarning) {
+                            Surface(
+                                color = brand.warningAmber.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_catalog_photos_quota_warning")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.catalog_photos_quota_warning),
+                                        color = brand.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.prepareAllCatalogPhotos(
+                                                resume = false,
+                                                reducedQuality = true
+                                            )
+                                        },
+                                        enabled = !photoMigrationState.isRunning,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_reduce_catalog_photos_quality_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.catalog_photos_reduce_quality_cta),
+                                            color = brand.primaryContent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (photoMigrationState.isRunning && photoMigrationState.totalCount > 0) {
+                            val progress = (photoMigrationState.processedCount.toFloat() / photoMigrationState.totalCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.catalog_photos_progress,
+                                        photoMigrationState.processedCount,
+                                        photoMigrationState.totalCount
+                                    ),
+                                    color = brand.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        photoMigrationState.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.prepareAllCatalogPhotos(
+                                        resume = false,
+                                        reducedQuality = false
+                                    )
+                                },
+                                enabled = !photoMigrationState.isRunning,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_prepare_catalog_photos_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.catalog_photos_prepare_cta),
+                                    color = brand.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            if (photoMigrationState.canResume) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.prepareAllCatalogPhotos(
+                                            resume = true,
+                                            reducedQuality = false
+                                        )
+                                    },
+                                    enabled = !photoMigrationState.isRunning,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_resume_catalog_photos_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.catalog_photos_resume_cta),
+                                        color = brand.primaryContent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

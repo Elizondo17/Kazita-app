@@ -863,7 +863,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'storeCode', 'name', 'active', 'blockedReason', 'publicCatalogEnabled',
                'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'promotions',
-               'previousCodes',
+               'previousCodes', 'watermarkEnabled',
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
@@ -872,6 +872,7 @@ service cloud.firestore {
              data.active is bool &&
              (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 40)) &&
              (!('publicCatalogEnabled' in data) || data.publicCatalogEnabled is bool) &&
+             (!('watermarkEnabled' in data) || data.watermarkEnabled is bool) &&
              data.expiresAtMs is int && data.expiresAtMs >= 0 &&
              data.publicSellers is map &&
              data.ownerWhatsapp is string && data.ownerWhatsapp.size() <= 20 &&
@@ -890,6 +891,16 @@ service cloud.firestore {
                (!('offerEndsAtMs' in data.items[0]) || (data.items[0].offerEndsAtMs is int && data.items[0].offerEndsAtMs >= 0)) &&
                (!('isCombo' in data.items[0]) || data.items[0].isCombo is bool) &&
                (!('promoTag' in data.items[0]) || (data.items[0].promoTag is string && data.items[0].promoTag.size() <= 32)) &&
+               (!('photoRef' in data.items[0]) ||
+                (data.items[0].photoRef is map &&
+                 data.items[0].photoRef.keys().hasAll(['pack', 'key', 'v']) &&
+                 data.items[0].photoRef.keys().hasOnly(['pack', 'key', 'v']) &&
+                 data.items[0].photoRef.pack is string && data.items[0].photoRef.pack.size() >= 1 && data.items[0].photoRef.pack.size() <= 40 &&
+                 data.items[0].photoRef.key is string && data.items[0].photoRef.key.size() >= 1 && data.items[0].photoRef.key.size() <= 120 &&
+                 data.items[0].photoRef.v is string && data.items[0].photoRef.v.size() >= 1 && data.items[0].photoRef.v.size() <= 24)) &&
+               (!('lqip' in data.items[0]) ||
+                (data.items[0].lqip is string && data.items[0].lqip.size() <= 1200 &&
+                 (data.items[0].lqip == '' || data.items[0].lqip.matches('^data:image/(webp|jpeg|png);base64,.+$')))) &&
                !('unitCost' in data.items[0]) &&
                !('stockValue' in data.items[0]) &&
                !('commission' in data.items[0]) &&
@@ -1564,6 +1575,52 @@ service cloud.firestore {
                           emailMatchInList(request.resource.data, 'ownerEmails', storeDoc(resource.data.storeId).ownerEmail.lower(), storeDoc(resource.data.storeId).ownerEmail))
                        );
       allow delete: if isSuper();
+    }
+
+    // ==================== PUBLIC PHOTOS (SPARK: PACKS <= 12 FOTOS, < 700 KB, LECTURA PUBLICA, SOLO MANAGER ESCRIBE) ====================
+    function isValidPhotoPackEntry(e) {
+      return e.size() == 4 &&
+             e.data.size() <= 72000 &&
+             e.data[0:11] == 'data:image/' &&
+             e.v.size() <= 24 &&
+             e.w <= 1024 &&
+             e.h <= 1024;
+    }
+
+    function isValidPublicPhotoPack(data, storeId, packId) {
+      let vals = data.photos.values();
+      let sz = vals.size();
+      return data.size() == 6 &&
+             data.keys().hasOnly(['storeId', 'packId', 'photos', 'totalBytes', 'updatedAtMs', 'updatedAt']) &&
+             data.storeId == storeId &&
+             data.packId == packId &&
+             data.photos is map && sz >= 1 && sz <= 12 &&
+             data.totalBytes is int && data.totalBytes >= 0 && data.totalBytes < 700000 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             isValidPhotoPackEntry(vals[0]) &&
+             (sz < 2 || isValidPhotoPackEntry(vals[1])) &&
+             (sz < 3 || isValidPhotoPackEntry(vals[2])) &&
+             (sz < 4 || isValidPhotoPackEntry(vals[3])) &&
+             (sz < 5 || isValidPhotoPackEntry(vals[4])) &&
+             (sz < 6 || isValidPhotoPackEntry(vals[5])) &&
+             (sz < 7 || isValidPhotoPackEntry(vals[6])) &&
+             (sz < 8 || isValidPhotoPackEntry(vals[7])) &&
+             (sz < 9 || isValidPhotoPackEntry(vals[8])) &&
+             (sz < 10 || isValidPhotoPackEntry(vals[9])) &&
+             (sz < 11 || isValidPhotoPackEntry(vals[10])) &&
+             (sz < 12 || isValidPhotoPackEntry(vals[11]));
+    }
+
+    match /public_photos/{storeId}/packs/{packId} {
+      allow read: if true;
+      allow create, update: if isValidId(storeId) &&
+                               isValidId(packId) &&
+                               (isSuper() || isActiveStoreManager(storeId)) &&
+                               isValidPublicPhotoPack(request.resource.data, storeId, packId);
+      allow delete: if isValidId(storeId) &&
+                       isValidId(packId) &&
+                       (isSuper() || isActiveStoreManager(storeId));
     }
 
     // ==================== PUBLIC CATALOG (SINGLE DOC ON SPARK: READ TRUE, MANAGER-ONLY WRITE, ORDERS DISABLED) ====================

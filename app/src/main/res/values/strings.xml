@@ -835,4 +835,14 @@
     <string name="qr_poster_target_catalog">Catálogo (/c)</string>
     <string name="qr_poster_target_card">Tarjeta (/t)</string>
     <string name="qr_poster_stable_legend_card">Este QR no cambia aunque actualices tu tarjeta</string>
+
+    <!-- Fotos públicas del catálogo -->
+    <string name="catalog_unpublished_photos_count">%1$d foto(s) sin publicar</string>
+    <string name="catalog_photos_card_title">Fotos del catálogo</string>
+    <string name="catalog_photos_card_subtitle">Optimizá y publicá tus fotos locales en paquetes livianos para el catálogo web sin Storage.</string>
+    <string name="catalog_photos_prepare_cta">Preparar fotos del catálogo</string>
+    <string name="catalog_photos_resume_cta">Continuar</string>
+    <string name="catalog_photos_progress">%1$d de %2$d fotos procesadas…</string>
+    <string name="catalog_photos_quota_warning">Tu tienda supera el límite recomendado del plan Spark (6 MB o 150 fotos). Podés reducir la calidad para seguir publicando rápido.</string>
+    <string name="catalog_photos_reduce_quality_cta">Reducir calidad</string>
 </resources>

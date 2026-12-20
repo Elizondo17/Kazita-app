@@ -1525,10 +1525,20 @@ object SocialPostGenerator {
         source: String,
         maxDimPx: Int
     ): Bitmap? {
+        val clean = source.trim()
+        if (clean.isEmpty()) return null
+        if (!CatalogPhotoPlanner.isPublicHttpsUrl(clean)) {
+            CatalogPhotoProcessor.loadOrientedBitmap(
+                context = context,
+                source = clean,
+                maxDimPx = maxDimPx,
+                useCache = true
+            )?.let { return it }
+        }
         return runCatching {
             val loader = Coil.imageLoader(context)
             val req = ImageRequest.Builder(context)
-                .data(source)
+                .data(clean)
                 .size(maxDimPx)
                 .allowHardware(false)
                 .build()

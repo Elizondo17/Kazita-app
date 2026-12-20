@@ -357,6 +357,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _isPublishingCatalog = MutableStateFlow(false)
     val isPublishingCatalog: StateFlow<Boolean> = _isPublishingCatalog.asStateFlow()
 
+    private val _catalogPhotoMigrationState = MutableStateFlow(com.example.util.CatalogPhotoMigrationState())
+    val catalogPhotoMigrationState: StateFlow<com.example.util.CatalogPhotoMigrationState> = _catalogPhotoMigrationState.asStateFlow()
+
+    private val _catalogPhotoQuotaReport = MutableStateFlow<com.example.util.CatalogPhotoQuotaReport?>(null)
+    val catalogPhotoQuotaReport: StateFlow<com.example.util.CatalogPhotoQuotaReport?> = _catalogPhotoQuotaReport.asStateFlow()
+
     private val _isGeneratingCatalogPdf = MutableStateFlow(false)
     val isGeneratingCatalogPdf: StateFlow<Boolean> = _isGeneratingCatalogPdf.asStateFlow()
 
@@ -8175,7 +8181,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
      * Publica el documento único `public_catalog/{storeId}` (solo Dueño/Admin/Superusuario)
      * con una única escritura en Firestore (sin tocar la tienda ni abrir el menú compartir).
      */
-    fun publishCatalogSnapshotOnly(): Boolean {
+    fun publishCatalogSnapshotOnly(reducedQuality: Boolean = false): Boolean {
         val user = _sessionUser.value ?: run {
             _actionFeedback.value = "Inicia sesión para actualizar el catálogo público."
             return false
@@ -8194,6 +8200,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val storeMembers = _members.value.filter { it.storeId == store.id }
         val storeProducts = _products.value.filter { it.storeId == store.id }
         val storePromotions = _promotions.value.filter { it.storeId == store.id }
+        val watermarkEnabled = _socialPostPrefs.value.watermarkEnabled
 
         if (!user.isCloudAuthenticated) {
             val nowMs = System.currentTimeMillis()
@@ -8211,7 +8218,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     val avail = availableComboUnits(promo, matched.map { it.second }).coerceIn(0, 1_000_000)
                     val regular = kotlin.math.round(comboRegularPrice(promo, matched.map { it.second }, nowMs))
                     val fixedRounded = kotlin.math.round(promo.fixedPrice).coerceAtLeast(0.0)
-                    val heroPhoto = matched.firstOrNull { it.second.photoUrl.isNotBlank() }?.second?.photoUrl.orEmpty().take(600)
+                    val heroPhoto = matched.firstOrNull {
+                        com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl(it.second.photoUrl)
+                    }?.second?.photoUrl.orEmpty().take(600)
                     PublicCatalogSnapshotItem(
                         id = "combo_${promo.id}",
                         name = promo.name.trim().ifBlank { "Combo" }.take(80),
@@ -8242,11 +8251,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         ?.shortBadgeLabel()
                         ?.take(32)
                         .orEmpty()
+                    val publicHttps = prod.photoUrl.trim()
+                        .takeIf { com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl(it) }
+                        .orEmpty()
+                        .take(600)
                     PublicCatalogSnapshotItem(
                         id = prod.id,
                         name = prod.name.trim().ifBlank { "Producto" }.take(80),
                         category = prod.category.trim().ifBlank { "General" }.take(40),
-                        photoUrl = prod.photoUrl.trim().take(600),
+                        photoUrl = publicHttps,
                         salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
                         stock = prod.stock.coerceAtLeast(0),
                         availabilityStatus = prod.publicAvailabilityStatusCode(),
@@ -8268,6 +8281,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 expiresAtMs = store.expiresAtMs,
                 items = localItems,
                 promotions = activePromos,
+                watermarkEnabled = watermarkEnabled,
                 updatedAtMs = nowMs
             )
             markCatalogPublishedLocalAction(store.id)
@@ -8287,12 +8301,28 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     store = store,
                     members = storeMembers,
                     products = storeProducts,
-                    promotions = storePromotions
+                    promotions = storePromotions,
+                    context = getApplication<Application>(),
+                    existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id },
+                    reducedQuality = reducedQuality,
+                    watermarkEnabled = watermarkEnabled
                 )
                 if (res.isSuccess) {
                     val publishResult = res.getOrNull()
                     if (publishResult != null) {
                         _publishedCatalogSnapshot.value = publishResult.snapshot
+                        _catalogPhotoQuotaReport.value = com.example.util.CatalogPhotoQuotaReport(
+                            totalLocalPhotos = storeProducts.count {
+                                it.active && it.visible && com.example.util.CatalogPhotoPlanner.isLocalOrNonPublicPhoto(it.photoUrl)
+                            },
+                            totalExternalHttpsPhotos = storeProducts.count {
+                                it.active && it.visible && com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl(it.photoUrl)
+                            },
+                            totalPackBytes = publishResult.totalPhotoBytes,
+                            packCount = publishResult.photoPacksWritten,
+                            exceedsBytesLimit = publishResult.totalPhotoBytes > com.example.util.CatalogPhotoPlanner.STORE_PHOTO_QUOTA_WARN_BYTES,
+                            exceedsCountLimit = publishResult.quotaExceeded
+                        )
                         markCatalogPublishedLocalAction(store.id)
                         val count = publishResult.snapshot.items.size
                         val baseMsg = if (count == 0) {
@@ -8300,13 +8330,131 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             "Catálogo actualizado: $count producto(s) publicado(s)."
                         }
-                        _actionFeedback.value = publishResult.warningMessage?.let { "$baseMsg $it" } ?: baseMsg
+                        val photoInfo = if (publishResult.photosRegenerated > 0 || publishResult.photoPacksWritten > 0) {
+                            " Fotos procesadas: ${publishResult.photosRegenerated} nueva(s), ${publishResult.photosReused} sin cambios."
+                        } else ""
+                        _actionFeedback.value = publishResult.warningMessage?.let { "$baseMsg$photoInfo $it" } ?: "$baseMsg$photoInfo"
                     } else {
                         _actionFeedback.value = "Error inesperado al publicar el catálogo público."
                     }
                 } else {
                     val err = res.exceptionOrNull()
                     _actionFeedback.value = "No se pudo actualizar el catálogo: ${err?.message ?: "error desconocido"}"
+                }
+            } finally {
+                _isPublishingCatalog.value = false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Acción única y reanudable en Ajustes ("Preparar fotos del catálogo") que procesa
+     * fotos locales en lotes de 12 para migrar tiendas existentes sin saturar memoria ni cuota.
+     */
+    fun prepareAllCatalogPhotos(
+        resume: Boolean = false,
+        reducedQuality: Boolean = false
+    ): Boolean {
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Iniciá sesión para preparar las fotos del catálogo."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden preparar las fotos del catálogo."
+            return false
+        }
+        if (!user.isCloudAuthenticated) {
+            _actionFeedback.value = "Necesitás conexión a la nube para preparar y publicar fotos."
+            return false
+        }
+        val currentState = _catalogPhotoMigrationState.value
+        if (currentState.isRunning || _isPublishingCatalog.value) return false
+
+        val storeProducts = _products.value.filter { it.storeId == store.id }
+        val localCount = storeProducts.count {
+            it.active && it.visible && com.example.util.CatalogPhotoPlanner.isLocalOrNonPublicPhoto(it.photoUrl)
+        }
+        val startIndex = if (resume) currentState.resumeCursor.coerceIn(0, localCount) else 0
+        val batchSize = com.example.util.CatalogPhotoPlanner.MIGRATION_BATCH_SIZE
+
+        _catalogPhotoMigrationState.value = com.example.util.CatalogPhotoMigrationState(
+            isRunning = true,
+            processedCount = startIndex,
+            totalCount = localCount,
+            resumeCursor = startIndex,
+            failedCount = if (resume) currentState.failedCount else 0,
+            message = if (localCount == 0) "No hay fotos locales para preparar." else "Preparando fotos..."
+        )
+        _isPublishingCatalog.value = true
+
+        viewModelScope.launch {
+            var latestFailed = if (resume) currentState.failedCount else 0
+            try {
+                val res = cloudRepo.publishPublicCatalogSnapshot(
+                    store = store,
+                    members = _members.value.filter { it.storeId == store.id },
+                    products = storeProducts,
+                    promotions = _promotions.value.filter { it.storeId == store.id },
+                    context = getApplication<Application>(),
+                    existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id },
+                    reducedQuality = reducedQuality,
+                    watermarkEnabled = _socialPostPrefs.value.watermarkEnabled,
+                    forceReencodeAll = reducedQuality && !resume,
+                    batchLimit = if (localCount > 0) batchSize else null,
+                    resumeStartIndex = startIndex,
+                    onPhotoProgress = { processed, total, failed ->
+                        latestFailed = failed
+                        _catalogPhotoMigrationState.value = _catalogPhotoMigrationState.value.copy(
+                            processedCount = processed,
+                            totalCount = total,
+                            resumeCursor = processed,
+                            failedCount = failed,
+                            message = "Preparando $processed de $total foto(s)..."
+                        )
+                    }
+                )
+                if (res.isSuccess) {
+                    val result = res.getOrNull()
+                    if (result != null) {
+                        _publishedCatalogSnapshot.value = result.snapshot
+                        val nextCursor = (startIndex + batchSize).coerceAtMost(localCount)
+                        val quota = com.example.util.CatalogPhotoQuotaReport(
+                            totalLocalPhotos = localCount,
+                            totalExternalHttpsPhotos = storeProducts.count {
+                                it.active && it.visible && com.example.util.CatalogPhotoPlanner.isPublicHttpsUrl(it.photoUrl)
+                            },
+                            totalPackBytes = result.totalPhotoBytes,
+                            packCount = result.photoPacksWritten,
+                            exceedsBytesLimit = result.totalPhotoBytes > com.example.util.CatalogPhotoPlanner.STORE_PHOTO_QUOTA_WARN_BYTES,
+                            exceedsCountLimit = localCount > com.example.util.CatalogPhotoPlanner.STORE_PHOTO_QUOTA_WARN_COUNT
+                        )
+                        _catalogPhotoQuotaReport.value = quota
+                        val finished = nextCursor >= localCount
+                        val msg = when {
+                            localCount == 0 -> "Listo: no había fotos locales pendientes."
+                            finished -> "Listo: $localCount foto(s) preparadas y publicadas."
+                            else -> "Lote listo ($nextCursor de $localCount). Tocá Continuar para seguir."
+                        }
+                        _catalogPhotoMigrationState.value = com.example.util.CatalogPhotoMigrationState(
+                            isRunning = false,
+                            processedCount = nextCursor,
+                            totalCount = localCount,
+                            resumeCursor = if (finished) 0 else nextCursor,
+                            failedCount = latestFailed,
+                            quotaReport = quota,
+                            message = result.warningMessage?.let { "$msg $it" } ?: msg
+                        )
+                        _actionFeedback.value = msg
+                    }
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Error al preparar fotos"
+                    _catalogPhotoMigrationState.value = _catalogPhotoMigrationState.value.copy(
+                        isRunning = false,
+                        message = err
+                    )
+                    _actionFeedback.value = err
                 }
             } finally {
                 _isPublishingCatalog.value = false

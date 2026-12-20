@@ -1,5 +1,20 @@
 [
   {
+    "releaseSeq": 9,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-20",
+    "important": true,
+    "entries": [
+      {
+        "icon": "photo_library",
+        "title": "Fotos en el catálogo",
+        "text": "Tus fotos locales ahora se optimizan y se publican en paquetes livianos para verse rápido en el catálogo web sin Storage.",
+        "audience": "OWNER_ADMIN",
+        "destination": "CATALOG"
+      }
+    ]
+  },
+  {
     "releaseSeq": 8,
     "versionName": "1.4.0",
     "fecha": "2026-12-19",

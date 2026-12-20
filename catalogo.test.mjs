@@ -216,3 +216,58 @@ test('buildWaitlistWhatsappMessage generates friendly message with Ref: K1W and 
   const lines = msg.split('\n');
   assert.equal(lines[lines.length - 1], 'Ref: K1W·MSUR24·prod_99×2');
 });
+
+test('photo packs helpers, safe URL filtering, IndexedDB version check, retry and debug labels', () => {
+  assert.equal(Helpers.isSafeHttpsPhotoUrl('https://cdn.example.com/p1.webp'), true);
+  assert.equal(Helpers.isSafeHttpsPhotoUrl('http://insecure.example.com/p1.jpg'), false);
+  assert.equal(Helpers.isSafeHttpsPhotoUrl('content://media/external/images/12'), false);
+  assert.equal(Helpers.isSafeHttpsPhotoUrl('javascript:alert(1)'), false);
+
+  const sampleDataUri = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  assert.equal(Helpers.isSafeDataImageUri(sampleDataUri), true);
+  assert.equal(Helpers.isSafeDataImageUri('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(Helpers.isSafeDataImageUri('data:image/webp;base64,' + 'A'.repeat(72050)), false);
+
+  // External https item
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Helpers.classifyPhotoSource({ photoUrl: 'https://cdn.example.com/a.jpg', photoRef: { pack: 'pack_001', key: 'p1', v: 'abc' } }))),
+    { kind: 'EXTERNAL_URL', url: 'https://cdn.example.com/a.jpg' }
+  );
+  // Packed item with LQIP
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Helpers.classifyPhotoSource({ photoUrl: '', photoRef: { pack: 'pack_001', key: 'p1', v: 'v123' }, lqip: sampleDataUri }))),
+    { kind: 'PACK', pack: 'pack_001', key: 'p1', v: 'v123', lqip: sampleDataUri }
+  );
+  // No photo item
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Helpers.classifyPhotoSource({ photoUrl: 'content://local/uri' }))),
+    { kind: 'NONE' }
+  );
+
+  // IndexedDB version check
+  const cachedPack = {
+    photos: {
+      p1: { data: sampleDataUri, v: 'v123', w: 480, h: 360 }
+    }
+  };
+  assert.equal(Helpers.packEntryMatchesRef(cachedPack, { key: 'p1', v: 'v123' }), true);
+  assert.equal(Helpers.packEntryMatchesRef(cachedPack, { key: 'p1', v: 'v999' }), false);
+  assert.equal(Helpers.packEntryMatchesRef(cachedPack, { key: 'missing', v: 'v123' }), false);
+
+  // ?debug=1 photo status labels
+  assert.equal(Helpers.resolvePhotoDebugLabel({ status: 'none' }), 'sin foto');
+  assert.equal(Helpers.resolvePhotoDebugLabel({ status: 'external' }), 'URL externa');
+  assert.equal(Helpers.resolvePhotoDebugLabel({ status: 'pack', pack: 'pack_001' }), 'paquete (pack_001)');
+  assert.equal(Helpers.resolvePhotoDebugLabel({ status: 'loading' }), 'cargando');
+  assert.equal(Helpers.resolvePhotoDebugLabel({ status: 'error', reason: 'HTTP 404' }), 'falló la carga: HTTP 404');
+
+  // Ensure HTML includes referrerpolicy, IntersectionObserver, IndexedDB, retry button, watermark canvas, debug photo list
+  assert.ok(html.includes('referrerpolicy="no-referrer"'));
+  assert.ok(html.includes('IntersectionObserver'));
+  assert.ok(html.includes('kazita_photo_packs_v1'));
+  assert.ok(html.includes('data-act="retry-photo"'));
+  assert.ok(html.includes('Reintentar'));
+  assert.ok(html.includes('watermarkEnabled === true'));
+  assert.ok(html.includes('debug-photo-list'));
+});
+

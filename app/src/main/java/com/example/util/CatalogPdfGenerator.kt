@@ -396,61 +396,13 @@ object CatalogPdfGenerator {
     }
 
     private fun loadThumbnailSafely(context: Context, photoUrl: String, targetSizePx: Int): Bitmap? {
-        return runCatching {
-            val bytes: ByteArray? = when {
-                photoUrl.startsWith("http://", ignoreCase = true) ||
-                    photoUrl.startsWith("https://", ignoreCase = true) -> {
-                    val conn = (URL(photoUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 2500
-                        readTimeout = 2500
-                        instanceFollowRedirects = true
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { it.readBytes() }
-                        } else {
-                            null
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-                photoUrl.startsWith("content://", ignoreCase = true) ||
-                    photoUrl.startsWith("file://", ignoreCase = true) -> {
-                    context.contentResolver.openInputStream(Uri.parse(photoUrl))?.use { it.readBytes() }
-                }
-                photoUrl.startsWith("/") -> {
-                    val f = File(photoUrl)
-                    if (f.exists()) f.readBytes() else null
-                }
-                else -> null
-            }
-            val data = bytes ?: return null
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, opts)
-            var inSample = 1
-            val maxDim = maxOf(opts.outWidth, opts.outHeight)
-            if (maxDim > targetSizePx) {
-                while (maxDim / inSample > targetSizePx * 2) {
-                    inSample *= 2
-                }
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
-            val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts) ?: return null
-            val maxThumbDim = targetSizePx.coerceAtMost(96)
-            if (decoded.width <= maxThumbDim && decoded.height <= maxThumbDim) {
-                decoded
-            } else {
-                val scale = maxThumbDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
-                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
-                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(decoded, dstW, dstH, true)
-                if (scaled !== decoded && !decoded.isRecycled) {
-                    decoded.recycle()
-                }
-                scaled
-            }
-        }.getOrNull()
+        val maxThumbDim = targetSizePx.coerceAtMost(96)
+        return CatalogPhotoProcessor.loadOrientedBitmap(
+            context = context,
+            source = photoUrl,
+            maxDimPx = maxThumbDim,
+            useCache = true
+        )
     }
 }
 

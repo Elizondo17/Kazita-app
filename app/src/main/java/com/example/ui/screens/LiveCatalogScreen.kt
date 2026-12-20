@@ -112,6 +112,7 @@ import com.example.ui.theme.KazitaTheme
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.WhatsAppGreen
 import com.example.ui.viewmodel.KazitaViewModel
+import com.example.util.CatalogPhotoPlanner
 import com.example.util.CatalogQrPosterGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -160,6 +161,9 @@ fun LiveCatalogScreen(
     val activePublishedSnapshot = publishedSnapshot?.takeIf { it.storeId == currentStore.id }
     val unpublishedChangesCount = remember(products, activePublishedSnapshot) {
         countUnpublishedCatalogChanges(products, activePublishedSnapshot)
+    }
+    val unpublishedPhotosCount = remember(products, activePublishedSnapshot) {
+        CatalogPhotoPlanner.countUnpublishedCatalogPhotos(products, activePublishedSnapshot)
     }
 
     val displayItems: List<PublicCatalogSnapshotItem> = remember(activePublishedSnapshot, products) {
@@ -287,6 +291,35 @@ fun LiveCatalogScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
+                        }
+                    }
+
+                    if (unpublishedPhotosCount > 0) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("catalog_unpublished_photos_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFDE68A),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.catalog_unpublished_photos_count, unpublishedPhotosCount),
+                                    color = brand.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
 
