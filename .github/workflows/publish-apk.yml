@@ -64,6 +64,69 @@ jobs:
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Preparar google-services.json para pruebas unitarias (sin exponer secretos)
+        env:
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_B64_RAW: ${{ secrets.GOOGLE_SERVICES_B64 }}
+        run: |
+          set +x
+          mkdir -p app
+          if [ -n "$GOOGLE_SERVICES_JSON_RAW" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON_RAW" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_B64_RAW" ]; then
+            printf '%s' "$GOOGLE_SERVICES_B64_RAW" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          fi
+
+          if [ -f app/google-services.json ]; then
+            python3 -m json.tool app/google-services.json >/dev/null \
+              || { echo "ERROR: El google-services.json del secreto no es un JSON válido." >&2; exit 1; }
+            echo "google-services.json cargado desde secretos."
+          else
+            echo "::notice::No se encontraron GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_B64; creando app/google-services.json ficticio solo para compilar pruebas unitarias."
+            cat <<'EOF' > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "kazita-ci-mock",
+              "storage_bucket": "kazita-ci-mock.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.applet.sslekm"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "000000000000-ci0mock0client0id.apps.googleusercontent.com",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyMockKeyForUnitTestsOnly00000000000"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": [
+                      {
+                        "client_id": "000000000000-ci0mock0client0id.apps.googleusercontent.com",
+                        "client_type": 3
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+            python3 -m json.tool app/google-services.json >/dev/null
+          fi
+
       - name: Ejecutar pruebas unitarias Android
         run: |
           if [ ! -f .env ] && [ -f .env.example ]; then
@@ -71,6 +134,10 @@ jobs:
           fi
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Limpiar archivos temporales de configuración
+        if: always()
+        run: rm -f app/google-services.json .env
 
   build-and-publish:
     name: Compilar y Publicar Kazita.apk
