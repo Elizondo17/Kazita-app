@@ -3479,6 +3479,7 @@ class KazitaAppTest {
         ).presentation
         assertNotNull(latestOwnerRes)
         assertTrue(latestOwnerRes!!.entries.any { it.title == "Pagos y recibos" })
+        assertTrue(latestOwnerRes.entries.any { it.title == "Tarjeta de la tienda" })
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3489,7 +3490,7 @@ class KazitaAppTest {
             role = KazitaRole.SELLER
         ).presentation
         assertNotNull(sellerRes)
-        assertEquals(listOf("Publicaciones en collage"), sellerRes!!.entries.map { it.title })
+        assertEquals(listOf("Lista de espera", "Publicaciones en collage"), sellerRes!!.entries.map { it.title })
 
         val superuserRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -5592,6 +5593,91 @@ class KazitaAppTest {
 
         val receiptNo = com.example.data.model.buildStorePaymentReceiptNumber(now, seed = "seed-1")
         assertTrue(Regex("^R-\\d{6}-[A-Z0-9]{4}$").matches(receiptNo))
+    }
+
+    @Test
+    fun waitlistAndStoreCardHelpers_coverRestockCrossingRefK1WTimezonesAndOvernightSlots() {
+        // Restock crossing: ONLY <=0 to >0 triggers arrival alert
+        assertTrue(com.example.data.model.detectProductRestockCrossing(0, 1))
+        assertTrue(com.example.data.model.detectProductRestockCrossing(0, 5))
+        assertFalse(com.example.data.model.detectProductRestockCrossing(1, 5))
+        assertFalse(com.example.data.model.detectProductRestockCrossing(3, 0))
+        assertFalse(com.example.data.model.detectProductRestockCrossing(0, 0))
+
+        // Ref: K1W WhatsApp waitlist parsing
+        val products = listOf(
+            KazitaProduct(id = "prod_99", storeId = "s1", name = "Campera Negra", stock = 0, salePrice = 45000.0)
+        )
+        val clients = listOf(
+            com.example.data.model.StoreClient(id = "cli_1", storeId = "s1", name = "Ana López", contact = "+5491155551234")
+        )
+        val waText = "Hola! Soy Ana\nTel: +5491155551234\nAvisame cuando llegue *Campera Negra*\nRef: K1W·MSUR24·prod_99×2"
+        val parsed = com.example.data.model.parseWhatsappWaitlistMessage(waText, products, clients, currentStoreCode = "MSUR24")
+        assertNotNull(parsed)
+        assertEquals("prod_99", parsed!!.productId)
+        assertEquals("Campera Negra", parsed.productName)
+        assertEquals(2, parsed.quantity)
+        assertEquals("cli_1", parsed.matchedClientId)
+        assertFalse(parsed.storeCodeMismatch)
+
+        val mismatch = com.example.data.model.parseWhatsappWaitlistMessage(waText, products, clients, currentStoreCode = "OTRA01")
+        assertTrue(mismatch!!.storeCodeMismatch)
+
+        // Arrival message friendly & omits role
+        val arrivalMsg = com.example.data.model.buildWaitlistArrivalWhatsappMessage(
+            entry = com.example.data.model.WaitlistEntry(
+                id = "wl1",
+                productId = "prod_99",
+                productNameSnapshot = "Campera Negra",
+                customerName = "Ana López",
+                customerPhone = "+5491155551234"
+            ),
+            storeName = "Moda Sur"
+        )
+        assertTrue(arrivalMsg.contains("¡Hola Ana!"))
+        assertTrue(arrivalMsg.contains("*Moda Sur*"))
+        assertTrue(arrivalMsg.contains("*Campera Negra*"))
+
+        // HTTPS URL sanitization
+        assertEquals("https://instagram.com/modasur", com.example.data.model.sanitizeHttpsUrl("https://instagram.com/modasur"))
+        assertEquals("", com.example.data.model.sanitizeHttpsUrl("http://insecure.example"))
+        assertEquals("", com.example.data.model.sanitizeHttpsUrl("javascript:alert(1)"))
+        assertEquals("", com.example.data.model.sanitizeHttpsUrl("https://bad host.com"))
+
+        // Permanent QR URLs for /c and /t
+        assertEquals(
+            "https://kazita.app/t/MSUR24",
+            com.example.data.model.buildPermanentStoreCardQrUrl("https://kazita.app/", "msur24")
+        )
+        assertEquals(
+            "https://kazita.app/c/MSUR24",
+            com.example.data.model.buildPermanentQrUrlForTarget(
+                "https://kazita.app",
+                "MSUR24",
+                com.example.data.model.QrPosterTarget.CATALOGO
+            )
+        )
+        assertEquals(
+            "https://kazita.app/t/MSUR24",
+            com.example.data.model.buildPermanentQrUrlForTarget(
+                "https://kazita.app",
+                "MSUR24",
+                com.example.data.model.QrPosterTarget.TARJETA
+            )
+        )
+
+        // evaluateStoreOpenStatus: overnight slot crossing midnight + timezone check
+        val overnight = listOf(
+            com.example.data.model.DayBusinessHours(
+                dayOfWeek = 5, // Friday 22:00 -> Saturday 02:00
+                closed = false,
+                slots = listOf(com.example.data.model.DayScheduleSlot("22:00", "02:00"))
+            )
+        )
+        // 2026-12-19T04:15:00Z = Saturday 01:15 in Buenos Aires (-03:00), Saturday 05:15 in Madrid (+01:00)
+        val instant = java.time.Instant.parse("2026-12-19T04:15:00Z").toEpochMilli()
+        assertTrue(com.example.data.model.evaluateStoreOpenStatus(overnight, "America/Argentina/Buenos_Aires", instant).isOpen)
+        assertFalse(com.example.data.model.evaluateStoreOpenStatus(overnight, "Europe/Madrid", instant).isOpen)
     }
 }
 

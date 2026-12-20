@@ -2135,6 +2135,7 @@ class KazitaUserPreferencesDataStore(context: Context) {
                 formatRaw = o.optString("formatRaw", com.example.data.model.QrPosterFormat.A4.name),
                 orientationRaw = o.optString("orientationRaw", com.example.data.model.QrPosterOrientation.VERTICAL.name),
                 styleRaw = o.optString("styleRaw", com.example.data.model.QrPosterStyle.CLASICO.name),
+                targetRaw = o.optString("targetRaw", com.example.data.model.QrPosterTarget.CATALOGO.name),
                 showWhatsapp = o.optBoolean("showWhatsapp", false),
                 whatsappPhone = o.optString("whatsappPhone", ""),
                 customNote = o.optString("customNote", ""),
@@ -2152,6 +2153,7 @@ class KazitaUserPreferencesDataStore(context: Context) {
             put("formatRaw", clean.formatRaw)
             put("orientationRaw", clean.orientationRaw)
             put("styleRaw", clean.styleRaw)
+            put("targetRaw", clean.targetRaw)
             put("showWhatsapp", clean.showWhatsapp)
             put("whatsappPhone", clean.whatsappPhone)
             put("customNote", clean.customNote)

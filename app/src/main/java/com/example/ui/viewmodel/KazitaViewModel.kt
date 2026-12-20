@@ -92,11 +92,17 @@ import com.example.data.model.SaleReceiptLine
 import com.example.data.model.SaleReturnOrExchangeCalculation
 import com.example.data.model.SellerCommission
 import com.example.data.model.SellerCommissionSettlementSummary
+import com.example.data.model.QrPosterTarget
+import com.example.data.model.RestockWaitlistAlert
+import com.example.data.model.StorePublicProfile
 import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.WaitlistEntry
+import com.example.data.model.WaitlistStatus
 import com.example.data.model.appendPreviousStoreCode
 import com.example.data.model.availableComboUnits
 import com.example.data.model.comboRegularPrice
 import com.example.data.model.computeProratedSaleReturn
+import com.example.data.model.detectProductRestockCrossing
 import com.example.data.model.computeProratedSellerProfit
 import com.example.data.model.computeSaleReturnOrExchange
 import com.example.data.model.computeSellerCommissionSettlement
@@ -340,6 +346,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeStorePosterSettings = MutableStateFlow(StoreQrPosterSettings())
     val activeStorePosterSettings: StateFlow<StoreQrPosterSettings> = _activeStorePosterSettings.asStateFlow()
+
+    private val _waitlistEntries = MutableStateFlow<List<WaitlistEntry>>(emptyList())
+    private val _restockWaitlistAlert = MutableStateFlow<RestockWaitlistAlert?>(null)
+    val restockWaitlistAlert: StateFlow<RestockWaitlistAlert?> = _restockWaitlistAlert.asStateFlow()
+
+    private val _publicProfile = MutableStateFlow<StorePublicProfile?>(null)
+    val activeStorePublicProfile: StateFlow<StorePublicProfile?> = _publicProfile.asStateFlow()
 
     private val _isPublishingCatalog = MutableStateFlow(false)
     val isPublishingCatalog: StateFlow<Boolean> = _isPublishingCatalog.asStateFlow()
@@ -1045,6 +1058,37 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 scoped.sortedByDescending { it.paidAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeWaitlistEntries: StateFlow<List<WaitlistEntry>> =
+        combine(_waitlistEntries, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { list, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
+                (user.role == KazitaRole.SUPERUSER && inMasterPanel)
+            ) {
+                emptyList()
+            } else {
+                val storeEntries = list.filter { it.storeId == user.activeStoreId }
+                val scoped = if (user.role == KazitaRole.SELLER) {
+                    storeEntries.filter { it.recordedByEmail.equals(user.email, ignoreCase = true) }
+                } else {
+                    storeEntries
+                }
+                scoped.sortedByDescending { it.createdAtMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeWaitlistCountByProduct: StateFlow<Map<String, Int>> =
+        activeWaitlistEntries
+            .map { entries ->
+                entries.filter { it.status == WaitlistStatus.ESPERANDO }
+                    .groupingBy { it.productId }
+                    .eachCount()
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val activeWaitlistTotalWaiting: StateFlow<Int> =
+        activeWaitlistEntries
+            .map { entries -> entries.count { it.status == WaitlistStatus.ESPERANDO } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val activePublicCatalogOrders: StateFlow<List<PublicCatalogOrder>> =
         combine(_publicCatalogOrders, _preOrders, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { orders, preOrders, user, inMasterPanel, blocked ->
@@ -2638,6 +2682,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         runCatching { userPrefsStore.savePosterSettings(storeId, settings) }
                     }
             }
+            launch {
+                cloudRepo.observeWaitlist(storeId, isSellerOnly, email)
+                    .catch { }
+                    .collect { items ->
+                        _waitlistEntries.value = _waitlistEntries.value.filterNot { it.storeId == storeId } + items
+                    }
+            }
+            launch {
+                cloudRepo.observePublicProfile(storeId)
+                    .catch { }
+                    .collect { profile ->
+                        _publicProfile.value = profile?.sanitized(storeId)
+                    }
+            }
             if (_sessionUser.value?.role == KazitaRole.SUPERUSER) {
                 launch {
                     cloudRepo.observeStoreAuditLogs(storeId)
@@ -2841,6 +2899,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _closingRangeExpenses.value = emptyList()
         _pendingEditSaleCart.value = null
         _pendingWhatsappOrderText.value = null
+        _waitlistEntries.value = emptyList()
+        _restockWaitlistAlert.value = null
+        _publicProfile.value = null
         onboardingSuppressedForProtoSession = false
         _storeDeletionState.value = StoreDeletionState.Idle
         if (wasCloud) {
@@ -4338,6 +4399,219 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             storeCode = store.effectiveStoreCode()
         )
 
+    fun buildPermanentStoreCardQrUrl(store: StoreSummary): String =
+        com.example.data.model.buildPermanentStoreCardQrUrl(
+            baseUrl = _publicBaseUrl.value,
+            storeCode = store.effectiveStoreCode()
+        )
+
+    fun buildPermanentQrUrlForTarget(store: StoreSummary, target: QrPosterTarget): String =
+        com.example.data.model.buildPermanentQrUrlForTarget(
+            baseUrl = _publicBaseUrl.value,
+            storeCode = store.effectiveStoreCode(),
+            target = target
+        )
+
+    fun saveStorePublicProfile(
+        profile: StorePublicProfile,
+        onResult: ((Result<StorePublicProfile>) -> Unit)? = null
+    ): Boolean {
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Iniciá sesión para guardar la tarjeta de la tienda."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden editar la tarjeta."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val prevCodes = _publishedCatalogSnapshot.value
+            ?.takeIf { it.storeId == store.id }
+            ?.previousCodes
+            .orEmpty()
+        val clean = profile.copy(
+            storeId = store.id,
+            storeCode = store.effectiveStoreCode(),
+            previousCodes = (profile.previousCodes + prevCodes).distinct().take(5),
+            storeName = store.name,
+            logoUrl = com.example.data.model.sanitizeHttpsUrl(store.customLogoUri),
+            primaryColorHex = String.format(java.util.Locale.ROOT, "#%06X", 0xFFFFFF and store.primaryColorHex.toInt()),
+            accentColorHex = String.format(java.util.Locale.ROOT, "#%06X", 0xFFFFFF and store.accentColorHex.toInt()),
+            kazitaBrandHidden = store.kazitaBrandHidden,
+            active = true,
+            expiresAtMs = store.expiresAtMs,
+            updatedAtMs = nowMs
+        ).sanitized(store.id)
+        val previous = _publicProfile.value
+        _publicProfile.value = clean
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePublicProfile(clean)
+                if (res.isFailure) {
+                    _publicProfile.value = previous
+                    val msg = res.exceptionOrNull()?.message ?: "No se pudo guardar la tarjeta."
+                    _actionFeedback.value = msg
+                    onResult?.invoke(Result.failure(res.exceptionOrNull() ?: IllegalStateException(msg)))
+                } else {
+                    val saved = res.getOrDefault(clean)
+                    _publicProfile.value = saved
+                    _actionFeedback.value = getApplication<Application>().getString(R.string.store_card_saved_ok)
+                    onResult?.invoke(Result.success(saved))
+                }
+            }
+        } else {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.store_card_saved_ok)
+            onResult?.invoke(Result.success(clean))
+        }
+        return true
+    }
+
+    fun addWaitlistEntry(
+        productId: String,
+        productNameSnapshot: String,
+        customerName: String,
+        customerPhone: String,
+        quantity: Int = 1,
+        clientId: String = "",
+        note: String = ""
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val cleanName = customerName.trim().take(80)
+        val cleanPhone = customerPhone.trim().take(30)
+        val cleanPid = productId.trim().take(100)
+        if (cleanPid.isBlank()) {
+            _actionFeedback.value = "Elegí un producto para la lista de espera."
+            return false
+        }
+        if (cleanName.isBlank() && cleanPhone.isBlank()) {
+            _actionFeedback.value = "Ingresá el nombre o teléfono del cliente."
+            return false
+        }
+        val phoneDigits = cleanPhone.filter { it.isDigit() }
+        if (cleanPhone.isNotBlank() && phoneDigits.length < 6) {
+            _actionFeedback.value = "Revisá el teléfono (mínimo 6 dígitos)."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val entry = WaitlistEntry(
+            id = "wl_${nowMs}_${UUID.randomUUID().toString().take(8)}",
+            storeId = store.id,
+            productId = cleanPid,
+            productNameSnapshot = productNameSnapshot.trim().take(120),
+            clientId = clientId.trim().take(100),
+            customerName = cleanName,
+            customerPhone = cleanPhone,
+            quantity = quantity.coerceIn(1, 999),
+            statusRaw = WaitlistStatus.ESPERANDO.name,
+            note = note.trim().take(240),
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+            recordedByUid = user.uid,
+            recordedByEmail = user.email.trim().lowercase(),
+            recordedByName = user.displayName.trim().take(80)
+        )
+        _waitlistEntries.value = listOf(entry) + _waitlistEntries.value
+        _actionFeedback.value = getApplication<Application>().getString(R.string.waitlist_saved_toast)
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveWaitlistEntry(store.id, entry)
+                if (res.isFailure) {
+                    _waitlistEntries.value = _waitlistEntries.value.filterNot { it.id == entry.id }
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo guardar en lista de espera."
+                }
+            }
+        }
+        return true
+    }
+
+    fun updateWaitlistStatus(entryId: String, nextStatus: WaitlistStatus): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val current = _waitlistEntries.value.firstOrNull { it.id == entryId && it.storeId == store.id } ?: return false
+        if (user.role == KazitaRole.SELLER && !current.recordedByEmail.equals(user.email, ignoreCase = true)) {
+            _actionFeedback.value = "Solo podés actualizar los avisos que anotaste vos."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val notifiedAt = if (nextStatus == WaitlistStatus.AVISADO) nowMs else current.notifiedAtMs
+        val updated = current.copy(
+            statusRaw = nextStatus.name,
+            notifiedAtMs = notifiedAt,
+            updatedAtMs = nowMs
+        )
+        _waitlistEntries.value = _waitlistEntries.value.map { if (it.id == entryId) updated else it }
+        _restockWaitlistAlert.value?.let { alert ->
+            if (nextStatus != WaitlistStatus.ESPERANDO) {
+                val remaining = alert.entries.filterNot { it.id == entryId }
+                _restockWaitlistAlert.value = if (remaining.isEmpty()) null else alert.copy(entries = remaining)
+            }
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.updateWaitlistStatus(
+                    storeId = store.id,
+                    entryId = entryId,
+                    nextStatus = nextStatus,
+                    notifiedAtMs = if (nextStatus == WaitlistStatus.AVISADO) nowMs else null
+                )
+                if (res.isFailure) {
+                    _waitlistEntries.value = _waitlistEntries.value.map { if (it.id == entryId) current else it }
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo actualizar el estado."
+                }
+            }
+        }
+        return true
+    }
+
+    fun dismissRestockWaitlistAlert() {
+        _restockWaitlistAlert.value = null
+    }
+
+    private fun checkAndTriggerRestockWaitlistAlert(
+        storeId: String,
+        productId: String,
+        productName: String,
+        previousStock: Int,
+        newStock: Int
+    ) {
+        if (!detectProductRestockCrossing(previousStock, newStock)) return
+        val user = _sessionUser.value ?: return
+        val localWaiting = _waitlistEntries.value.filter {
+            it.storeId == storeId &&
+                it.productId == productId &&
+                it.status == WaitlistStatus.ESPERANDO &&
+                (user.role != KazitaRole.SELLER || it.recordedByEmail.equals(user.email, ignoreCase = true))
+        }
+        if (localWaiting.isNotEmpty()) {
+            _restockWaitlistAlert.value = RestockWaitlistAlert(
+                productId = productId,
+                productName = productName,
+                entries = localWaiting
+            )
+            return
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.fetchWaitingEntriesForProduct(
+                    storeId = storeId,
+                    productId = productId,
+                    isSellerOnly = user.role == KazitaRole.SELLER,
+                    userEmail = user.email
+                )
+                val fetched = res.getOrDefault(emptyList())
+                if (fetched.isNotEmpty()) {
+                    _restockWaitlistAlert.value = RestockWaitlistAlert(
+                        productId = productId,
+                        productName = productName,
+                        entries = fetched
+                    )
+                }
+            }
+        }
+    }
+
     fun refreshLocalPosterSettingsForActiveStore() {
         val store = resolveActiveStore() ?: return
         viewModelScope.launch {
@@ -4416,6 +4690,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _publishedCatalogSnapshot.value = previousSnap.copy(
                 storeCode = newCode,
                 previousCodes = nextPrevCodes
+            )
+        }
+        _publicProfile.value?.takeIf { it.storeId == storeId }?.let { prof ->
+            _publicProfile.value = prof.copy(
+                storeCode = newCode,
+                previousCodes = appendPreviousStoreCode(prof.previousCodes, oldCode, newCode)
             )
         }
         persistLocal()
@@ -5884,6 +6164,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         handleStockAlertTransition(user, updatedProd, existingProd?.stock)
 
         val triggeredCount = checkAndTriggerRestockPreOrders(store.id, updatedProd)
+        if (existingProd != null) {
+            checkAndTriggerRestockWaitlistAlert(store.id, updatedProd.id, updatedProd.name, existingProd.stock, updatedProd.stock)
+        }
         emitStoreAudit(
             store.id,
             if (existingProd == null) "PRODUCT_CREATED" else "PRODUCT_UPDATED",
@@ -6078,6 +6361,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _products.value = _products.value.map { if (it.id == productId) updated else it }
         handleStockAlertTransition(user, updated, prod.stock)
         val triggeredCount = checkAndTriggerRestockPreOrders(prod.storeId, updated)
+        checkAndTriggerRestockWaitlistAlert(prod.storeId, updated.id, updated.name, prod.stock, updated.stock)
         emitStoreAudit(
             store.id,
             "STOCK_ADJUSTED",
@@ -9196,12 +9480,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         _lastCompletedReturn.value = resolvedRecord
         _sales.value = prevSales.map { if (it.id == sale.id && it.storeId == store.id) updatedSale else it }
         _closingRangeSales.value = prevClosingSales.map { if (it.id == sale.id && it.storeId == store.id) updatedSale else it }
+        val restockedFromZero = mutableListOf<Triple<String, String, Pair<Int, Int>>>()
         _products.value = prevProducts.map { prod ->
             val delta = netStockDeltaByProd[prod.id] ?: 0
             if (prod.storeId == store.id && delta != 0) {
                 val nextStock = (prod.stock + delta).coerceIn(0, 1_000_000)
+                if (detectProductRestockCrossing(prod.stock, nextStock)) {
+                    restockedFromZero.add(Triple(prod.id, prod.name, prod.stock to nextStock))
+                }
                 prod.copy(stock = nextStock, inStock = nextStock > 0, updatedAtMs = nowMs)
             } else prod
+        }
+        restockedFromZero.forEach { (pid, pname, stocks) ->
+            checkAndTriggerRestockWaitlistAlert(store.id, pid, pname, stocks.first, stocks.second)
         }
         if (clientSnapshot != null) {
             val creditDec = minOf(clientSnapshot.creditBalance.coerceAtLeast(0.0), calc.receivableReductionAmount)
@@ -10114,6 +10405,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         fun applyCommittedChunkLocally(chunk: ProductImportChunk) {
             val byId = _products.value.associateBy { it.id }.toMutableMap()
             chunk.items.forEach { item ->
+                val prev = byId[item.product.id]
+                if (!item.isNew && prev != null && detectProductRestockCrossing(prev.stock, item.product.stock)) {
+                    checkAndTriggerRestockWaitlistAlert(storeId, item.product.id, item.product.name, prev.stock, item.product.stock)
+                }
                 byId[item.product.id] = item.product
             }
             val orderedNew = chunk.items.filter { it.isNew }.map { it.product }

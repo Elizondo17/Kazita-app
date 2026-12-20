@@ -116,8 +116,11 @@ import com.example.data.model.PreOrderDepositDisposition
 import com.example.data.model.PreOrderStatus
 import com.example.data.model.StoreClient
 import com.example.data.model.StoreMember
+import com.example.data.model.WaitlistEntry
+import com.example.data.model.WaitlistStatus
 import com.example.data.model.buildClientReactivationWhatsappUrl
 import com.example.data.model.buildDebtReminderWhatsappUrl
+import com.example.data.model.buildWaitlistArrivalWhatsappMessage
 import com.example.data.model.classifySalesForCleanup
 import com.example.data.model.computePartialPaymentAllocation
 import com.example.data.model.computeReactivationCandidates
@@ -128,6 +131,7 @@ import com.example.data.model.formatShortDate
 import com.example.data.model.isValidCleanupConfirmationText
 import com.example.data.model.requiresTypedCleanupConfirmation
 import com.example.data.model.sanitizeMemberDisplayName
+import com.example.ui.components.AddToWaitlistDialog
 import com.example.ui.components.ClientEditorDialog
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
@@ -147,7 +151,8 @@ import com.example.ui.viewmodel.KazitaViewModel
 
 enum class PreOrderSectionTab {
     PREORDERS,
-    CLIENTS
+    CLIENTS,
+    WAITLIST
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -171,6 +176,8 @@ fun PreOrdersScreen(
     val publicCatalogOrders by viewModel.activePublicCatalogOrders.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
+    val waitlistEntries by viewModel.activeWaitlistEntries.collectAsState()
+    val waitlistWaitingCount by viewModel.activeWaitlistTotalWaiting.collectAsState()
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
 
@@ -211,6 +218,9 @@ fun PreOrdersScreen(
     var showPreOrdersOverflowMenu by remember { mutableStateOf(false) }
     var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
     var preOrderPendingDelete by remember { mutableStateOf<KazitaPreOrder?>(null) }
+    var showAddWaitlistDialog by remember { mutableStateOf(false) }
+    var waitlistPreselectedClient by remember { mutableStateOf<StoreClient?>(null) }
+    var selectedWaitlistStatus by rememberSaveable { mutableStateOf<WaitlistStatus?>(WaitlistStatus.ESPERANDO) }
 
     val depositsHeld = preOrders
         .filter { it.status != PreOrderStatus.ENTREGADO }
@@ -258,7 +268,7 @@ fun PreOrdersScreen(
                         FilterChip(
                             selected = activeTab == PreOrderSectionTab.PREORDERS,
                             onClick = { setActiveTab(PreOrderSectionTab.PREORDERS) },
-                            label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold) },
+                            label = { Text("Encargos (${preOrders.size})", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
                                 selectedLabelColor = brand.onPrimary
@@ -270,7 +280,7 @@ fun PreOrdersScreen(
                         FilterChip(
                             selected = activeTab == PreOrderSectionTab.CLIENTS,
                             onClick = { setActiveTab(PreOrderSectionTab.CLIENTS) },
-                            label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold) },
+                            label = { Text("Clientes (${clients.size})", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
                                 selectedLabelColor = brand.onPrimary
@@ -278,6 +288,26 @@ fun PreOrdersScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("tab_clients_list")
+                        )
+                        FilterChip(
+                            selected = activeTab == PreOrderSectionTab.WAITLIST,
+                            onClick = { setActiveTab(PreOrderSectionTab.WAITLIST) },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.waitlist_tab_count_label, waitlistWaitingCount),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontSize = 12.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = brand.primary,
+                                selectedLabelColor = brand.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("tab_waitlist_list")
                         )
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
@@ -796,6 +826,259 @@ fun PreOrdersScreen(
                     }
                 }
             }
+        } else if (activeTab == PreOrderSectionTab.WAITLIST) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.waitlist_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.waitlist_screen_subtitle),
+                            color = brand.textMuted,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            waitlistPreselectedClient = null
+                            showAddWaitlistDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("waitlist_add_manual_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = brand.onPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.waitlist_add_short_cta), color = brand.onPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+            item {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedWaitlistStatus == null,
+                        onClick = { selectedWaitlistStatus = null },
+                        label = { Text("Todos (${waitlistEntries.size})", fontSize = 12.sp) }
+                    )
+                    WaitlistStatus.entries.forEach { st ->
+                        val count = waitlistEntries.count { it.status == st }
+                        FilterChip(
+                            selected = selectedWaitlistStatus == st,
+                            onClick = { selectedWaitlistStatus = st },
+                            label = { Text("${st.label} ($count)", fontSize = 12.sp) },
+                            modifier = Modifier.testTag("waitlist_filter_${st.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+            val filteredWaitlist = waitlistEntries.filter {
+                selectedWaitlistStatus == null || it.status == selectedWaitlistStatus
+            }
+            if (filteredWaitlist.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.surfaceVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = brand.textMuted)
+                            Text(
+                                text = stringResource(R.string.waitlist_empty),
+                                color = brand.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            } else {
+                val groupedWaitlist = filteredWaitlist.groupBy { it.productId }
+                groupedWaitlist.forEach { (prodId, entries) ->
+                    val prod = products.firstOrNull { it.id == prodId }
+                    val groupTitle = prod?.name ?: entries.firstOrNull()?.productNameSnapshot.orEmpty().ifBlank { "Producto" }
+                    val waitingInGroup = entries.count { it.status == WaitlistStatus.ESPERANDO }
+                    item(key = "wl_group_$prodId") {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = brand.surface),
+                            border = BorderStroke(1.dp, brand.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("waitlist_group_$prodId")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = groupTitle,
+                                            color = brand.textPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp
+                                        )
+                                        if (prod != null) {
+                                            Text(
+                                                text = if (prod.stock > 0) "Stock disponible: ${prod.stock} u." else "Sin stock",
+                                                color = if (prod.stock > 0) WhatsAppGreen else StockAmber,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = brand.primary.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = if (waitingInGroup > 0) "$waitingInGroup esperando" else "${entries.size}",
+                                            color = brand.primaryContent,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = brand.border)
+                                entries.forEach { entry ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.customerName.ifBlank { entry.customerPhone },
+                                                    color = brand.textPrimary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.5.sp
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append("${entry.quantity} u.")
+                                                        if (entry.customerPhone.isNotBlank()) append(" · ${entry.customerPhone}")
+                                                        append(" · ${formatShortDate(entry.createdAtMs)}")
+                                                    },
+                                                    color = brand.textMuted,
+                                                    fontSize = 11.5.sp
+                                                )
+                                                if (entry.note.isNotBlank()) {
+                                                    Text(
+                                                        text = entry.note,
+                                                        color = brand.textSecondary,
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = when (entry.status) {
+                                                    WaitlistStatus.ESPERANDO -> StockAmber.copy(alpha = 0.16f)
+                                                    WaitlistStatus.AVISADO -> brand.primary.copy(alpha = 0.14f)
+                                                    WaitlistStatus.COMPRO -> WhatsAppGreen.copy(alpha = 0.16f)
+                                                    WaitlistStatus.CANCELADO -> brand.surfaceVariant
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = entry.status.label,
+                                                    color = brand.textPrimary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (entry.customerPhone.isNotBlank() &&
+                                                (entry.status == WaitlistStatus.ESPERANDO || entry.status == WaitlistStatus.AVISADO)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        val msg = buildWaitlistArrivalWhatsappMessage(
+                                                            entry = entry,
+                                                            storeName = store?.name.orEmpty(),
+                                                            currentProductName = groupTitle
+                                                        )
+                                                        openWhatsAppChat(context, entry.customerPhone, msg)
+                                                        if (entry.status == WaitlistStatus.ESPERANDO) {
+                                                            viewModel.updateWaitlistStatus(entry.id, WaitlistStatus.AVISADO)
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("waitlist_notify_${entry.id}")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.waitlist_notify_wa_cta), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                }
+                                            }
+                                            if (entry.status == WaitlistStatus.ESPERANDO || entry.status == WaitlistStatus.AVISADO) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.updateWaitlistStatus(entry.id, WaitlistStatus.COMPRO) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("waitlist_bought_${entry.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.waitlist_mark_bought), fontSize = 12.sp)
+                                                }
+                                                TextButton(
+                                                    onClick = { viewModel.updateWaitlistStatus(entry.id, WaitlistStatus.CANCELADO) },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("waitlist_cancel_${entry.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = null, tint = brand.errorRed, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.waitlist_mark_cancelled), color = brand.errorRed, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                        if (entry != entries.last()) {
+                                            HorizontalDivider(color = brand.border.copy(alpha = 0.6f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             // CLIENTS TAB (Fase 3.5b: buscador + filas compactas + hoja de detalle)
             item {
@@ -1183,6 +1466,22 @@ fun PreOrdersScreen(
                 OutlinedButton(
                     onClick = {
                         onCloseDetail()
+                        waitlistPreselectedClient = targetClient
+                        showAddWaitlistDialog = true
+                    },
+                    border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("client_add_waitlist_${targetClient.id}")
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = StockAmber, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.waitlist_add_short_cta), color = brand.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onCloseDetail()
                         clientPendingDelete = targetClient
                     },
                     border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.55f)),
@@ -1534,6 +1833,33 @@ fun PreOrdersScreen(
             onDismiss = {
                 viewModel.resetPendingCleanupState()
                 showCleanupSheet = false
+            }
+        )
+    }
+
+    if (showAddWaitlistDialog) {
+        AddToWaitlistDialog(
+            products = products,
+            clients = clients,
+            preselectedClient = waitlistPreselectedClient,
+            onDismiss = {
+                showAddWaitlistDialog = false
+                waitlistPreselectedClient = null
+            },
+            onConfirm = { prodId, prodName, custName, custPhone, qty, cliId, note ->
+                val ok = viewModel.addWaitlistEntry(
+                    productId = prodId,
+                    productNameSnapshot = prodName,
+                    customerName = custName,
+                    customerPhone = custPhone,
+                    quantity = qty,
+                    clientId = cliId,
+                    note = note
+                )
+                if (ok) {
+                    showAddWaitlistDialog = false
+                    waitlistPreselectedClient = null
+                }
             }
         )
     }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
@@ -105,6 +106,7 @@ import com.example.data.model.formatCurrency
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sortProductsRecentlySoldFirst
+import com.example.ui.components.AddToWaitlistDialog
 import com.example.ui.components.ClientEditorDialog
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
@@ -208,6 +210,7 @@ fun NewSaleScreen(
     var showInlineClientEditor by remember { mutableStateOf(false) }
     var qtyDialogProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var waitlistTargetProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     val listState = rememberLazyListState()
 
     val launchQuickPhoneContact = rememberPhoneContactPickerLauncher { pickedName, pickedPhone ->
@@ -1037,6 +1040,19 @@ fun NewSaleScreen(
                                     )
                                 }
                             }
+                        } else {
+                            IconButton(
+                                onClick = { waitlistTargetProduct = prod },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("sale_waitlist_button_${prod.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsActive,
+                                    contentDescription = stringResource(R.string.waitlist_add_short_cta),
+                                    tint = brand.warningAmber
+                                )
+                            }
                         }
                     }
                 }
@@ -1794,6 +1810,21 @@ fun NewSaleScreen(
             storeName = store?.name.orEmpty(),
             kazitaBrandHidden = store?.kazitaBrandHidden == true,
             onDismiss = { receiptDialogSale = null }
+        )
+    }
+
+    val wlProd = waitlistTargetProduct
+    if (wlProd != null) {
+        AddToWaitlistDialog(
+            products = products,
+            clients = clients,
+            preselectedProduct = wlProd,
+            onDismiss = { waitlistTargetProduct = null },
+            onConfirm = { prodId, prodName, custName, custPhone, qty, cliId, note ->
+                if (viewModel.addWaitlistEntry(prodId, prodName, custName, custPhone, qty, cliId, note)) {
+                    waitlistTargetProduct = null
+                }
+            }
         )
     }
 }

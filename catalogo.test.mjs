@@ -201,4 +201,18 @@ test('permanent /c/CODIGO links, previousCodes alias matching, and unavailable m
   assert.equal(Helpers.unavailableMessage, 'Este catálogo ya no está disponible.');
 });
 
-
+test('buildWaitlistWhatsappMessage generates friendly message with Ref: K1W and no private fields', () => {
+  const msg = Helpers.buildWaitlistWhatsappMessage(
+    { id: 'prod_99', name: 'Campera Negra' },
+    2,
+    { name: 'Sofía Ruiz (Vendedor)' },
+    'Moda Sur',
+    'msur24'
+  );
+  assert.ok(msg.includes('¡Hola Sofía!'));
+  assert.ok(!msg.includes('Vendedor'));
+  assert.ok(msg.includes('*Campera Negra*'));
+  assert.ok(msg.includes('sin stock'));
+  const lines = msg.split('\n');
+  assert.equal(lines[lines.length - 1], 'Ref: K1W·MSUR24·prod_99×2');
+});

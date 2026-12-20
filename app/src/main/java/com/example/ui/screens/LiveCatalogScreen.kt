@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,6 +92,7 @@ import com.example.data.model.POSTER_HEADLINE_DEFAULT
 import com.example.data.model.QrPosterFormat
 import com.example.data.model.QrPosterOrientation
 import com.example.data.model.QrPosterStyle
+import com.example.data.model.QrPosterTarget
 import com.example.data.model.StoreQrPosterSettings
 import com.example.data.model.StoreSummary
 import com.example.data.model.buildPermanentCatalogQrUrl
@@ -121,7 +123,8 @@ fun LiveCatalogScreen(
     viewModel: KazitaViewModel,
     onOpenSettings: () -> Unit = {},
     onNavigateSocialPost: () -> Unit = {},
-    onOpenQrPoster: () -> Unit = {}
+    onOpenQrPoster: () -> Unit = {},
+    onOpenStoreCard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -537,6 +540,25 @@ fun LiveCatalogScreen(
                         }
 
                         OutlinedButton(
+                            onClick = onOpenStoreCard,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_store_card_button")
+                        ) {
+                            Icon(Icons.Default.Storefront, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.store_card_open_cta),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        OutlinedButton(
                             onClick = { openSafeExternalUrl(context, publicCatalogUrl) },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -746,9 +768,6 @@ fun StoreQrPosterScreen(
     if (isBlocked || currentStore == null) return
 
     val isManager = session?.role?.isStoreManager == true
-    val permanentUrl = remember(currentStore.id, currentStore.storeCode, currentStore.name) {
-        viewModel.buildPermanentCatalogQrUrl(currentStore)
-    }
 
     LaunchedEffect(currentStore.id, session?.isCloudAuthenticated) {
         if (session?.isCloudAuthenticated != true) {
@@ -762,6 +781,9 @@ fun StoreQrPosterScreen(
 
     var headline by remember(currentStore.id, initialSettings.headline, initialSettings.updatedAtMs) {
         mutableStateOf(initialSettings.headline)
+    }
+    var selectedTarget by remember(currentStore.id, initialSettings.targetRaw, initialSettings.updatedAtMs) {
+        mutableStateOf(initialSettings.target)
     }
     var selectedFormat by remember(currentStore.id, initialSettings.formatRaw, initialSettings.updatedAtMs) {
         mutableStateOf(initialSettings.format)
@@ -784,6 +806,9 @@ fun StoreQrPosterScreen(
     var customNote by remember(currentStore.id, initialSettings.customNote, initialSettings.updatedAtMs) {
         mutableStateOf(initialSettings.customNote)
     }
+    val permanentUrl = remember(currentStore.id, currentStore.storeCode, currentStore.name, selectedTarget) {
+        viewModel.buildPermanentQrUrlForTarget(currentStore, selectedTarget)
+    }
 
     var logoBitmap by remember(currentStore.customLogoUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(currentStore.customLogoUri) {
@@ -798,6 +823,7 @@ fun StoreQrPosterScreen(
     val draftSettings = remember(
         currentStore.id,
         headline,
+        selectedTarget,
         selectedFormat,
         selectedOrientation,
         selectedStyle,
@@ -815,7 +841,8 @@ fun StoreQrPosterScreen(
             showWhatsapp = showWhatsapp,
             whatsappPhone = whatsappPhone,
             customNote = customNote,
-            showWhatsappQr = showWhatsappQr
+            showWhatsappQr = showWhatsappQr,
+            targetRaw = selectedTarget.name
         ).sanitized(currentStore.id)
     }
 
@@ -831,7 +858,10 @@ fun StoreQrPosterScreen(
     val bottomPadding = rememberImeSafeListBottomPadding(extraBottom = 96.dp)
     val madeWithKazitaText = stringResource(R.string.made_with_kazita_stamp)
     val waCaptionText = stringResource(R.string.qr_poster_whatsapp_qr_caption)
-    val stableLegendText = stringResource(R.string.qr_poster_stable_legend)
+    val stableLegendText = stringResource(
+        if (selectedTarget == QrPosterTarget.TARJETA) R.string.qr_poster_stable_legend_card
+        else R.string.qr_poster_stable_legend
+    )
 
     Box(
         modifier = Modifier
@@ -1077,6 +1107,38 @@ fun StoreQrPosterScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
+                            Text(
+                                text = stringResource(R.string.qr_poster_target_label),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedTarget == QrPosterTarget.CATALOGO,
+                                    onClick = { selectedTarget = QrPosterTarget.CATALOGO },
+                                    label = { Text(stringResource(R.string.qr_poster_target_catalog)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("qr_poster_target_catalog")
+                                )
+                                FilterChip(
+                                    selected = selectedTarget == QrPosterTarget.TARJETA,
+                                    onClick = { selectedTarget = QrPosterTarget.TARJETA },
+                                    label = { Text(stringResource(R.string.qr_poster_target_card)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = brand.primary,
+                                        selectedLabelColor = brand.onPrimary
+                                    ),
+                                    modifier = Modifier.testTag("qr_poster_target_card")
+                                )
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)

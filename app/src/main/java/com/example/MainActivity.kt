@@ -151,6 +151,7 @@ import com.example.ui.screens.ReturnReceiptShareDialog
 import com.example.ui.screens.SettingsInitialFocus
 import com.example.ui.screens.SocialPostScreen
 import com.example.ui.screens.StockManagementScreen
+import com.example.ui.screens.StoreCardScreen
 import com.example.ui.screens.StoreDashboardScreen
 import com.example.ui.screens.StoreSettingsScreen
 import com.example.ui.screens.SuperuserMasterScreen
@@ -364,6 +365,7 @@ private fun KazitaAppContentShell(
     var showPromotionsScreen by rememberSaveable { mutableStateOf(false) }
     var showCommissionsScreen by rememberSaveable { mutableStateOf(false) }
     var showQrPosterScreen by rememberSaveable { mutableStateOf(false) }
+    var showStoreCardScreen by rememberSaveable { mutableStateOf(false) }
     var showLogoutConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     fun clearSubScreens() {
@@ -380,6 +382,7 @@ private fun KazitaAppContentShell(
         showPromotionsScreen = false
         showCommissionsScreen = false
         showQrPosterScreen = false
+        showStoreCardScreen = false
     }
 
     val sessionRouteKey = "${session?.uid.orEmpty()}|${session?.role?.name.orEmpty()}|${session?.activeStoreId.orEmpty()}|$showMasterPanel"
@@ -478,7 +481,7 @@ private fun KazitaAppContentShell(
         val hasSubScreen = showSettingsScreen || showHelpScreen || showWhatsNewHistoryScreen ||
             showDailyClosingScreen || showAccountsReceivableScreen || showClientReactivationScreen ||
             showExpensesCashScreen || showSocialPostScreen || showDiscountCodesScreen || showPromotionsScreen ||
-            showCommissionsScreen || showQrPosterScreen
+            showCommissionsScreen || showQrPosterScreen || showStoreCardScreen
         if (session != null && !userHasManuallyNavigated && !hasSubScreen) {
             currentTabName = resolvedStartTabName
         }
@@ -586,6 +589,14 @@ private fun KazitaAppContentShell(
             }
             WhatsNewDestination.SETTINGS -> showSettingsScreen = true
             WhatsNewDestination.QR_POSTER -> showQrPosterScreen = true
+            WhatsNewDestination.WAITLIST -> {
+                openedViaStandaloneClients = false
+                preOrderSectionName = PreOrderSectionTab.WAITLIST.name
+                currentTabName = KazitaNavTab.PRE_ORDERS.name
+            }
+            WhatsNewDestination.STORE_CARD -> if (activeUser.role.isStoreManager) {
+                showStoreCardScreen = true
+            }
             WhatsNewDestination.SUPERUSER_PANEL, WhatsNewDestination.NONE -> Unit
         }
     }
@@ -682,7 +693,7 @@ private fun KazitaAppContentShell(
             showWhatsNewHistoryScreen || showHelpScreen || showSettingsScreen || showDailyClosingScreen ||
                 showAccountsReceivableScreen || showClientReactivationScreen ||
                 showExpensesCashScreen || showSocialPostScreen || showDiscountCodesScreen || showPromotionsScreen ||
-                showCommissionsScreen || showQrPosterScreen ||
+                showCommissionsScreen || showQrPosterScreen || showStoreCardScreen ||
                 currentTab != resolvedStartTab ||
                 (currentTab == KazitaNavTab.PRE_ORDERS && preOrderSection != PreOrderSectionTab.PREORDERS)
             )
@@ -697,6 +708,7 @@ private fun KazitaAppContentShell(
             showDiscountCodesScreen -> showDiscountCodesScreen = false
             showCommissionsScreen -> showCommissionsScreen = false
             showQrPosterScreen -> showQrPosterScreen = false
+            showStoreCardScreen -> showStoreCardScreen = false
             showHelpScreen -> showHelpScreen = false
             showSettingsScreen -> {
                 showSettingsScreen = false
@@ -720,7 +732,7 @@ private fun KazitaAppContentShell(
             !showDailyClosingScreen && !showAccountsReceivableScreen &&
             !showClientReactivationScreen && !showExpensesCashScreen &&
             !showSocialPostScreen && !showDiscountCodesScreen && !showPromotionsScreen &&
-            !showCommissionsScreen && !showQrPosterScreen &&
+            !showCommissionsScreen && !showQrPosterScreen && !showStoreCardScreen &&
             currentTab == resolvedStartTab
     ) {
         viewModel.backToSuperuserMasterPanel()
@@ -813,7 +825,7 @@ private fun KazitaAppContentShell(
                         showDailyClosingScreen || showAccountsReceivableScreen ||
                         showClientReactivationScreen || showExpensesCashScreen ||
                         showSocialPostScreen || showDiscountCodesScreen || showPromotionsScreen ||
-                        showCommissionsScreen || showQrPosterScreen
+                        showCommissionsScreen || showQrPosterScreen || showStoreCardScreen
 
                     fun selectRootTab(
                         tab: KazitaNavTab,
@@ -1188,7 +1200,7 @@ private fun KazitaAppContentShell(
                         selected = showSettingsScreen && !showHelpScreen && !showDailyClosingScreen &&
                             !showAccountsReceivableScreen && !showClientReactivationScreen &&
                             !showExpensesCashScreen && !showSocialPostScreen && !showDiscountCodesScreen &&
-                            !showPromotionsScreen && !showCommissionsScreen && !showQrPosterScreen,
+                            !showPromotionsScreen && !showCommissionsScreen && !showQrPosterScreen && !showStoreCardScreen,
                         onClick = {
                             userHasManuallyNavigated = true
                             clearSubScreens()
@@ -1285,7 +1297,7 @@ private fun KazitaAppContentShell(
 
     val drawerScreenBody: @Composable () -> Unit = {
         val isSubScreenActive = showWhatsNewHistoryScreen || showSocialPostScreen || showDiscountCodesScreen ||
-            showPromotionsScreen || showCommissionsScreen || showQrPosterScreen || showHelpScreen || showDailyClosingScreen ||
+            showPromotionsScreen || showCommissionsScreen || showQrPosterScreen || showStoreCardScreen || showHelpScreen || showDailyClosingScreen ||
             showAccountsReceivableScreen || showClientReactivationScreen || showExpensesCashScreen || showSettingsScreen
         val activeScreenTitle = when {
             showWhatsNewHistoryScreen -> stringResource(R.string.whats_new_history_title)
@@ -1298,6 +1310,7 @@ private fun KazitaAppContentShell(
                 stringResource(R.string.commissions_screen_title_seller)
             }
             showQrPosterScreen -> stringResource(R.string.qr_poster_title)
+            showStoreCardScreen -> stringResource(R.string.store_card_title)
             showHelpScreen -> stringResource(R.string.help_screen_title)
             showDailyClosingScreen -> stringResource(R.string.closing_screen_title)
             showAccountsReceivableScreen -> stringResource(R.string.receivables_screen_title)
@@ -1313,10 +1326,10 @@ private fun KazitaAppContentShell(
                 KazitaNavTab.STOCK -> stringResource(R.string.stock_screen_title)
                 KazitaNavTab.NEW_SALE -> stringResource(R.string.new_sale_screen_title)
                 KazitaNavTab.CATALOG -> stringResource(R.string.catalog_screen_title)
-                KazitaNavTab.PRE_ORDERS -> if (preOrderSection == PreOrderSectionTab.CLIENTS) {
-                    stringResource(R.string.clients_screen_title)
-                } else {
-                    stringResource(R.string.pre_orders_screen_title)
+                KazitaNavTab.PRE_ORDERS -> when (preOrderSection) {
+                    PreOrderSectionTab.CLIENTS -> stringResource(R.string.clients_screen_title)
+                    PreOrderSectionTab.WAITLIST -> stringResource(R.string.waitlist_title)
+                    PreOrderSectionTab.PREORDERS -> stringResource(R.string.pre_orders_screen_title)
                 }
             }
         }
@@ -1331,6 +1344,7 @@ private fun KazitaAppContentShell(
                 showDiscountCodesScreen -> showDiscountCodesScreen = false
                 showCommissionsScreen -> showCommissionsScreen = false
                 showQrPosterScreen -> showQrPosterScreen = false
+                showStoreCardScreen -> showStoreCardScreen = false
                 showHelpScreen -> showHelpScreen = false
                 showSettingsScreen -> {
                     showSettingsScreen = false
@@ -1494,6 +1508,11 @@ private fun KazitaAppContentShell(
                         StoreQrPosterScreen(
                             viewModel = viewModel
                         )
+                    } else if (showStoreCardScreen) {
+                        StoreCardScreen(
+                            viewModel = viewModel,
+                            onBack = { showStoreCardScreen = false }
+                        )
                     } else if (showHelpScreen) {
                         KazitaHelpScreen(
                             superuserWhatsapp = superuserWhatsapp,
@@ -1532,6 +1551,11 @@ private fun KazitaAppContentShell(
                                 userHasManuallyNavigated = true
                                 clearSubScreens()
                                 showQrPosterScreen = true
+                            },
+                            onOpenStoreCard = {
+                                userHasManuallyNavigated = true
+                                clearSubScreens()
+                                showStoreCardScreen = true
                             }
                         )
                     } else {
@@ -1577,6 +1601,12 @@ private fun KazitaAppContentShell(
                                     clearSubScreens()
                                     socialPostPreselectedIds = emptyList()
                                     showSocialPostScreen = true
+                                },
+                                onNavigateWaitlist = {
+                                    userHasManuallyNavigated = true
+                                    openedViaStandaloneClients = false
+                                    preOrderSectionName = PreOrderSectionTab.WAITLIST.name
+                                    currentTabName = KazitaNavTab.PRE_ORDERS.name
                                 }
                             )
                             KazitaNavTab.STOCK -> StockManagementScreen(
@@ -1614,6 +1644,11 @@ private fun KazitaAppContentShell(
                                     userHasManuallyNavigated = true
                                     clearSubScreens()
                                     showQrPosterScreen = true
+                                },
+                                onOpenStoreCard = {
+                                    userHasManuallyNavigated = true
+                                    clearSubScreens()
+                                    showStoreCardScreen = true
                                 }
                             )
                             KazitaNavTab.PRE_ORDERS -> PreOrdersScreen(
@@ -1685,7 +1720,7 @@ private fun KazitaAppContentShell(
     }
 
     val isSubScreenOpenNow = showWhatsNewHistoryScreen || showSocialPostScreen || showDiscountCodesScreen ||
-        showPromotionsScreen || showCommissionsScreen || showQrPosterScreen || showHelpScreen || showDailyClosingScreen ||
+        showPromotionsScreen || showCommissionsScreen || showQrPosterScreen || showStoreCardScreen || showHelpScreen || showDailyClosingScreen ||
         showAccountsReceivableScreen || showClientReactivationScreen || showExpensesCashScreen || showSettingsScreen
     val isInSaleWithCart = !isSubScreenOpenNow && currentTab == KazitaNavTab.NEW_SALE && saleCartActive
     val activeWhatsNewOverlay = whatsNewPreviewPresentation ?: whatsNewSheetPresentation?.takeIf {
@@ -1733,6 +1768,13 @@ private fun KazitaAppContentShell(
                 clearSubScreens()
                 openedViaStandaloneClients = false
                 preOrderSectionName = PreOrderSectionTab.PREORDERS.name
+                currentTabName = KazitaNavTab.PRE_ORDERS.name
+            },
+            onWaitlistAdded = {
+                userHasManuallyNavigated = true
+                clearSubScreens()
+                openedViaStandaloneClients = false
+                preOrderSectionName = PreOrderSectionTab.WAITLIST.name
                 currentTabName = KazitaNavTab.PRE_ORDERS.name
             }
         )

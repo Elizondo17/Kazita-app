@@ -117,11 +117,14 @@ import com.example.data.model.formatTimeShort
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.KazitaFormDialog
+import com.example.data.model.WaitlistStatus
+import com.example.data.model.buildWaitlistArrivalWhatsappMessage
 import com.example.ui.components.RecordSalePaymentDialog
 import com.example.ui.components.SalePaymentStatusPill
 import com.example.ui.components.SalePaymentsHistoryDialog
 import com.example.ui.components.ShareReceiptDialog
 import com.example.ui.components.StoreLogoAvatar
+import com.example.ui.components.openWhatsAppChat
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
@@ -144,8 +147,10 @@ fun StoreDashboardScreen(
     onNavigateSettings: () -> Unit = {},
     onNavigateAddSeller: () -> Unit = onNavigateSettings,
     onNavigateAccountsReceivable: () -> Unit = {},
-    onNavigateSocialPost: () -> Unit = {}
+    onNavigateSocialPost: () -> Unit = {},
+    onNavigateWaitlist: () -> Unit = onNavigatePreOrders
 ) {
+    val context = LocalContext.current
     val brand = LocalKazitaBrand.current
     val widthClass = LocalKazitaWindowWidthClass.current
     val warningColor = brand.warningAmber
@@ -160,6 +165,8 @@ fun StoreDashboardScreen(
     val isSensitiveHidden by viewModel.isSensitiveValuesHidden.collectAsState()
     val isSellerProfitHidden by viewModel.isSellerProfitHidden.collectAsState()
     val restockBanner by viewModel.restockAlertBanner.collectAsState()
+    val restockWaitlistAlert by viewModel.restockWaitlistAlert.collectAsState()
+    val waitlistTotalWaiting by viewModel.activeWaitlistTotalWaiting.collectAsState()
     val expiryWarnings by viewModel.storeExpiryWarnings.collectAsState()
     val teamNotifications by viewModel.teamNotifications.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
@@ -371,6 +378,111 @@ fun StoreDashboardScreen(
                         ) {
                             Text("Avisar", color = brand.onAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
+                    }
+                }
+            }
+        }
+
+        val wlAlert = restockWaitlistAlert
+        if (wlAlert != null && wlAlert.entries.isNotEmpty()) {
+            item {
+                val nextEntry = wlAlert.entries.first()
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = WhatsAppGreen.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.5.dp, WhatsAppGreen),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("restock_waitlist_alert_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = WhatsAppGreen
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    R.string.waitlist_restock_banner_title,
+                                    wlAlert.productName,
+                                    wlAlert.waitingCount
+                                ),
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = "Siguiente: ${nextEntry.customerName.ifBlank { nextEntry.customerPhone }}",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val msg = buildWaitlistArrivalWhatsappMessage(
+                                    entry = nextEntry,
+                                    storeName = store?.name.orEmpty(),
+                                    currentProductName = wlAlert.productName
+                                )
+                                openWhatsAppChat(context, nextEntry.customerPhone, msg)
+                                viewModel.updateWaitlistStatus(nextEntry.id, WaitlistStatus.AVISADO)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("restock_waitlist_notify_next_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.waitlist_notify_wa_cta),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (waitlistTotalWaiting > 0) {
+            item {
+                Card(
+                    onClick = onNavigateWaitlist,
+                    colors = CardDefaults.cardColors(containerColor = warningColor.copy(alpha = 0.1f)),
+                    border = BorderStroke(1.dp, warningColor.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_waitlist_summary_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = warningColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.waitlist_dashboard_summary, waitlistTotalWaiting),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Ver",
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }

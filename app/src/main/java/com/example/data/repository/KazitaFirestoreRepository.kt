@@ -80,6 +80,9 @@ import com.example.data.model.SaleReturnOrExchangeCalculation
 import com.example.data.model.POSTER_SETTINGS_DOC_ID
 import com.example.data.model.SellerCommission
 import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.StorePublicProfile
+import com.example.data.model.WaitlistEntry
+import com.example.data.model.WaitlistStatus
 import com.example.data.model.appendPreviousStoreCode
 import com.example.data.model.availableComboUnits
 import com.example.data.model.comboRegularPrice
@@ -2744,9 +2747,18 @@ class KazitaFirestoreRepository(context: Context) {
             currentPath = "${storeRef.path}/private"
             val storePrivateRefs = storeRef.collection("private").get().await().documents.map { it.reference }
 
+            currentPath = "${storeRef.path}/settings/poster"
             val posterSettingsRef = storeRef.collection("settings").document("poster")
             val storeSettingsRefs = if (runCatching { posterSettingsRef.get().await().exists() }.getOrDefault(false)) {
                 listOf(posterSettingsRef)
+            } else emptyList()
+
+            currentPath = "${storeRef.path}/waitlist"
+            val waitlistRefs = storeRef.collection("waitlist").get().await().documents.map { it.reference }
+
+            val publicProfileRef = db.collection("public_profiles").document(storeId)
+            val publicProfileRefs = if (runCatching { publicProfileRef.get().await().exists() }.getOrDefault(false)) {
+                listOf(publicProfileRef)
             } else emptyList()
 
             val storeStatsSummaryRef = storeRef.collection("stats").document("summary")
@@ -2833,6 +2845,7 @@ class KazitaFirestoreRepository(context: Context) {
                 StoreDeletionStage("Eliminando historial de pagos", paymentRefs),
                 StoreDeletionStage("Eliminando promociones y códigos", promotionRefs + discountCodeRefs),
                 StoreDeletionStage("Eliminando configuración privada y cartel QR", storePrivateRefs + storeSettingsRefs),
+                StoreDeletionStage("Eliminando lista de espera y tarjeta pública", waitlistRefs + publicProfileRefs),
                 StoreDeletionStage("Eliminando resumen de salud y notas", storeStatsRefs + platformNoteRefs),
                 StoreDeletionStage("Eliminando subcolecciones de catálogo público", pubSubRefs),
                 StoreDeletionStage("Eliminando catálogo público", pubRootRefs),
@@ -8553,6 +8566,7 @@ class KazitaFirestoreRepository(context: Context) {
                 "formatRaw" to clean.formatRaw,
                 "orientationRaw" to clean.orientationRaw,
                 "styleRaw" to clean.styleRaw,
+                "targetRaw" to clean.targetRaw,
                 "showWhatsapp" to clean.showWhatsapp,
                 "whatsappPhone" to clean.whatsappPhone,
                 "customNote" to clean.customNote,
@@ -8663,12 +8677,260 @@ class KazitaFirestoreRepository(context: Context) {
                     )
                 )
             }
+            val profRef = db.collection("public_profiles").document(storeId)
+            val profSnap = runCatching { profRef.get().await() }.getOrNull()
+            if (profSnap != null && profSnap.exists()) {
+                val profPrev = (profSnap.get("previousCodes") as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.uppercase() }
+                    .orEmpty()
+                val nextProfPrev = appendPreviousStoreCode(profPrev, oldCode, newCode)
+                batch.update(
+                    profRef,
+                    mapOf(
+                        "storeCode" to newCode,
+                        "previousCodes" to nextProfPrev,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
             batch.commit().await()
             Result.success(nextPrev)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== A. LISTA DE ESPERA (stores/{id}/waitlist/{id}) ====================
+
+    fun observeWaitlist(
+        storeId: String,
+        isSellerOnly: Boolean,
+        userEmail: String
+    ): Flow<List<WaitlistEntry>> = flow {
+        val uid = requireUserId()
+        val path = "stores/$storeId/waitlist"
+        val col = db.collection("stores").document(storeId).collection("waitlist")
+        val query = if (isSellerOnly) {
+            col.whereEqualTo("recordedByEmail", normalizeGoogleEmail(userEmail))
+        } else {
+            col
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    snap.toObjects(WaitlistEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { error ->
+                    logFlowError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun fetchWaitingEntriesForProduct(
+        storeId: String,
+        productId: String,
+        isSellerOnly: Boolean,
+        userEmail: String
+    ): Result<List<WaitlistEntry>> {
+        val path = "stores/$storeId/waitlist"
+        return try {
+            requireUserId()
+            val col = db.collection("stores").document(storeId).collection("waitlist")
+            val snap = if (isSellerOnly) {
+                col.whereEqualTo("recordedByEmail", normalizeGoogleEmail(userEmail)).get().await()
+            } else {
+                col.whereEqualTo("productId", productId).get().await()
+            }
+            val list = snap.toObjects(WaitlistEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.productId == productId && it.status == WaitlistStatus.ESPERANDO }
+                .sortedBy { it.createdAtMs }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveWaitlistEntry(
+        storeId: String,
+        entry: WaitlistEntry
+    ): Result<WaitlistEntry> {
+        val docRef = if (entry.id.isNotBlank()) {
+            db.collection("stores").document(storeId).collection("waitlist").document(entry.id)
+        } else {
+            db.collection("stores").document(storeId).collection("waitlist").document()
+        }
+        return try {
+            val uid = requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val email = normalizeGoogleEmail(entry.recordedByEmail.ifBlank { currentFirebaseUser()?.email.orEmpty() })
+            val cleanPhone = entry.customerPhone.trim().filter { it.isDigit() || it in "+-() " }.take(30)
+            val safePhone = if (cleanPhone.length >= 6) cleanPhone else ""
+            val clean = entry.copy(
+                id = docRef.id,
+                storeId = storeId,
+                productNameSnapshot = entry.productNameSnapshot.trim().ifBlank { "Producto" }.take(120),
+                customerName = entry.customerName.trim().ifBlank { "Cliente" }.take(80),
+                customerPhone = safePhone,
+                quantity = entry.quantity.coerceIn(1, 999),
+                statusRaw = WaitlistStatus.ESPERANDO.name,
+                note = entry.note.trim().take(240),
+                createdAtMs = nowMs,
+                notifiedAtMs = 0L,
+                updatedAtMs = nowMs,
+                recordedByUid = uid,
+                recordedByEmail = email,
+                recordedByName = entry.recordedByName.trim().take(80)
+            )
+            val payload = mapOf(
+                "id" to clean.id,
+                "storeId" to clean.storeId,
+                "productId" to clean.productId,
+                "productNameSnapshot" to clean.productNameSnapshot,
+                "clientId" to clean.clientId.take(120),
+                "customerName" to clean.customerName,
+                "customerPhone" to clean.customerPhone,
+                "quantity" to clean.quantity,
+                "statusRaw" to clean.statusRaw,
+                "note" to clean.note,
+                "createdAtMs" to nowMs,
+                "notifiedAtMs" to 0L,
+                "updatedAtMs" to nowMs,
+                "recordedByUid" to clean.recordedByUid,
+                "recordedByEmail" to clean.recordedByEmail,
+                "recordedByName" to clean.recordedByName,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWaitlistStatus(
+        storeId: String,
+        entryId: String,
+        nextStatus: WaitlistStatus,
+        notifiedAtMs: Long? = null
+    ): Result<Unit> {
+        val docPath = "stores/$storeId/waitlist/$entryId"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val updates = mutableMapOf<String, Any>(
+                "statusRaw" to nextStatus.name,
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (notifiedAtMs != null) {
+                updates["notifiedAtMs"] = notifiedAtMs.coerceAtLeast(0L)
+            } else if (nextStatus == WaitlistStatus.AVISADO) {
+                updates["notifiedAtMs"] = nowMs
+            }
+            db.document(docPath).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== B. TARJETA DIGITAL PÚBLICA (public_profiles/{storeId}) ====================
+
+    fun observePublicProfile(storeId: String): Flow<StorePublicProfile?> = callbackFlow {
+        if (!isFirebaseAvailable() || storeId.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val ref = db.collection("public_profiles").document(storeId)
+        val reg = ref.addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.GET, ref.path)
+                return@addSnapshotListener
+            }
+            if (snap == null || !snap.exists()) {
+                trySend(null)
+                return@addSnapshotListener
+            }
+            val parsed = runCatching {
+                snap.toObject(StorePublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.sanitized(storeId)
+            }.getOrNull()
+            trySend(parsed)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun savePublicProfile(profile: StorePublicProfile): Result<StorePublicProfile> {
+        val docPath = "public_profiles/${profile.storeId}"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = profile.sanitized(profile.storeId).copy(updatedAtMs = nowMs)
+            val payload = mapOf(
+                "storeId" to clean.storeId,
+                "storeCode" to clean.storeCode,
+                "previousCodes" to clean.previousCodes,
+                "published" to clean.published,
+                "storeName" to clean.storeName,
+                "tagline" to clean.tagline,
+                "logoUrl" to clean.logoUrl,
+                "primaryColorHex" to clean.primaryColorHex,
+                "accentColorHex" to clean.accentColorHex,
+                "whatsappPhone" to clean.whatsappPhone,
+                "instagramUrl" to clean.instagramUrl,
+                "facebookUrl" to clean.facebookUrl,
+                "tiktokUrl" to clean.tiktokUrl,
+                "websiteUrl" to clean.websiteUrl,
+                "address" to clean.address,
+                "timeZoneId" to clean.timeZoneId,
+                "hours" to clean.hours.map { day ->
+                    mapOf(
+                        "dayOfWeek" to day.dayOfWeek,
+                        "closed" to day.closed,
+                        "slots" to day.slots.map { slot ->
+                            mapOf("open" to slot.open, "close" to slot.close)
+                        }
+                    )
+                },
+                "paymentMethods" to clean.paymentMethods,
+                "reviewsUrl" to clean.reviewsUrl,
+                "featuredProducts" to clean.featuredProducts.map { fp ->
+                    mapOf(
+                        "productId" to fp.productId,
+                        "name" to fp.name,
+                        "price" to fp.price,
+                        "photoUrl" to fp.photoUrl
+                    )
+                },
+                "kazitaBrandHidden" to clean.kazitaBrandHidden,
+                "active" to clean.active,
+                "expiresAtMs" to clean.expiresAtMs,
+                "updatedAtMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.document(docPath).set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

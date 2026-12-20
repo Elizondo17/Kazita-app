@@ -1,5 +1,35 @@
 [
   {
+    "releaseSeq": 8,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-19",
+    "important": true,
+    "entries": [
+      {
+        "icon": "storefront",
+        "title": "Tarjeta de la tienda",
+        "text": "Creá tu tarjeta pública en /t/CODIGO con horarios, redes, dirección y link fijo para compartir.",
+        "audience": "OWNER_ADMIN",
+        "destination": "STORE_CARD"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 7,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-19",
+    "important": true,
+    "entries": [
+      {
+        "icon": "notifications_active",
+        "title": "Lista de espera",
+        "text": "Anotá clientes en productos sin stock y avisales por WhatsApp apenas vuelva mercadería.",
+        "audience": "ALL",
+        "destination": "WAITLIST"
+      }
+    ]
+  },
+  {
     "releaseSeq": 6,
     "versionName": "1.4.0",
     "fecha": "2026-12-18",

@@ -6362,6 +6362,201 @@ test("Negative privilege-escalation checks: roles, quotas, expiry, private reads
   );
 });
 
+test("Waitlist rules: team creates ESPERANDO, manager reads/updates all, seller only own, validation enforced", async () => {
+  const storeId = "store_wl_test";
+  const ownerEmail = "wl-owner@kazita.test";
+  const sellerAEmail = "wl-sellera@kazita.test";
+  const sellerBEmail = "wl-sellerb@kazita.test";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc({
+      id: storeId,
+      name: "Tienda WL",
+      storeCode: "WLTEST1",
+      ownerEmail,
+      ownerUid: "uid-wl-owner",
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [sellerAEmail, sellerBEmail],
+      memberEmails: [ownerEmail, sellerAEmail, sellerBEmail],
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 2,
+      maxSellers: 5,
+      maxAdmins: 2,
+    }));
+    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
+      id: "m_owner", storeId, uid: "uid-wl-owner", email: ownerEmail, displayName: "Dueña", roleRaw: "OWNER", active: true, updatedAt: pastDate(10),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_sa").set({
+      id: "m_sa", storeId, uid: "uid-wl-sa", email: sellerAEmail, displayName: "Vend A", roleRaw: "SELLER", active: true, updatedAt: pastDate(10),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_sb").set({
+      id: "m_sb", storeId, uid: "uid-wl-sb", email: sellerBEmail, displayName: "Vend B", roleRaw: "SELLER", active: true, updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-wl-owner", { email: ownerEmail, email_verified: true }).firestore();
+  const sellerADb = testEnv.authenticatedContext("uid-wl-sa", { email: sellerAEmail, email_verified: true }).firestore();
+  const sellerBDb = testEnv.authenticatedContext("uid-wl-sb", { email: sellerBEmail, email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const makeEntry = (id, uid, email, overrides = {}) => ({
+    id,
+    storeId,
+    productId: "prod_1",
+    productNameSnapshot: "Gorra Verde",
+    clientId: "",
+    customerName: "Lucía",
+    customerPhone: "+5491155551234",
+    quantity: 1,
+    statusRaw: "ESPERANDO",
+    note: "",
+    createdAtMs: Date.now() - 500,
+    notifiedAtMs: 0,
+    updatedAtMs: Date.now() - 500,
+    recordedByUid: uid,
+    recordedByEmail: email,
+    recordedByName: "Tester",
+    createdAt: pastDate(5),
+    updatedAt: pastDate(5),
+    ...overrides,
+  });
+
+  // Seller A creates own ESPERANDO entry
+  await assertSucceeds(
+    sellerADb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").set(
+      makeEntry("wl_a1", "uid-wl-sa", sellerAEmail)
+    )
+  );
+  // Cannot create directly as AVISADO
+  await assertFails(
+    sellerADb.collection("stores").doc(storeId).collection("waitlist").doc("wl_bad_st").set(
+      makeEntry("wl_bad_st", "uid-wl-sa", sellerAEmail, { statusRaw: "AVISADO" })
+    )
+  );
+  // Invalid phone rejected
+  await assertFails(
+    sellerADb.collection("stores").doc(storeId).collection("waitlist").doc("wl_bad_ph").set(
+      makeEntry("wl_bad_ph", "uid-wl-sa", sellerAEmail, { customerPhone: "abc!" })
+    )
+  );
+  // Unauth cannot read
+  await assertFails(unauthDb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").get());
+  // Owner reads and updates any entry
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").get());
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").update({
+      statusRaw: "AVISADO",
+      notifiedAtMs: Date.now() - 100,
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+  // Seller A reads and updates own, Seller B cannot read or update Seller A's entry
+  await assertSucceeds(sellerADb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").get());
+  await assertSucceeds(
+    sellerADb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").update({
+      statusRaw: "COMPRO",
+      updatedAtMs: Date.now() - 50,
+      updatedAt: pastDate(1),
+    })
+  );
+  await assertFails(sellerBDb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").get());
+  await assertFails(
+    sellerBDb.collection("stores").doc(storeId).collection("waitlist").doc("wl_a1").update({
+      statusRaw: "COMPRO",
+      updatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(1),
+    })
+  );
+});
+
+test("Public profiles rules: public read, manager-only write, https & size & no-extra-field validation", async () => {
+  const storeId = "store_prof_test";
+  const ownerEmail = "prof-owner@kazita.test";
+  const sellerEmail = "prof-seller@kazita.test";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc({
+      id: storeId,
+      name: "Tienda Card",
+      storeCode: "CARD01",
+      ownerEmail,
+      ownerUid: "uid-prof-owner",
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [sellerEmail],
+      memberEmails: [ownerEmail, sellerEmail],
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 1,
+      maxSellers: 5,
+      maxAdmins: 2,
+    }));
+    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
+      id: "m_owner", storeId, uid: "uid-prof-owner", email: ownerEmail, displayName: "Dueña", roleRaw: "OWNER", active: true, updatedAt: pastDate(10),
+    });
+    await db.collection("stores").doc(storeId).collection("members").doc("m_seller").set({
+      id: "m_seller", storeId, uid: "uid-prof-seller", email: sellerEmail, displayName: "Vend", roleRaw: "SELLER", active: true, updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-prof-owner", { email: ownerEmail, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-prof-seller", { email: sellerEmail, email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const makeProfile = (overrides = {}) => ({
+    storeId,
+    storeCode: "CARD01",
+    previousCodes: [],
+    published: true,
+    storeName: "Tienda Card",
+    tagline: "Moda urbana en Palermo",
+    logoUrl: "",
+    primaryColorHex: "#064E3B",
+    accentColorHex: "#10B981",
+    whatsappPhone: "5491155551234",
+    instagramUrl: "https://instagram.com/tiendacard",
+    facebookUrl: "",
+    tiktokUrl: "",
+    websiteUrl: "https://tiendacard.example",
+    address: "Av. Santa Fe 1234",
+    timeZoneId: "America/Argentina/Buenos_Aires",
+    hours: [],
+    paymentMethods: ["Efectivo", "Transferencia"],
+    reviewsUrl: "",
+    featuredProducts: [],
+    kazitaBrandHidden: false,
+    active: true,
+    expiresAtMs: futureMs(30),
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(1),
+    ...overrides,
+  });
+
+  // Seller cannot write
+  await assertFails(sellerDb.collection("public_profiles").doc(storeId).set(makeProfile()));
+  // Owner creates valid profile
+  await assertSucceeds(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile()));
+  // Unauthenticated public read succeeds
+  await assertSucceeds(unauthDb.collection("public_profiles").doc(storeId).get());
+  // Non-https link rejected
+  await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({ instagramUrl: "javascript:alert(1)" })));
+  await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({ websiteUrl: "http://insecure.example" })));
+  // Tagline > 160 rejected
+  await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({ tagline: "x".repeat(161) })));
+  // Featured products > 6 rejected
+  await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({
+    featuredProducts: [1, 2, 3, 4, 5, 6, 7].map((i) => ({ productId: `p${i}`, name: `P${i}`, price: 100, photoUrl: "" })),
+  })));
+  // Private/cost extra field rejected
+  await assertFails(ownerDb.collection("public_profiles").doc(storeId).set(makeProfile({ unitCost: 500 })));
+});
+
+
 
 
 

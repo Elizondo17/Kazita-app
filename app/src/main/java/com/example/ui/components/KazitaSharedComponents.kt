@@ -160,6 +160,7 @@ import com.example.data.model.formatDateTimeShort
 import com.example.data.model.normalizeDiscountCode
 import com.example.data.model.normalizeProductLookupKey
 import com.example.data.model.parseWhatsappCatalogOrder
+import com.example.data.model.parseWhatsappWaitlistMessage
 import com.example.data.model.sanitizeMemberDisplayName
 import com.example.data.model.sanitizeWhatsappNumber
 import com.example.ui.theme.LocalKazitaBrand
@@ -1672,7 +1673,8 @@ fun WhatsappOrderReviewDialog(
     viewModel: KazitaViewModel,
     onDismiss: () -> Unit,
     onSalePrepared: () -> Unit,
-    onPreOrderCreated: () -> Unit
+    onPreOrderCreated: () -> Unit,
+    onWaitlistAdded: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -1688,6 +1690,189 @@ fun WhatsappOrderReviewDialog(
 
     val isManager = session?.role?.isStoreManager == true
     val activeMembers = remember(members) { members.filter { it.active } }
+
+    val parsedWaitlist = remember(rawText, store?.id, products, clients) {
+        parseWhatsappWaitlistMessage(
+            rawText = rawText,
+            products = products,
+            clients = clients,
+            currentStoreCode = store?.storeCode.orEmpty()
+        )
+    }
+    if (parsedWaitlist != null) {
+        var wlProductId by remember(rawText, store?.id) { mutableStateOf(parsedWaitlist.productId) }
+        var wlProductName by remember(rawText, store?.id) { mutableStateOf(parsedWaitlist.productName) }
+        var wlName by remember(rawText, store?.id) { mutableStateOf(parsedWaitlist.customerName) }
+        var wlPhone by remember(rawText, store?.id) { mutableStateOf(parsedWaitlist.customerPhone) }
+        var wlQtyText by remember(rawText, store?.id) { mutableStateOf(parsedWaitlist.quantity.coerceAtLeast(1).toString()) }
+        var wlNote by remember(rawText, store?.id) { mutableStateOf("") }
+        var wlError by remember { mutableStateOf<String?>(null) }
+
+        val matchedProd = remember(wlProductId, products) { products.firstOrNull { it.id == wlProductId } }
+
+        KazitaFormDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.waitlist_add_from_wa_title),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = brand.textPrimary,
+                        modifier = Modifier.testTag("whatsapp_waitlist_review_dialog")
+                    )
+                    Text(
+                        text = stringResource(R.string.waitlist_out_of_stock_hint),
+                        fontSize = 12.sp,
+                        color = brand.textSecondary
+                    )
+                }
+            },
+            buttons = {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = brand.textSecondary)
+                }
+                Button(
+                    onClick = {
+                        val qty = wlQtyText.toIntOrNull()?.coerceIn(1, 999) ?: 1
+                        val digits = wlPhone.filter { it.isDigit() }
+                        when {
+                            wlProductId.isBlank() -> wlError = "Elegí un producto."
+                            wlName.isBlank() && wlPhone.isBlank() -> wlError = "Ingresá nombre o teléfono."
+                            wlPhone.isNotBlank() && digits.length < 6 -> wlError = "Revisá el teléfono."
+                            else -> {
+                                val ok = viewModel.addWaitlistEntry(
+                                    productId = wlProductId,
+                                    productNameSnapshot = matchedProd?.name ?: wlProductName.ifBlank { "Producto" },
+                                    customerName = wlName,
+                                    customerPhone = wlPhone,
+                                    quantity = qty,
+                                    clientId = parsedWaitlist.matchedClientId.orEmpty(),
+                                    note = wlNote
+                                )
+                                if (ok) {
+                                    onDismiss()
+                                    onWaitlistAdded?.invoke()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("whatsapp_waitlist_confirm_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.waitlist_add_from_wa_cta),
+                        color = brand.onPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        ) {
+            if (parsedWaitlist.storeCodeMismatch) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = brand.errorRed.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, brand.errorRed.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Ojo: la referencia parece ser de otra tienda (${parsedWaitlist.refStoreCode}).",
+                        color = brand.errorRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = brand.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.waitlist_product_picker_label),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = brand.textSecondary
+                    )
+                    Text(
+                        text = matchedProd?.name ?: wlProductName.ifBlank { "Sin producto reconocido" },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = brand.textPrimary
+                    )
+                }
+            }
+            if (matchedProd == null && products.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    products.take(8).forEach { prod ->
+                        FilterChip(
+                            selected = wlProductId == prod.id,
+                            onClick = {
+                                wlProductId = prod.id
+                                wlProductName = prod.name
+                                wlError = null
+                            },
+                            label = { Text(prod.name.take(22), fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = wlName,
+                onValueChange = { wlName = it; wlError = null },
+                label = { Text(stringResource(R.string.waitlist_customer_name_label)) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("whatsapp_waitlist_name_input")
+            )
+            OutlinedTextField(
+                value = wlPhone,
+                onValueChange = { wlPhone = it; wlError = null },
+                label = { Text(stringResource(R.string.waitlist_customer_phone_label)) },
+                placeholder = { Text("+5491155551234") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("whatsapp_waitlist_phone_input")
+            )
+            OutlinedTextField(
+                value = wlQtyText,
+                onValueChange = { wlQtyText = it.filter { ch -> ch.isDigit() }.take(3) },
+                label = { Text(stringResource(R.string.waitlist_quantity_label)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("whatsapp_waitlist_qty_input")
+            )
+            OutlinedTextField(
+                value = wlNote,
+                onValueChange = { wlNote = it.take(240) },
+                label = { Text(stringResource(R.string.waitlist_note_label)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (!wlError.isNullOrBlank()) {
+                Text(
+                    text = wlError.orEmpty(),
+                    color = brand.errorRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        return
+    }
 
     val parsedOrder = remember(rawText, store?.id, promotions) {
         parseWhatsappCatalogOrder(
@@ -2750,5 +2935,206 @@ private fun WhatsappCreatePreOrderDepositDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddToWaitlistDialog(
+    products: List<KazitaProduct>,
+    clients: List<StoreClient>,
+    preselectedProduct: KazitaProduct? = null,
+    preselectedClient: StoreClient? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        productId: String,
+        productName: String,
+        customerName: String,
+        customerPhone: String,
+        quantity: Int,
+        clientId: String,
+        note: String
+    ) -> Unit
+) {
+    val brand = LocalKazitaBrand.current
+    var selectedProductId by remember(preselectedProduct?.id) {
+        mutableStateOf(
+            preselectedProduct?.id
+                ?: products.firstOrNull { it.stock <= 0 }?.id
+                ?: products.firstOrNull()?.id.orEmpty()
+        )
+    }
+    var selectedClientId by remember(preselectedClient?.id) {
+        mutableStateOf(preselectedClient?.id.orEmpty())
+    }
+    var customerName by remember(preselectedClient?.id) {
+        mutableStateOf(preselectedClient?.name.orEmpty())
+    }
+    var customerPhone by remember(preselectedClient?.id) {
+        mutableStateOf(preselectedClient?.contact.orEmpty())
+    }
+    var qtyText by remember { mutableStateOf("1") }
+    var note by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val selectedProduct = remember(selectedProductId, products) {
+        products.firstOrNull { it.id == selectedProductId } ?: preselectedProduct
+    }
 
+    KazitaFormDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.waitlist_add_dialog_title),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = brand.textPrimary,
+                    modifier = Modifier.testTag("add_waitlist_dialog")
+                )
+                if (selectedProduct != null) {
+                    Text(
+                        text = selectedProduct.name,
+                        fontSize = 12.sp,
+                        color = brand.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
+        buttons = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancelar", color = brand.textSecondary)
+            }
+            Button(
+                onClick = {
+                    val digits = customerPhone.filter { it.isDigit() }
+                    val prod = selectedProduct
+                    when {
+                        prod == null -> errorMsg = "Elegí un producto."
+                        customerName.isBlank() && customerPhone.isBlank() -> errorMsg = "Ingresá nombre o teléfono."
+                        customerPhone.isNotBlank() && digits.length < 6 -> errorMsg = "Revisá el teléfono (mín. 6 dígitos)."
+                        else -> {
+                            onConfirm(
+                                prod.id,
+                                prod.name,
+                                customerName.trim(),
+                                customerPhone.trim(),
+                                qtyText.toIntOrNull()?.coerceIn(1, 999) ?: 1,
+                                selectedClientId,
+                                note.trim()
+                            )
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = brand.primary),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("add_waitlist_confirm_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.waitlist_save_cta),
+                    color = brand.onPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    ) {
+        if (preselectedProduct == null && products.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.waitlist_product_picker_label),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = brand.textSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val sortedProds = remember(products) { products.sortedBy { it.stock > 0 } }
+                sortedProds.take(10).forEach { prod ->
+                    FilterChip(
+                        selected = selectedProductId == prod.id,
+                        onClick = {
+                            selectedProductId = prod.id
+                            errorMsg = null
+                        },
+                        label = {
+                            val tag = if (prod.stock <= 0) " (0)" else ""
+                            Text("${prod.name.take(20)}$tag", fontSize = 12.sp)
+                        }
+                    )
+                }
+            }
+        }
+        if (preselectedClient == null && clients.isNotEmpty()) {
+            Text(
+                text = "Clientes rápidos",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = brand.textSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                clients.take(6).forEach { cli ->
+                    FilterChip(
+                        selected = selectedClientId == cli.id,
+                        onClick = {
+                            selectedClientId = cli.id
+                            customerName = cli.name
+                            customerPhone = cli.contact
+                            errorMsg = null
+                        },
+                        label = { Text(cli.name.take(18), fontSize = 12.sp) }
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = customerName,
+            onValueChange = { customerName = it; errorMsg = null },
+            label = { Text(stringResource(R.string.waitlist_customer_name_label)) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_waitlist_name_input")
+        )
+        OutlinedTextField(
+            value = customerPhone,
+            onValueChange = { customerPhone = it; errorMsg = null },
+            label = { Text(stringResource(R.string.waitlist_customer_phone_label)) },
+            placeholder = { Text("+5491155551234") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_waitlist_phone_input")
+        )
+        OutlinedTextField(
+            value = qtyText,
+            onValueChange = { qtyText = it.filter { ch -> ch.isDigit() }.take(3) },
+            label = { Text(stringResource(R.string.waitlist_quantity_label)) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("add_waitlist_qty_input")
+        )
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it.take(240) },
+            label = { Text(stringResource(R.string.waitlist_note_label)) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (!errorMsg.isNullOrBlank()) {
+            Text(
+                text = errorMsg.orEmpty(),
+                color = brand.errorRed,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}

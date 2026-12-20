@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -145,7 +146,8 @@ fun StoreSettingsScreen(
     viewModel: KazitaViewModel,
     initialFocus: SettingsInitialFocus = SettingsInitialFocus.DEFAULT,
     onConsumeInitialFocus: () -> Unit = {},
-    onOpenQrPoster: () -> Unit = {}
+    onOpenQrPoster: () -> Unit = {},
+    onOpenStoreCard: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -934,6 +936,59 @@ fun StoreSettingsScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.qr_poster_open_cta),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Storefront,
+                        contentDescription = null,
+                        tint = brand.primaryContent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.store_card_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.store_card_settings_subtitle),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenStoreCard,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_store_card_button")
+                    ) {
+                        Text(
+                            text = "Abrir",
                             color = brand.primaryContent,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,

@@ -33,6 +33,10 @@
       {
         "source": "/c/**",
         "destination": "/catalogo.html"
+      },
+      {
+        "source": "/t/**",
+        "destination": "/tarjeta.html"
       }
     ],
     "headers": [

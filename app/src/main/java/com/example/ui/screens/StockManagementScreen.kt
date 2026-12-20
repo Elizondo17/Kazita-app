@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
@@ -112,6 +113,7 @@ import com.example.data.model.buildImportTemplateCsv
 import com.example.data.model.filterAndSortStockProducts
 import com.example.data.model.formatCurrency
 import com.example.ui.components.CollapsibleLowStockAlertRow
+import com.example.ui.components.AddToWaitlistDialog
 import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.ProductOfferQuickDialog
 import com.example.ui.components.ProductThumbnailBox
@@ -139,6 +141,8 @@ fun StockManagementScreen(
     val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
+    val clients by viewModel.activeStoreClients.collectAsState()
+    val waitlistCounts by viewModel.activeWaitlistCountByProduct.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
     val productImportState by viewModel.productImportState.collectAsState()
     val activeImportUndoRecord by viewModel.activeStoreImportUndoRecord.collectAsState()
@@ -164,6 +168,7 @@ fun StockManagementScreen(
     var exactQtyProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var offerDialogProducts by remember { mutableStateOf<List<KazitaProduct>?>(null) }
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
+    var waitlistTargetProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var selectedPostIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
@@ -669,6 +674,7 @@ fun StockManagementScreen(
                         product = prod,
                         isAdmin = isAdmin,
                         isSelected = isSelected,
+                        waitingCount = waitlistCounts[prod.id] ?: 0,
                         onRowClick = {
                             if (selectedPostIds.isNotEmpty()) {
                                 toggleSelection(prod.id)
@@ -685,6 +691,7 @@ fun StockManagementScreen(
                         },
                         onMenuToggleVisibility = { viewModel.toggleProductVisibility(prod.id) },
                         onMenuOffer = { offerDialogProducts = listOf(prod) },
+                        onMenuWaitlist = { waitlistTargetProduct = prod },
                         onMenuDelete = { productPendingDelete = prod }
                     )
                 }
@@ -1066,6 +1073,21 @@ fun StockManagementScreen(
             }
         )
     }
+
+    val wlProd = waitlistTargetProduct
+    if (wlProd != null) {
+        AddToWaitlistDialog(
+            products = products,
+            clients = clients,
+            preselectedProduct = wlProd,
+            onDismiss = { waitlistTargetProduct = null },
+            onConfirm = { prodId, prodName, custName, custPhone, qty, cliId, note ->
+                if (viewModel.addWaitlistEntry(prodId, prodName, custName, custPhone, qty, cliId, note)) {
+                    waitlistTargetProduct = null
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1074,6 +1096,7 @@ private fun CompactStockProductRow(
     product: KazitaProduct,
     isAdmin: Boolean,
     isSelected: Boolean,
+    waitingCount: Int = 0,
     onRowClick: () -> Unit,
     onRowLongClick: () -> Unit,
     onStepStock: (Int) -> Unit,
@@ -1081,6 +1104,7 @@ private fun CompactStockProductRow(
     onMenuEdit: () -> Unit,
     onMenuToggleVisibility: () -> Unit,
     onMenuOffer: () -> Unit,
+    onMenuWaitlist: () -> Unit = {},
     onMenuDelete: () -> Unit
 ) {
     val brand = LocalKazitaBrand.current
@@ -1193,8 +1217,31 @@ private fun CompactStockProductRow(
                         }
                     }
                 }
-                if (!isAdmin || product.isOutOfStock || product.isLowStock) {
-                    CompactStockStatusBadge(product = product, showExactCount = !isAdmin)
+                if (!isAdmin || product.isOutOfStock || product.isLowStock || waitingCount > 0) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isAdmin || product.isOutOfStock || product.isLowStock) {
+                            CompactStockStatusBadge(product = product, showExactCount = !isAdmin)
+                        }
+                        if (waitingCount > 0) {
+                            Surface(
+                                color = brand.warningAmber.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("stock_waitlist_badge_${product.id}")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.waitlist_waiting_count, waitingCount),
+                                    color = brand.warningAmber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1259,6 +1306,15 @@ private fun CompactStockProductRow(
                                 onMenuOffer()
                             },
                             modifier = Modifier.testTag("offer_product_${product.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.waitlist_add_short_cta)) },
+                            leadingIcon = { Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = brand.warningAmber) },
+                            onClick = {
+                                showOverflow = false
+                                onMenuWaitlist()
+                            },
+                            modifier = Modifier.testTag("waitlist_product_${product.id}")
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.stock_menu_delete), color = brand.errorRed) },

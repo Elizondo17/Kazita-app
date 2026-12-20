@@ -1639,15 +1639,17 @@ enum class WhatsNewDestination {
     EXPENSES_CASH,
     DISCOUNT_CODES,
     QR_POSTER,
+    WAITLIST,
+    STORE_CARD,
     SETTINGS,
     SUPERUSER_PANEL;
 
     fun isAllowedFor(role: KazitaRole): Boolean = when (this) {
         NONE -> false
-        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES -> role.isStoreManager
+        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES, STORE_CARD -> role.isStoreManager
         SUPERUSER_PANEL -> role == KazitaRole.SUPERUSER
         NEW_SALE, STOCK, CATALOG, PRE_ORDERS, CLIENTS, SOCIAL_POST,
-        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, SETTINGS -> true
+        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, WAITLIST, SETTINGS -> true
     }
 
     companion object {
@@ -6623,6 +6625,7 @@ data class WhatsappDuplicateMatch(
 )
 
 private val WA_REF_REGEX = Regex("""(?i)(?:^|\s)Ref:\s*K1[·|]([^\r\n]+)""")
+private val WA_WAITLIST_REF_REGEX = Regex("""(?i)(?:^|\s)Ref:\s*K1W[·|]([^\r\n]+)""")
 private val WA_REF_ITEM_REGEX = Regex("""^(.+?)[×xX*](\d+)$""")
 private val WA_LEADING_BULLET_REGEX = Regex("""^(?:[•\-–—*·▪▸✅👉]+|\d{1,2}[.)])\s*""")
 private val WA_TRAILING_PRICE_REGEX = Regex("""(?i)\s*(?:[—\-–|]+\s*)?(?:\$\s*|ARS\s*)([0-9][0-9.,]*)\)?\s*$""")
@@ -7843,6 +7846,16 @@ enum class QrPosterStyle(val label: String) {
     }
 }
 
+enum class QrPosterTarget(val label: String) {
+    CATALOGO("Catálogo"),
+    TARJETA("Tarjeta");
+
+    companion object {
+        fun fromRaw(raw: String?): QrPosterTarget =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CATALOGO
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class StoreQrPosterSettings(
@@ -7851,6 +7864,7 @@ data class StoreQrPosterSettings(
     val formatRaw: String = QrPosterFormat.A4.name,
     val orientationRaw: String = QrPosterOrientation.VERTICAL.name,
     val styleRaw: String = QrPosterStyle.CLASICO.name,
+    val targetRaw: String = QrPosterTarget.CATALOGO.name,
     val showWhatsapp: Boolean = false,
     val whatsappPhone: String = "",
     val customNote: String = "",
@@ -7861,6 +7875,7 @@ data class StoreQrPosterSettings(
     val format: QrPosterFormat get() = QrPosterFormat.fromRaw(formatRaw)
     val orientation: QrPosterOrientation get() = QrPosterOrientation.fromRaw(orientationRaw)
     val style: QrPosterStyle get() = QrPosterStyle.fromRaw(styleRaw)
+    val target: QrPosterTarget get() = QrPosterTarget.fromRaw(targetRaw)
 
     fun sanitized(targetStoreId: String = storeId): StoreQrPosterSettings = copy(
         storeId = targetStoreId,
@@ -7868,6 +7883,7 @@ data class StoreQrPosterSettings(
         formatRaw = format.name,
         orientationRaw = orientation.name,
         styleRaw = style.name,
+        targetRaw = target.name,
         whatsappPhone = sanitizeWhatsappNumber(whatsappPhone).take(20),
         customNote = customNote.replace("\r", "")
             .split("\n")
@@ -7990,3 +8006,438 @@ fun computeQrPosterLayout(
         whatsappQrSizeMm = waQr
     )
 }
+
+// =========================================================================
+// A. LISTA DE ESPERA ("AVISAME CUANDO LLEGUÉ")
+// =========================================================================
+
+enum class WaitlistStatus(val label: String) {
+    ESPERANDO("Esperando"),
+    AVISADO("Avisado"),
+    COMPRO("Compró"),
+    CANCELADO("Cancelado");
+
+    companion object {
+        fun fromRaw(raw: String?): WaitlistStatus =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ESPERANDO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WaitlistEntry(
+    @DocumentId val id: String = "",
+    val storeId: String = "",
+    val productId: String = "",
+    val productNameSnapshot: String = "",
+    val clientId: String = "",
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val quantity: Int = 1,
+    val statusRaw: String = WaitlistStatus.ESPERANDO.name,
+    val note: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val notifiedAtMs: Long = 0L,
+    val updatedAtMs: Long = createdAtMs,
+    val recordedByUid: String = "",
+    val recordedByEmail: String = "",
+    val recordedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val status: WaitlistStatus get() = WaitlistStatus.fromRaw(statusRaw)
+}
+
+data class RestockWaitlistAlert(
+    val productId: String,
+    val productName: String,
+    val entries: List<WaitlistEntry>
+) {
+    val waitingCount: Int get() = entries.size
+}
+
+data class WhatsappWaitlistParsed(
+    val rawText: String,
+    val refStoreCode: String = "",
+    val storeCodeMismatch: Boolean = false,
+    val productId: String = "",
+    val productName: String = "",
+    val quantity: Int = 1,
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val matchedClientId: String? = null,
+    val rawRef: String = ""
+)
+
+fun detectProductRestockCrossing(previousStock: Int, newStock: Int): Boolean =
+    previousStock <= 0 && newStock > 0
+
+fun parseWhatsappWaitlistMessage(
+    rawText: String,
+    products: List<KazitaProduct>,
+    clients: List<StoreClient>,
+    currentStoreCode: String = ""
+): WhatsappWaitlistParsed? {
+    val match = WA_WAITLIST_REF_REGEX.find(rawText) ?: return null
+    val refPayload = match.groupValues[1].trim()
+    val parts = refPayload.split('·', '|').map { it.trim() }.filter { it.isNotBlank() }
+    if (parts.isEmpty()) return null
+
+    val refStoreCode = if (parts[0] != "-") parts[0].uppercase(Locale.ROOT) else ""
+    var parsedPid = ""
+    var parsedQty = 1
+    if (parts.size >= 2) {
+        val itemMatch = WA_REF_ITEM_REGEX.find(parts[1])
+        if (itemMatch != null) {
+            parsedPid = itemMatch.groupValues[1].trim()
+            parsedQty = itemMatch.groupValues[2].toIntOrNull()?.coerceIn(1, 999) ?: 1
+        } else {
+            parsedPid = parts[1].trim()
+        }
+    }
+
+    val cleanCurrentCode = currentStoreCode.trim().uppercase(Locale.ROOT)
+    val mismatch = cleanCurrentCode.isNotBlank() && refStoreCode.isNotBlank() && cleanCurrentCode != refStoreCode
+
+    var customerName = ""
+    var customerPhone = ""
+    for (line in rawText.replace("\r\n", "\n").split("\n").take(30)) {
+        val trimmed = line.trim()
+        if (trimmed.isBlank()) continue
+        if (customerName.isBlank()) {
+            WA_INTRO_BUYER_REGEX.find(trimmed)?.let {
+                customerName = stripEmojisAndDecorations(it.groupValues[1]).trim().take(80)
+            }
+        }
+        val noBullet = WA_LEADING_BULLET_REGEX.replace(trimmed, "").trim()
+        if (customerPhone.isBlank()) {
+            WA_PHONE_LINE_REGEX.find(noBullet)?.let {
+                customerPhone = it.groupValues[1].trim().take(30)
+            }
+        }
+        if (customerName.isBlank()) {
+            WA_CLIENT_LINE_REGEX.find(noBullet)?.let {
+                customerName = stripEmojisAndDecorations(it.groupValues[1]).trim().take(80)
+            }
+        }
+    }
+
+    val matchedProduct = products.firstOrNull { it.id == parsedPid }
+        ?: products.firstOrNull { it.id.equals(parsedPid, ignoreCase = true) }
+    val matchedClient = matchClientForWhatsappOrder(customerName, customerPhone, clients)
+    val resolvedName = matchedProduct?.name?.takeIf { it.isNotBlank() }
+        ?: Regex("""\*([^*]+)\*""").findAll(rawText).map { it.groupValues[1].trim() }.firstOrNull().orEmpty()
+
+    return WhatsappWaitlistParsed(
+        rawText = rawText,
+        refStoreCode = refStoreCode,
+        storeCodeMismatch = mismatch,
+        productId = matchedProduct?.id ?: parsedPid,
+        productName = resolvedName.take(120),
+        quantity = parsedQty,
+        customerName = (customerName.ifBlank { matchedClient?.name.orEmpty() }).take(80),
+        customerPhone = (customerPhone.ifBlank { matchedClient?.contact.orEmpty() }).take(30),
+        matchedClientId = matchedClient?.id,
+        rawRef = "K1W·$refPayload"
+    )
+}
+
+fun buildWaitlistArrivalWhatsappMessage(
+    entry: WaitlistEntry,
+    storeName: String,
+    currentProductName: String = entry.productNameSnapshot
+): String {
+    val firstName = entry.customerName.trim().substringBefore(" ").ifBlank { "cómo estás" }
+    val cleanStore = storeName.trim().ifBlank { "la tienda" }
+    val cleanProd = currentProductName.trim().ifBlank { "el producto" }
+    return "¡Hola $firstName! 😊 Te avisamos desde *$cleanStore* que ya llegó *$cleanProd* que nos habías pedido. ¿Querés que te lo separemos?"
+}
+
+// =========================================================================
+// B. TARJETA DIGITAL DE LA TIENDA (/t/CODIGO -> public_profiles/{storeId})
+// =========================================================================
+
+const val STORE_CARD_TAGLINE_MAX = 160
+const val STORE_CARD_ADDRESS_MAX = 200
+const val STORE_CARD_URL_MAX = 300
+const val STORE_CARD_MAX_FEATURED_PRODUCTS = 6
+const val STORE_CARD_MAX_PAYMENT_METHODS = 10
+
+val STORE_CARD_PAYMENT_METHOD_OPTIONS = listOf(
+    "Efectivo",
+    "Transferencia",
+    "Mercado Pago",
+    "Débito",
+    "Crédito",
+    "QR",
+    "Cuenta corriente"
+)
+
+val STORE_CARD_TIMEZONES = listOf(
+    "America/Argentina/Buenos_Aires",
+    "America/Argentina/Cordoba",
+    "America/Argentina/Mendoza",
+    "America/Montevideo",
+    "America/Santiago",
+    "America/Asuncion",
+    "America/Sao_Paulo",
+    "America/Bogota",
+    "America/Lima",
+    "America/Mexico_City",
+    "Europe/Madrid"
+)
+
+val DAY_OF_WEEK_LABELS_ES = mapOf(
+    1 to "Lunes",
+    2 to "Martes",
+    3 to "Miércoles",
+    4 to "Jueves",
+    5 to "Viernes",
+    6 to "Sábado",
+    7 to "Domingo"
+)
+
+/**
+ * Permite únicamente URLs https:// válidas sin espacios ni esquemas peligrosos.
+ */
+fun sanitizeHttpsUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.length > STORE_CARD_URL_MAX) return ""
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return ""
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return ""
+    val afterScheme = trimmed.substring(8)
+    val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (host.isBlank() || !host.contains('.')) return ""
+    return "https://$afterScheme"
+}
+
+/**
+ * URL permanente y determinística de la tarjeta digital (/t/CODIGO).
+ */
+fun buildPermanentStoreCardQrUrl(
+    baseUrl: String,
+    storeCode: String
+): String {
+    val cleanBase = baseUrl.trim().trimEnd('/').ifBlank {
+        KazitaSampleData.effectiveHostingBaseUrl().trimEnd('/')
+    }
+    val cleanCode = storeCode.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+    return "$cleanBase/t/$cleanCode"
+}
+
+fun buildPermanentQrUrlForTarget(
+    baseUrl: String,
+    storeCode: String,
+    target: QrPosterTarget
+): String = when (target) {
+    QrPosterTarget.CATALOGO -> buildPermanentCatalogQrUrl(baseUrl, storeCode)
+    QrPosterTarget.TARJETA -> buildPermanentStoreCardQrUrl(baseUrl, storeCode)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DayScheduleSlot(
+    val open: String = "09:00",
+    val close: String = "18:00"
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DayBusinessHours(
+    val dayOfWeek: Int = 1, // 1 = Lunes .. 7 = Domingo
+    val closed: Boolean = false,
+    val slots: List<DayScheduleSlot> = listOf(DayScheduleSlot("09:00", "18:00"))
+)
+
+fun defaultBusinessHours(): List<DayBusinessHours> = (1..7).map { day ->
+    when (day) {
+        6 -> DayBusinessHours(dayOfWeek = day, closed = false, slots = listOf(DayScheduleSlot("09:00", "13:00")))
+        7 -> DayBusinessHours(dayOfWeek = day, closed = true, slots = emptyList())
+        else -> DayBusinessHours(dayOfWeek = day, closed = false, slots = listOf(DayScheduleSlot("09:00", "18:00")))
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreFeaturedProduct(
+    val productId: String = "",
+    val name: String = "",
+    val price: Double = 0.0,
+    val photoUrl: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StorePublicProfile(
+    @DocumentId val storeId: String = "",
+    val storeCode: String = "",
+    val previousCodes: List<String> = emptyList(),
+    val published: Boolean = false,
+    val storeName: String = "",
+    val tagline: String = "",
+    val logoUrl: String = "",
+    val primaryColorHex: String = "#064E3B",
+    val accentColorHex: String = "#10B981",
+    val whatsappPhone: String = "",
+    val instagramUrl: String = "",
+    val facebookUrl: String = "",
+    val tiktokUrl: String = "",
+    val websiteUrl: String = "",
+    val address: String = "",
+    val timeZoneId: String = "America/Argentina/Buenos_Aires",
+    val hours: List<DayBusinessHours> = defaultBusinessHours(),
+    val paymentMethods: List<String> = listOf("Efectivo", "Transferencia"),
+    val reviewsUrl: String = "",
+    val featuredProducts: List<StoreFeaturedProduct> = emptyList(),
+    val kazitaBrandHidden: Boolean = false,
+    val active: Boolean = true,
+    val expiresAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun sanitized(targetStoreId: String = storeId): StorePublicProfile {
+        val cleanHex: (String, String) -> String = { raw, fallback ->
+            val t = raw.trim().uppercase(Locale.ROOT)
+            if (Regex("^#[0-9A-F]{6}$").matches(t)) t else fallback
+        }
+        val cleanTz = timeZoneId.trim().take(64).ifBlank { "America/Argentina/Buenos_Aires" }
+        val normalizedHours = hours
+            .filter { it.dayOfWeek in 1..7 }
+            .distinctBy { it.dayOfWeek }
+            .sortedBy { it.dayOfWeek }
+            .take(7)
+            .map { day ->
+                val validSlots = if (day.closed) {
+                    emptyList()
+                } else {
+                    day.slots.take(4).mapNotNull { slot ->
+                        val o = slot.open.trim()
+                        val c = slot.close.trim()
+                        if (TIME_HHMM_REGEX.matches(o) && TIME_HHMM_REGEX.matches(c)) DayScheduleSlot(o, c) else null
+                    }
+                }
+                day.copy(closed = day.closed || validSlots.isEmpty(), slots = validSlots)
+            }
+        return copy(
+            storeId = targetStoreId,
+            storeCode = storeCode.trim().uppercase(Locale.ROOT).filter { it.isLetterOrDigit() || it == '-' }.take(12),
+            previousCodes = previousCodes.map { it.trim().uppercase(Locale.ROOT).filter { c -> c.isLetterOrDigit() || c == '-' }.take(12) }
+                .filter { it.length >= 4 }
+                .distinct()
+                .take(5),
+            storeName = storeName.trim().take(80),
+            tagline = tagline.trim().take(STORE_CARD_TAGLINE_MAX),
+            logoUrl = sanitizeHttpsUrl(logoUrl),
+            primaryColorHex = cleanHex(primaryColorHex, "#064E3B"),
+            accentColorHex = cleanHex(accentColorHex, "#10B981"),
+            whatsappPhone = sanitizeWhatsappNumber(whatsappPhone).take(20),
+            instagramUrl = sanitizeHttpsUrl(instagramUrl),
+            facebookUrl = sanitizeHttpsUrl(facebookUrl),
+            tiktokUrl = sanitizeHttpsUrl(tiktokUrl),
+            websiteUrl = sanitizeHttpsUrl(websiteUrl),
+            address = address.trim().take(STORE_CARD_ADDRESS_MAX),
+            timeZoneId = cleanTz,
+            hours = normalizedHours.ifEmpty { defaultBusinessHours() },
+            paymentMethods = paymentMethods.map { it.trim().take(32) }.filter { it.isNotBlank() }.distinct().take(STORE_CARD_MAX_PAYMENT_METHODS),
+            reviewsUrl = sanitizeHttpsUrl(reviewsUrl),
+            featuredProducts = featuredProducts.take(STORE_CARD_MAX_FEATURED_PRODUCTS).map { fp ->
+                fp.copy(
+                    productId = fp.productId.trim().take(100),
+                    name = fp.name.trim().take(100),
+                    price = fp.price.coerceAtLeast(0.0),
+                    photoUrl = sanitizeHttpsUrl(fp.photoUrl)
+                )
+            }
+        )
+    }
+}
+
+private val TIME_HHMM_REGEX = Regex("""^([01]\d|2[0-3]):([0-5]\d)$""")
+
+private fun parseMinutesOfDay(hhmm: String): Int? {
+    val m = TIME_HHMM_REGEX.matchEntire(hhmm.trim()) ?: return null
+    val h = m.groupValues[1].toIntOrNull() ?: return null
+    val min = m.groupValues[2].toIntOrNull() ?: return null
+    return h * 60 + min
+}
+
+data class StoreOpenStatusResult(
+    val isOpen: Boolean,
+    val label: String
+)
+
+/**
+ * Calcula "Abierto ahora" / "Cerrado, abre..." usando la zona horaria guardada
+ * de la tienda, múltiples tramos por día y tramos que cruzan la medianoche (ej. 22:00 a 02:00).
+ */
+fun evaluateStoreOpenStatus(
+    hours: List<DayBusinessHours>,
+    timeZoneId: String,
+    nowMs: Long = System.currentTimeMillis()
+): StoreOpenStatusResult {
+    if (hours.isEmpty()) return StoreOpenStatusResult(false, "Horario no configurado")
+    val tz = runCatching {
+        val candidate = java.util.TimeZone.getTimeZone(timeZoneId.ifBlank { "America/Argentina/Buenos_Aires" })
+        if (candidate.id == "GMT" && !timeZoneId.equals("GMT", ignoreCase = true) && !timeZoneId.equals("UTC", ignoreCase = true)) {
+            java.util.TimeZone.getTimeZone("America/Argentina/Buenos_Aires")
+        } else candidate
+    }.getOrElse { java.util.TimeZone.getTimeZone("America/Argentina/Buenos_Aires") }
+
+    val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
+    val isoDayToday = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+        java.util.Calendar.MONDAY -> 1
+        java.util.Calendar.TUESDAY -> 2
+        java.util.Calendar.WEDNESDAY -> 3
+        java.util.Calendar.THURSDAY -> 4
+        java.util.Calendar.FRIDAY -> 5
+        java.util.Calendar.SATURDAY -> 6
+        else -> 7
+    }
+    val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    val byDay = hours.associateBy { it.dayOfWeek }
+
+    // 1) Check overnight slot started yesterday (e.g. 22:00 -> 02:00)
+    val prevIsoDay = if (isoDayToday == 1) 7 else isoDayToday - 1
+    byDay[prevIsoDay]?.takeIf { !it.closed }?.slots?.forEach { slot ->
+        val start = parseMinutesOfDay(slot.open) ?: return@forEach
+        val end = parseMinutesOfDay(slot.close) ?: return@forEach
+        if (end <= start && nowMin < end) {
+            return StoreOpenStatusResult(true, "Abierto ahora · cierra a las ${slot.close}")
+        }
+    }
+
+    // 2) Check today's slots (normal and overnight starting today)
+    byDay[isoDayToday]?.takeIf { !it.closed }?.slots?.forEach { slot ->
+        val start = parseMinutesOfDay(slot.open) ?: return@forEach
+        val end = parseMinutesOfDay(slot.close) ?: return@forEach
+        val openNow = if (end > start) {
+            nowMin in start until end
+        } else {
+            nowMin >= start
+        }
+        if (openNow) {
+            return StoreOpenStatusResult(true, "Abierto ahora · cierra a las ${slot.close}")
+        }
+    }
+
+    // 3) Find next opening slot (later today, tomorrow, or next days)
+    for (offset in 0..7) {
+        val targetDay = ((isoDayToday - 1 + offset) % 7) + 1
+        val dayCfg = byDay[targetDay]?.takeIf { !it.closed } ?: continue
+        val sortedStarts = dayCfg.slots
+            .mapNotNull { slot -> parseMinutesOfDay(slot.open)?.let { it to slot.open } }
+            .sortedBy { it.first }
+        val next = sortedStarts.firstOrNull { (startMin, _) -> offset > 0 || startMin > nowMin }
+        if (next != null) {
+            val whenLabel = when (offset) {
+                0 -> "hoy"
+                1 -> "mañana"
+                else -> "el ${DAY_OF_WEEK_LABELS_ES[targetDay].orEmpty().lowercase(Locale.ROOT)}"
+            }
+            return StoreOpenStatusResult(false, "Cerrado · abre $whenLabel a las ${next.second}")
+        }
+    }
+    return StoreOpenStatusResult(false, "Cerrado")
+}
+

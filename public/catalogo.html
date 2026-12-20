@@ -1383,6 +1383,19 @@
         return "¡Hola " + attendantName + "! 😊 Estuve viendo el catálogo de *" + cleanStore + "* y quería hacerte una consulta.";
       }
 
+      function buildWaitlistWhatsappMessage(item, qty, seller, storeName, storeCode) {
+        var attendantName = extractAttendantFirstName(seller);
+        var cleanStore = String(storeName || "Kazita").trim() || "Kazita";
+        var cleanStoreCode = String(storeCode || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+        var cleanItemName = String((item && item.name) || "Producto").trim() || "Producto";
+        var pid = String((item && item.id) || "").trim().replace(/[·|\s]/g, "");
+        var safeQty = Math.max(1, Math.min(999, Math.floor(Number(qty) || 1)));
+        var refLine = pid
+          ? "\nRef: K1W·" + (cleanStoreCode || "-") + "·" + pid + "×" + safeQty
+          : "";
+        return "¡Hola " + attendantName + "! 😊 Vi *" + cleanItemName + "* en el catálogo de *" + cleanStore + "* y figura sin stock. ¿Me avisás cuando llegue?" + refLine;
+      }
+
       function avatarColorFor(text) {
         var s = String(text || "K");
         var hash = 0;
@@ -1443,6 +1456,7 @@
         shortPromoBadgeLabel: shortPromoBadgeLabel,
         buildOrderWhatsappMessage: buildOrderWhatsappMessage,
         buildConsultWhatsappMessage: buildConsultWhatsappMessage,
+        buildWaitlistWhatsappMessage: buildWaitlistWhatsappMessage,
         extractAttendantFirstName: extractAttendantFirstName,
         extractStoreCodeFromLocation: extractStoreCodeFromLocation,
         buildCatalogQueryBody: buildCatalogQueryBody,
@@ -1855,7 +1869,7 @@
 
       function buildActionControlHtml(item, status) {
         if (status === "AGOTADO") {
-          return '<button type="button" class="add-btn" disabled>Agotado</button>';
+          return '<button type="button" class="add-btn" style="background:#0F766E;color:#fff;font-size:12.5px;" data-act="waitlist" data-id="' + escapeHtml(item.id) + '">🔔 Avisame cuando llegue</button>';
         }
         var qty = cart[item.id] || 0;
         if (qty <= 0) {
@@ -2035,6 +2049,19 @@
           var id = actBtn.getAttribute("data-id");
           if (act === "inc") updateCartQuantity(id, 1);
           else if (act === "dec") updateCartQuantity(id, -1);
+          else if (act === "waitlist") {
+            var targetWait = allItems.find(function (x) { return x.id === id; });
+            if (targetWait) {
+              var msgWait = buildWaitlistWhatsappMessage(
+                targetWait,
+                1,
+                activeSeller,
+                (activeStore && activeStore.name) || "Kazita",
+                (activeStore && activeStore.storeCode) || storeCode
+              );
+              openWhatsappOrShare(msgWait);
+            }
+          }
           return;
         }
         var openArea = ev.target.closest("[data-open-id]");

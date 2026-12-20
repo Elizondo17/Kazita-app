@@ -836,7 +836,7 @@ service cloud.firestore {
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw',
+               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw', 'targetRaw',
                'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr',
                'updatedAtMs', 'updatedAt'
              ]) &&
@@ -845,6 +845,7 @@ service cloud.firestore {
              data.formatRaw in ['A4', 'A5'] &&
              data.orientationRaw in ['VERTICAL', 'HORIZONTAL'] &&
              data.styleRaw in ['CLASICO', 'MODERNO', 'OSCURO'] &&
+             (!('targetRaw' in data) || data.targetRaw in ['CATALOGO', 'TARJETA']) &&
              data.showWhatsapp is bool &&
              data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
              data.customNote is string && data.customNote.size() <= 120 &&
@@ -1593,6 +1594,9 @@ service cloud.firestore {
         allow delete: if isSuper();
       }
 
+      // ==================== B. TARJETA DIGITAL PÚBLICA (public_profiles/{storeId}) ====================
+      // Nota: bloque match a nivel raíz declarado debajo de public_catalog.
+
       match /items/{productId} {
         // Solo lectura por compatibilidad de datos legados; escrituras por producto desactivadas.
         allow read: if true;
@@ -2189,6 +2193,67 @@ service cloud.firestore {
         allow delete: if docId == 'poster' && isSuper();
       }
 
+      // ==================== A. LISTA DE ESPERA ("AVISAME CUANDO LLEGUÉ") ====================
+      function isValidWaitlistDoc(data, storeId, entryId) {
+        return data.keys().hasAll([
+                 'id', 'storeId', 'productId', 'productNameSnapshot', 'clientId',
+                 'customerName', 'customerPhone', 'quantity', 'statusRaw', 'note',
+                 'createdAtMs', 'notifiedAtMs', 'updatedAtMs',
+                 'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAt', 'updatedAt'
+               ]) &&
+               data.keys().hasOnly([
+                 'id', 'storeId', 'productId', 'productNameSnapshot', 'clientId',
+                 'customerName', 'customerPhone', 'quantity', 'statusRaw', 'note',
+                 'createdAtMs', 'notifiedAtMs', 'updatedAtMs',
+                 'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAt', 'updatedAt'
+               ]) &&
+               data.id is string && data.id == entryId &&
+               data.storeId is string && data.storeId == storeId &&
+               data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 100 &&
+               data.productNameSnapshot is string && data.productNameSnapshot.size() >= 1 && data.productNameSnapshot.size() <= 120 &&
+               data.clientId is string && data.clientId.size() <= 120 &&
+               data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+               data.customerPhone is string && data.customerPhone.size() <= 30 &&
+               (data.customerPhone == '' || data.customerPhone.matches('^[0-9+()\\-\\s]{6,30}$')) &&
+               data.quantity is int && data.quantity >= 1 && data.quantity <= 999 &&
+               data.statusRaw in ['ESPERANDO', 'AVISADO', 'COMPRO', 'CANCELADO'] &&
+               data.note is string && data.note.size() <= 240 &&
+               data.createdAtMs is int && data.createdAtMs >= 0 &&
+               data.notifiedAtMs is int && data.notifiedAtMs >= 0 &&
+               data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+               data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+               isValidEmailKey(data.recordedByEmail) &&
+               data.recordedByName is string && data.recordedByName.size() <= 80 &&
+               data.createdAt is timestamp && data.createdAt <= request.time &&
+               data.updatedAt is timestamp && data.updatedAt <= request.time;
+      }
+
+      match /waitlist/{entryId} {
+        allow get, list: if isSuper() ||
+                            isActiveStoreManager(storeId) ||
+                            (isActiveStoreSellerList(storeId) && resource.data.recordedByEmail == authEmail());
+        allow create: if isValidId(entryId) &&
+                         (isSuper() || isActiveStoreTeamMember(storeId)) &&
+                         isValidWaitlistDoc(request.resource.data, storeId, entryId) &&
+                         request.resource.data.statusRaw == 'ESPERANDO' &&
+                         request.resource.data.recordedByUid == request.auth.uid &&
+                         request.resource.data.recordedByEmail == authEmail();
+        allow update: if isValidId(entryId) &&
+                         isValidWaitlistDoc(request.resource.data, storeId, entryId) &&
+                         request.resource.data.storeId == resource.data.storeId &&
+                         request.resource.data.productId == resource.data.productId &&
+                         request.resource.data.recordedByUid == resource.data.recordedByUid &&
+                         request.resource.data.recordedByEmail == resource.data.recordedByEmail &&
+                         request.resource.data.createdAtMs == resource.data.createdAtMs &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.diff(resource.data).affectedKeys()
+                           .hasOnly(['statusRaw', 'notifiedAtMs', 'updatedAtMs', 'updatedAt', 'note', 'quantity']) &&
+                         (isSuper() ||
+                          isActiveStoreManager(storeId) ||
+                          (isActiveStoreSellerList(storeId) && resource.data.recordedByEmail == authEmail()));
+        allow delete: if isValidId(entryId) && (isSuper() || isActiveStoreManager(storeId));
+      }
+
       // ==================== C. SALUD DE TIENDA (stats/summary) ====================
       function isValidDayStatsEntry(entry) {
         return entry is map &&
@@ -2704,6 +2769,70 @@ service cloud.firestore {
     }
 
     // ==================== FASE 4: AVISOS Y VERSIONES ====================
+    // ==================== B. TARJETA DIGITAL PÚBLICA (public_profiles/{storeId}) ====================
+    function isHttpsUrlOrEmpty(val) {
+      return val is string &&
+             val.size() <= 300 &&
+             (val == '' || val.matches('^https://[^\\s]+$'));
+    }
+
+    function isValidPublicProfileColor(val) {
+      return val is string && val.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidPublicProfileDoc(data, storeId) {
+      return data.keys().hasAll([
+               'storeId', 'storeCode', 'previousCodes', 'published', 'storeName', 'tagline',
+               'logoUrl', 'primaryColorHex', 'accentColorHex', 'whatsappPhone',
+               'instagramUrl', 'facebookUrl', 'tiktokUrl', 'websiteUrl',
+               'address', 'timeZoneId', 'hours', 'paymentMethods', 'reviewsUrl',
+               'featuredProducts', 'kazitaBrandHidden', 'active', 'expiresAtMs',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'storeId', 'storeCode', 'previousCodes', 'published', 'storeName', 'tagline',
+               'logoUrl', 'primaryColorHex', 'accentColorHex', 'whatsappPhone',
+               'instagramUrl', 'facebookUrl', 'tiktokUrl', 'websiteUrl',
+               'address', 'timeZoneId', 'hours', 'paymentMethods', 'reviewsUrl',
+               'featuredProducts', 'kazitaBrandHidden', 'active', 'expiresAtMs',
+               'updatedAtMs', 'updatedAt'
+             ]) &&
+             data.storeId is string && data.storeId == storeId &&
+             isValidStoreCode(data.storeCode) &&
+             isValidPreviousStoreCodes(data.previousCodes) &&
+             data.published is bool &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+             data.tagline is string && data.tagline.size() <= 160 &&
+             isHttpsUrlOrEmpty(data.logoUrl) &&
+             isValidPublicProfileColor(data.primaryColorHex) &&
+             isValidPublicProfileColor(data.accentColorHex) &&
+             data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
+             (data.whatsappPhone == '' || data.whatsappPhone.matches('^[0-9]{6,20}$')) &&
+             isHttpsUrlOrEmpty(data.instagramUrl) &&
+             isHttpsUrlOrEmpty(data.facebookUrl) &&
+             isHttpsUrlOrEmpty(data.tiktokUrl) &&
+             isHttpsUrlOrEmpty(data.websiteUrl) &&
+             data.address is string && data.address.size() <= 200 &&
+             data.timeZoneId is string && data.timeZoneId.size() >= 1 && data.timeZoneId.size() <= 64 &&
+             data.hours is list && data.hours.size() <= 7 &&
+             data.paymentMethods is list && data.paymentMethods.size() <= 10 &&
+             isHttpsUrlOrEmpty(data.reviewsUrl) &&
+             data.featuredProducts is list && data.featuredProducts.size() <= 6 &&
+             data.kazitaBrandHidden is bool &&
+             data.active is bool &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /public_profiles/{storeId} {
+      allow read: if true;
+      allow create, update: if isValidId(storeId) &&
+                               (isSuper() || isActiveStoreManager(storeId)) &&
+                               isValidPublicProfileDoc(request.resource.data, storeId);
+      allow delete: if isSuper() || (isValidId(storeId) && isActiveStoreManager(storeId));
+    }
+
     match /app_announcements/{announcementId} {
       allow get, list: if isSignedIn();
       allow create, update: if isSuper() &&

@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tarjeta digital — Kazita</title>
+  <style>
+    :root {
+      --primary: #064E3B;
+      --accent: #10B981;
+      --bg: #F3F6F4;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #E2E8F0;
+      --wa: #16A34A;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px 14px 36px;
+    }
+    .wrap {
+      max-width: 480px;
+      margin: 0 auto;
+    }
+    .card {
+      background: var(--surface);
+      border-radius: 24px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+    }
+    .hero {
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      color: #fff;
+      padding: 28px 22px 24px;
+      text-align: center;
+    }
+    .logo-wrap {
+      width: 92px;
+      height: 92px;
+      border-radius: 22px;
+      margin: 0 auto 14px;
+      background: rgba(255, 255, 255, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      border: 2px solid rgba(255, 255, 255, 0.45);
+      font-size: 38px;
+      font-weight: 800;
+    }
+    .logo-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.2;
+      font-weight: 800;
+    }
+    .tagline {
+      margin: 8px 0 0;
+      font-size: 14.5px;
+      opacity: 0.94;
+      line-height: 1.4;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 14px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      background: rgba(255, 255, 255, 0.2);
+      color: #fff;
+    }
+    .status-pill.open { background: #15803D; }
+    .status-pill.closed { background: rgba(15, 23, 42, 0.55); }
+    .body {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 50px;
+      padding: 12px 16px;
+      border-radius: 14px;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .btn-wa {
+      background: var(--wa);
+      color: #fff;
+      font-size: 16px;
+    }
+    .btn-catalog {
+      background: var(--primary);
+      color: #fff;
+    }
+    .btn-outline {
+      background: #fff;
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .social-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .section {
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: #F1F5F9;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .hours-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 13.5px;
+    }
+    .hour-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .hour-day { font-weight: 600; }
+    .hour-val { color: var(--muted); text-align: right; }
+    .featured-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .feat-card {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: #fff;
+      text-decoration: none;
+      color: inherit;
+      display: flex;
+      flex-direction: column;
+    }
+    .feat-img {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      background: #F1F5F9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      color: var(--muted);
+      font-size: 24px;
+      overflow: hidden;
+    }
+    .feat-img img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .feat-body {
+      padding: 8px 10px 10px;
+    }
+    .feat-name {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.25;
+      margin-bottom: 4px;
+    }
+    .feat-price {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--primary);
+    }
+    .state-box {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .footer {
+      text-align: center;
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div id="stateBox" class="card state-box">Cargando tarjeta de la tienda...</div>
+
+    <article id="profileCard" class="card hidden">
+      <header class="hero">
+        <div id="logoWrap" class="logo-wrap"></div>
+        <h1 id="storeNameEl"></h1>
+        <p id="taglineEl" class="tagline hidden"></p>
+        <div id="statusPill" class="status-pill hidden"></div>
+      </header>
+
+      <div class="body">
+        <a id="waBtn" class="btn btn-wa hidden" target="_blank" rel="noopener noreferrer">Escribinos por WhatsApp</a>
+        <a id="catalogBtn" class="btn btn-catalog">Ver catálogo completo</a>
+        <div id="socialRow" class="social-row hidden"></div>
+
+        <section id="addressSection" class="section hidden">
+          <h2 class="section-title">Dónde estamos</h2>
+          <p id="addressText" style="margin:0 0 10px;font-size:14px;line-height:1.4;"></p>
+          <a id="mapsBtn" class="btn btn-outline" target="_blank" rel="noopener noreferrer">Cómo llegar</a>
+        </section>
+
+        <section id="hoursSection" class="section hidden">
+          <h2 class="section-title">Horarios de atención</h2>
+          <div id="hoursList" class="hours-list"></div>
+        </section>
+
+        <section id="paymentsSection" class="section hidden">
+          <h2 class="section-title">Medios de pago</h2>
+          <div id="paymentsChips" class="chips"></div>
+        </section>
+
+        <section id="reviewsSection" class="section hidden">
+          <a id="reviewsBtn" class="btn btn-outline" target="_blank" rel="noopener noreferrer">Dejanos una reseña</a>
+        </section>
+
+        <section id="featuredSection" class="section hidden">
+          <h2 class="section-title">Productos destacados</h2>
+          <div id="featuredGrid" class="featured-grid"></div>
+        </section>
+
+        <button id="shareBtn" type="button" class="btn btn-outline">Compartir tarjeta</button>
+      </div>
+    </article>
+
+    <footer id="madeWithFooter" class="footer hidden">Hecho con Kazita</footer>
+  </main>
+
+  <script>
+    (function (root) {
+      "use strict";
+
+      var PROJECT_ID = "gen-lang-client-0791441970";
+      var DATABASE_ID = "ai-studio-android-kazita-d3b780b7-9680-4c9f-a355-0da21e62d983";
+      var FIRESTORE_BASE = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/" + DATABASE_ID + "/documents";
+      var DAY_LABELS = {
+        1: "Lunes", 2: "Martes", 3: "Miércoles", 4: "Jueves", 5: "Viernes", 6: "Sábado", 7: "Domingo"
+      };
+      var WEEKDAY_SHORT_TO_ISO = {
+        Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7
+      };
+      var HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+      function escapeText(raw) {
+        return String(raw == null ? "" : raw)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function isSafeHttpsUrl(raw) {
+        var str = String(raw || "").trim();
+        if (!str || str.length > 300) return false;
+        if (/[\s\u0000-\u001F]/.test(str)) return false;
+        if (!/^https:\/\//i.test(str)) return false;
+        try {
+          var parsed = new URL(str);
+          return parsed.protocol === "https:" && parsed.hostname.indexOf(".") > 0;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function safeColorHex(raw, fallback) {
+        var s = String(raw || "").trim().toUpperCase();
+        return /^#[0-9A-F]{6}$/.test(s) ? s : fallback;
+      }
+
+      function buildMapsSearchUrl(address) {
+        var clean = String(address || "").trim();
+        if (!clean) return "";
+        return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(clean);
+      }
+
+      function formatMoney(amount) {
+        var n = Math.round(Number(amount) || 0);
+        try {
+          return "$ " + n.toLocaleString("es-AR");
+        } catch (e) {
+          return "$ " + n;
+        }
+      }
+
+      function extractStoreCodeFromLocation(pathname, search) {
+        var qs = String(search || "");
+        var qMatch = qs.match(/[?&]tienda=([^&#]+)/i);
+        if (qMatch && qMatch[1]) {
+          var fromQuery = decodeURIComponent(qMatch[1]).trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
+          if (fromQuery) return fromQuery;
+        }
+        var cleanPath = String(pathname || "");
+        var match = cleanPath.match(/\/t\/([A-Za-z0-9-]{4,12})(?:\/|$)/);
+        if (match && match[1]) return match[1].toUpperCase();
+        return "";
+      }
+
+      function matchesProfileStoreCode(doc, rawCode) {
+        if (!doc || typeof doc !== "object") return false;
+        var target = String(rawCode || "").trim().toUpperCase();
+        if (!target) return false;
+        if (String(doc.storeCode || "").trim().toUpperCase() === target) return true;
+        if (Array.isArray(doc.previousCodes)) {
+          return doc.previousCodes.some(function (c) {
+            return String(c || "").trim().toUpperCase() === target;
+          });
+        }
+        return false;
+      }
+
+      function parseMinutesOfDay(hhmm) {
+        var m = String(hhmm || "").trim().match(HHMM_RE);
+        if (!m) return null;
+        return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      }
+
+      function getZonedDayAndMinutes(epochMs, timeZoneId) {
+        var safeTz = String(timeZoneId || "").trim() || "America/Argentina/Buenos_Aires";
+        var dtf;
+        try {
+          dtf = new Intl.DateTimeFormat("en-US", {
+            timeZone: safeTz,
+            weekday: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23"
+          });
+        } catch (e) {
+          dtf = new Intl.DateTimeFormat("en-US", {
+            timeZone: "America/Argentina/Buenos_Aires",
+            weekday: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23"
+          });
+        }
+        var parts = dtf.formatToParts(new Date(epochMs));
+        var map = {};
+        parts.forEach(function (p) { map[p.type] = p.value; });
+        var isoDay = WEEKDAY_SHORT_TO_ISO[map.weekday] || 1;
+        var h = parseInt(map.hour, 10) % 24;
+        var min = parseInt(map.minute, 10);
+        return { isoDay: isoDay, minutes: h * 60 + min };
+      }
+
+      /**
+       * Calcula si la tienda está abierta usando la zona horaria guardada,
+       * múltiples tramos por día y tramos que cruzan la medianoche (ej. 22:00 -> 02:00).
+       */
+      function evaluateOpenStatus(hours, timeZoneId, nowEpochMs) {
+        if (!Array.isArray(hours) || hours.length === 0) {
+          return { isOpen: false, label: "Horario no configurado" };
+        }
+        var now = typeof nowEpochMs === "number" ? nowEpochMs : Date.now();
+        var z = getZonedDayAndMinutes(now, timeZoneId);
+        var byDay = {};
+        hours.forEach(function (d) {
+          if (d && typeof d.dayOfWeek === "number") byDay[d.dayOfWeek] = d;
+        });
+
+        // 1) Tramo que empezó ayer y cruza medianoche
+        var prevDay = z.isoDay === 1 ? 7 : z.isoDay - 1;
+        var prevCfg = byDay[prevDay];
+        if (prevCfg && !prevCfg.closed && Array.isArray(prevCfg.slots)) {
+          for (var i = 0; i < prevCfg.slots.length; i++) {
+            var ps = prevCfg.slots[i];
+            var pStart = parseMinutesOfDay(ps.open);
+            var pEnd = parseMinutesOfDay(ps.close);
+            if (pStart !== null && pEnd !== null && pEnd <= pStart && z.minutes < pEnd) {
+              return { isOpen: true, label: "Abierto ahora · cierra a las " + ps.close };
+            }
+          }
+        }
+
+        // 2) Tramos de hoy (normales y nocturnos)
+        var todayCfg = byDay[z.isoDay];
+        if (todayCfg && !todayCfg.closed && Array.isArray(todayCfg.slots)) {
+          for (var j = 0; j < todayCfg.slots.length; j++) {
+            var ts = todayCfg.slots[j];
+            var tStart = parseMinutesOfDay(ts.open);
+            var tEnd = parseMinutesOfDay(ts.close);
+            if (tStart === null || tEnd === null) continue;
+            var openNow = tEnd > tStart
+              ? (z.minutes >= tStart && z.minutes < tEnd)
+              : (z.minutes >= tStart);
+            if (openNow) {
+              return { isOpen: true, label: "Abierto ahora · cierra a las " + ts.close };
+            }
+          }
+        }
+
+        // 3) Próxima apertura
+        for (var offset = 0; offset <= 7; offset++) {
+          var targetDay = ((z.isoDay - 1 + offset) % 7) + 1;
+          var cfg = byDay[targetDay];
+          if (!cfg || cfg.closed || !Array.isArray(cfg.slots)) continue;
+          var starts = cfg.slots
+            .map(function (s) {
+              var m = parseMinutesOfDay(s && s.open);
+              return m === null ? null : { min: m, text: s.open };
+            })
+            .filter(Boolean)
+            .sort(function (a, b) { return a.min - b.min; });
+          var next = starts.find(function (s) { return offset > 0 || s.min > z.minutes; });
+          if (next) {
+            var whenLabel = offset === 0 ? "hoy" : (offset === 1 ? "mañana" : "el " + String(DAY_LABELS[targetDay] || "").toLowerCase());
+            return { isOpen: false, label: "Cerrado · abre " + whenLabel + " a las " + next.text };
+          }
+        }
+        return { isOpen: false, label: "Cerrado" };
+      }
+
+      function buildProfileQueryBody(fieldPath, op, value) {
+        return {
+          structuredQuery: {
+            from: [{ collectionId: "public_profiles" }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: fieldPath },
+                op: op,
+                value: { stringValue: value }
+              }
+            },
+            limit: 1
+          }
+        };
+      }
+
+      var Helpers = {
+        escapeText: escapeText,
+        isSafeHttpsUrl: isSafeHttpsUrl,
+        safeColorHex: safeColorHex,
+        buildMapsSearchUrl: buildMapsSearchUrl,
+        extractStoreCodeFromLocation: extractStoreCodeFromLocation,
+        matchesProfileStoreCode: matchesProfileStoreCode,
+        evaluateOpenStatus: evaluateOpenStatus,
+        buildProfileQueryBody: buildProfileQueryBody
+      };
+
+      if (typeof module !== "undefined" && module.exports) {
+        module.exports = Helpers;
+        return;
+      }
+
+      function decodeValue(v) {
+        if (!v || typeof v !== "object") return null;
+        if ("stringValue" in v) return v.stringValue;
+        if ("booleanValue" in v) return v.booleanValue;
+        if ("integerValue" in v) return parseInt(v.integerValue, 10);
+        if ("doubleValue" in v) return Number(v.doubleValue);
+        if ("arrayValue" in v) {
+          var arr = v.arrayValue.values || [];
+          return arr.map(decodeValue);
+        }
+        if ("mapValue" in v) {
+          var fields = v.mapValue.fields || {};
+          var out = {};
+          Object.keys(fields).forEach(function (k) { out[k] = decodeValue(fields[k]); });
+          return out;
+        }
+        return null;
+      }
+
+      function decodeDoc(doc) {
+        var fields = (doc && doc.fields) || {};
+        var out = {};
+        Object.keys(fields).forEach(function (k) { out[k] = decodeValue(fields[k]); });
+        return out;
+      }
+
+      function showUnavailable(msg) {
+        var stateBox = document.getElementById("stateBox");
+        var card = document.getElementById("profileCard");
+        if (card) card.classList.add("hidden");
+        if (stateBox) {
+          stateBox.classList.remove("hidden");
+          stateBox.textContent = msg;
+        }
+      }
+
+      function renderProfile(p) {
+        var isExpired = Number(p.expiresAtMs || 0) > 0 && Date.now() > Number(p.expiresAtMs);
+        if (!p.published || p.active === false || isExpired) {
+          showUnavailable("Esta tarjeta no está disponible en este momento.");
+          return;
+        }
+        var primary = safeColorHex(p.primaryColorHex, "#064E3B");
+        var accent = safeColorHex(p.accentColorHex, "#10B981");
+        document.documentElement.style.setProperty("--primary", primary);
+        document.documentElement.style.setProperty("--accent", accent);
+
+        var name = String(p.storeName || "Tienda").trim() || "Tienda";
+        document.title = name + " — Tarjeta digital";
+        document.getElementById("storeNameEl").textContent = name;
+
+        var logoWrap = document.getElementById("logoWrap");
+        logoWrap.textContent = "";
+        if (isSafeHttpsUrl(p.logoUrl)) {
+          var logoImg = document.createElement("img");
+          logoImg.src = p.logoUrl;
+          logoImg.alt = name;
+          logoWrap.appendChild(logoImg);
+        } else {
+          logoWrap.textContent = name.charAt(0).toUpperCase();
+        }
+
+        var taglineEl = document.getElementById("taglineEl");
+        var tagline = String(p.tagline || "").trim().slice(0, 160);
+        if (tagline) {
+          taglineEl.textContent = tagline;
+          taglineEl.classList.remove("hidden");
+        } else {
+          taglineEl.classList.add("hidden");
+        }
+
+        var statusPill = document.getElementById("statusPill");
+        if (Array.isArray(p.hours) && p.hours.length > 0) {
+          var st = evaluateOpenStatus(p.hours, p.timeZoneId, Date.now());
+          statusPill.textContent = st.label;
+          statusPill.classList.remove("hidden", "open", "closed");
+          statusPill.classList.add(st.isOpen ? "open" : "closed");
+        } else {
+          statusPill.classList.add("hidden");
+        }
+
+        var waBtn = document.getElementById("waBtn");
+        var waDigits = String(p.whatsappPhone || "").replace(/\D/g, "");
+        if (waDigits.length >= 6) {
+          waBtn.href = "https://wa.me/" + waDigits + "?text=" + encodeURIComponent("¡Hola! Vi la tarjeta digital de " + name + " y quería hacerte una consulta.");
+          waBtn.classList.remove("hidden");
+        } else {
+          waBtn.classList.add("hidden");
+        }
+
+        var code = String(p.storeCode || "").trim().toUpperCase();
+        var catalogBtn = document.getElementById("catalogBtn");
+        var baseOrigin = root.location.origin;
+        var prefixPath = root.location.pathname.indexOf("/Kazita-app/") === 0 ? "/Kazita-app" : "";
+        catalogBtn.href = baseOrigin + prefixPath + "/c/" + encodeURIComponent(code);
+
+        var socialRow = document.getElementById("socialRow");
+        socialRow.textContent = "";
+        var socials = [
+          { label: "Instagram", url: p.instagramUrl },
+          { label: "Facebook", url: p.facebookUrl },
+          { label: "TikTok", url: p.tiktokUrl },
+          { label: "Sitio web", url: p.websiteUrl }
+        ].filter(function (s) { return isSafeHttpsUrl(s.url); });
+        if (socials.length > 0) {
+          socials.forEach(function (s) {
+            var a = document.createElement("a");
+            a.className = "btn btn-outline";
+            a.href = s.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = s.label;
+            socialRow.appendChild(a);
+          });
+          socialRow.classList.remove("hidden");
+        } else {
+          socialRow.classList.add("hidden");
+        }
+
+        var addrSection = document.getElementById("addressSection");
+        var address = String(p.address || "").trim().slice(0, 200);
+        if (address) {
+          document.getElementById("addressText").textContent = address;
+          document.getElementById("mapsBtn").href = buildMapsSearchUrl(address);
+          addrSection.classList.remove("hidden");
+        } else {
+          addrSection.classList.add("hidden");
+        }
+
+        var hoursSection = document.getElementById("hoursSection");
+        var hoursList = document.getElementById("hoursList");
+        hoursList.textContent = "";
+        if (Array.isArray(p.hours) && p.hours.length > 0) {
+          p.hours.slice().sort(function (a, b) { return (a.dayOfWeek || 0) - (b.dayOfWeek || 0); }).forEach(function (d) {
+            var row = document.createElement("div");
+            row.className = "hour-row";
+            var dayEl = document.createElement("span");
+            dayEl.className = "hour-day";
+            dayEl.textContent = DAY_LABELS[d.dayOfWeek] || "";
+            var valEl = document.createElement("span");
+            valEl.className = "hour-val";
+            if (d.closed || !Array.isArray(d.slots) || d.slots.length === 0) {
+              valEl.textContent = "Cerrado";
+            } else {
+              valEl.textContent = d.slots.map(function (s) { return s.open + " a " + s.close; }).join(" · ");
+            }
+            row.appendChild(dayEl);
+            row.appendChild(valEl);
+            hoursList.appendChild(row);
+          });
+          hoursSection.classList.remove("hidden");
+        } else {
+          hoursSection.classList.add("hidden");
+        }
+
+        var paymentsSection = document.getElementById("paymentsSection");
+        var paymentsChips = document.getElementById("paymentsChips");
+        paymentsChips.textContent = "";
+        var methods = Array.isArray(p.paymentMethods) ? p.paymentMethods.slice(0, 10) : [];
+        if (methods.length > 0) {
+          methods.forEach(function (m) {
+            var span = document.createElement("span");
+            span.className = "chip";
+            span.textContent = String(m || "").trim();
+            paymentsChips.appendChild(span);
+          });
+          paymentsSection.classList.remove("hidden");
+        } else {
+          paymentsSection.classList.add("hidden");
+        }
+
+        var reviewsSection = document.getElementById("reviewsSection");
+        if (isSafeHttpsUrl(p.reviewsUrl)) {
+          document.getElementById("reviewsBtn").href = p.reviewsUrl;
+          reviewsSection.classList.remove("hidden");
+        } else {
+          reviewsSection.classList.add("hidden");
+        }
+
+        var featuredSection = document.getElementById("featuredSection");
+        var featuredGrid = document.getElementById("featuredGrid");
+        featuredGrid.textContent = "";
+        var featured = Array.isArray(p.featuredProducts) ? p.featuredProducts.slice(0, 6) : [];
+        if (featured.length > 0) {
+          featured.forEach(function (item) {
+            var link = document.createElement("a");
+            link.className = "feat-card";
+            link.href = catalogBtn.href;
+            var imgBox = document.createElement("div");
+            imgBox.className = "feat-img";
+            if (isSafeHttpsUrl(item.photoUrl)) {
+              var im = document.createElement("img");
+              im.src = item.photoUrl;
+              im.alt = String(item.name || "Producto");
+              im.loading = "lazy";
+              imgBox.appendChild(im);
+            } else {
+              imgBox.textContent = String(item.name || "K").charAt(0).toUpperCase();
+            }
+            var body = document.createElement("div");
+            body.className = "feat-body";
+            var nm = document.createElement("div");
+            nm.className = "feat-name";
+            nm.textContent = String(item.name || "Producto");
+            var pr = document.createElement("div");
+            pr.className = "feat-price";
+            pr.textContent = formatMoney(item.price);
+            body.appendChild(nm);
+            body.appendChild(pr);
+            link.appendChild(imgBox);
+            link.appendChild(body);
+            featuredGrid.appendChild(link);
+          });
+          featuredSection.classList.remove("hidden");
+        } else {
+          featuredSection.classList.add("hidden");
+        }
+
+        var shareBtn = document.getElementById("shareBtn");
+        shareBtn.onclick = function () {
+          var url = baseOrigin + prefixPath + "/t/" + encodeURIComponent(code);
+          if (navigator.share) {
+            navigator.share({ title: name, text: tagline || name, url: url }).catch(function () {});
+          } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(function () {
+              shareBtn.textContent = "¡Enlace copiado!";
+              setTimeout(function () { shareBtn.textContent = "Compartir tarjeta"; }, 2000);
+            }).catch(function () {});
+          }
+        };
+
+        var footer = document.getElementById("madeWithFooter");
+        if (p.kazitaBrandHidden === true) {
+          footer.classList.add("hidden");
+        } else {
+          footer.classList.remove("hidden");
+        }
+
+        document.getElementById("stateBox").classList.add("hidden");
+        document.getElementById("profileCard").classList.remove("hidden");
+      }
+
+      function runProfileQuery(body) {
+        return fetch(FIRESTORE_BASE + ":runQuery", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        })
+          .then(function (r) {
+            if (!r.ok) throw new Error("HTTP_" + r.status);
+            return r.json();
+          })
+          .then(function (rows) {
+            if (!Array.isArray(rows)) throw new Error("INVALID_RESPONSE");
+            return rows.find(function (x) { return x && x.document; }) || null;
+          });
+      }
+
+      var storeCode = extractStoreCodeFromLocation(root.location.pathname, root.location.search);
+      if (!storeCode) {
+        showUnavailable("Falta el código de la tienda en el enlace.");
+        return;
+      }
+
+      runProfileQuery(buildProfileQueryBody("storeCode", "EQUAL", storeCode))
+        .then(function (first) {
+          if (first) return first;
+          return runProfileQuery(buildProfileQueryBody("previousCodes", "ARRAY_CONTAINS", storeCode));
+        })
+        .then(function (row) {
+          if (!row) {
+            showUnavailable("Esta tienda todavía no publicó su tarjeta digital.");
+            return;
+          }
+          renderProfile(decodeDoc(row.document));
+        })
+        .catch(function () {
+          showUnavailable("No pudimos cargar la tarjeta en este momento. Probá en unos segundos.");
+        });
+    })(typeof window !== "undefined" ? window : globalThis);
+  </script>
+</body>
+</html>
