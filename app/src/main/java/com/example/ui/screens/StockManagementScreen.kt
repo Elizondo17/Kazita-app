@@ -871,7 +871,7 @@ fun StockManagementScreen(
             initial = editingProduct,
             callerIsOwner = callerIsOwner,
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer, description ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -887,7 +887,8 @@ fun StockManagementScreen(
                     allowPreOrderWithoutStock = allowPreOrder,
                     preOrderDepositAmount = preOrderDepositAmount,
                     commission = commission,
-                    offer = offer
+                    offer = offer,
+                    description = description
                 )
                 if (ok) showProductDialog = false
             }
@@ -1515,6 +1516,15 @@ private fun QuickProductEditSheetContent(
             fontWeight = FontWeight.ExtraBold,
             fontSize = 18.sp
         )
+        if (product.description.isNotBlank()) {
+            Text(
+                text = product.description,
+                color = brand.textMuted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.testTag("quick_edit_description_text")
+            )
+        }
         Text(
             text = stringResource(R.string.stock_quick_edit_title),
             color = brand.textMuted,

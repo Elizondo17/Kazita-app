@@ -56,6 +56,7 @@ import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
+import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
 import com.example.data.model.MemberInviteWhatsappPayload
 import com.example.data.model.PendingCleanupState
@@ -6100,7 +6101,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         allowPreOrderWithoutStock: Boolean = false,
         preOrderDepositAmount: Double = 0.0,
         commission: SellerCommission? = null,
-        offer: ProductOffer? = null
+        offer: ProductOffer? = null,
+        description: String = ""
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
@@ -6144,6 +6146,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             storeId = store.id,
             name = cleanName,
             category = category.trim().ifBlank { "General" },
+            description = description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
             photoUrl = photoUrl.trim().take(600),
             detectedColors = cleanColors,
             stock = safeStock,
@@ -6432,7 +6435,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             allowPreOrderWithoutStock = allowPreOrderWithoutStock,
             preOrderDepositAmount = existing.preOrderDepositAmount,
             commission = existing.commission,
-            offer = offer
+            offer = offer,
+            description = existing.description
         )
     }
 
@@ -8259,6 +8263,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         id = prod.id,
                         name = prod.name.trim().ifBlank { "Producto" }.take(80),
                         category = prod.category.trim().ifBlank { "General" }.take(40),
+                        description = prod.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                         photoUrl = publicHttps,
                         salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
                         stock = prod.stock.coerceAtLeast(0),

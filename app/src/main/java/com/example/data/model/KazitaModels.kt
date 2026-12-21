@@ -520,10 +520,13 @@ data class PublicPhotoRef(
         get() = pack.isNotBlank() && key.isNotBlank() && v.isNotBlank()
 }
 
+const val MAX_PRODUCT_DESCRIPTION_CHARS = 300
+
 data class PublicCatalogSnapshotItem(
     val id: String = "",
     val name: String = "",
     val category: String = "General",
+    val description: String = "",
     val photoUrl: String = "",
     val photoRef: PublicPhotoRef? = null,
     val lqip: String = "",
@@ -608,6 +611,7 @@ data class KazitaProduct(
     val storeId: String = "",
     val name: String = "",
     val category: String = "General",
+    val description: String = "",
     val photoUrl: String = "",
     val detectedColors: List<String> = emptyList(),
     val stock: Int = 0,
@@ -3994,6 +3998,7 @@ fun countUnpublishedCatalogChanges(
                 kotlin.math.abs(eff.effectivePrice - snapItem.salePrice) > 0.01 ||
                 prod.stock.coerceAtLeast(0) != snapItem.stock ||
                 prod.name.trim().take(80) != snapItem.name.trim() ||
+                prod.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS) != snapItem.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS) ||
                 prod.allowPreOrderWithoutStock != snapItem.allowPreOrderWithoutStock
         }
     }

@@ -5812,6 +5812,40 @@ class KazitaAppTest {
             com.example.util.CatalogPhotoPlanner.countUnpublishedCatalogPhotos(allProds, snapWithSome)
         )
     }
+
+    @Test
+    fun productDescription_defaultsAndDetectsUnpublishedChange() {
+        assertEquals(300, com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS)
+        val prodNoDesc = KazitaProduct(id = "p1", storeId = "s1", name = "Mate", salePrice = 8000.0, stock = 4, updatedAtMs = 100L)
+        val snapNoDesc = com.example.data.model.PublicCatalogSnapshot(
+            storeId = "s1",
+            storeCode = "S1CODE",
+            name = "Tienda",
+            updatedAtMs = 200L,
+            items = listOf(
+                com.example.data.model.PublicCatalogSnapshotItem(id = "p1", name = "Mate", salePrice = 8000.0, stock = 4)
+            )
+        )
+        assertEquals("", prodNoDesc.description)
+        assertEquals(0, com.example.data.model.countUnpublishedCatalogChanges(listOf(prodNoDesc), snapNoDesc, nowMs = 300L))
+
+        val prodWithDesc = prodNoDesc.copy(description = "Algarrobo curado con virola de acero")
+        assertEquals(1, com.example.data.model.countUnpublishedCatalogChanges(listOf(prodWithDesc), snapNoDesc, nowMs = 300L))
+
+        val longDesc = "a".repeat(350)
+        val snapTruncated = snapNoDesc.copy(
+            items = listOf(
+                com.example.data.model.PublicCatalogSnapshotItem(
+                    id = "p1",
+                    name = "Mate",
+                    description = longDesc.take(300),
+                    salePrice = 8000.0,
+                    stock = 4
+                )
+            )
+        )
+        assertEquals(0, com.example.data.model.countUnpublishedCatalogChanges(listOf(prodNoDesc.copy(description = longDesc)), snapTruncated, nowMs = 300L))
+    }
 }
 
 

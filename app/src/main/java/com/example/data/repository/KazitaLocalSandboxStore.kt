@@ -23,6 +23,7 @@ import com.example.data.model.DEFAULT_STORE_PLANS
 import com.example.data.model.DiscountCode
 import com.example.data.model.DiscountCodeType
 import com.example.data.model.DiscountScopeType
+import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.KazitaExchangeLine
 import com.example.data.model.KazitaExpense
@@ -479,6 +480,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("storeId", p.storeId)
                     put("name", p.name)
                     put("category", p.category)
+                    put("description", p.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS))
                     put("photoUrl", p.photoUrl)
                     put("detectedColors", JSONArray(p.detectedColors))
                     put("stock", p.stock)
@@ -1040,6 +1042,7 @@ class KazitaLocalSandboxStore(context: Context) {
                 storeId = o.getString("storeId"),
                 name = o.getString("name"),
                 category = o.optString("category", "General"),
+                description = o.optString("description", "").trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                 photoUrl = o.optString("photoUrl", ""),
                 detectedColors = readStringList(o.optJSONArray("detectedColors")),
                 stock = loadedStock,

@@ -93,6 +93,7 @@ import com.example.data.model.CommissionType
 import com.example.data.model.ImportRowAction
 import com.example.data.model.ImportRowSeverity
 import com.example.data.model.KazitaProduct
+import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
 import com.example.data.model.ProductImportField
 import com.example.data.model.ProductImportMode
 import com.example.data.model.ProductImportRowPreview
@@ -136,7 +137,8 @@ fun ProductEditorDialog(
         allowPreOrderWithoutStock: Boolean,
         preOrderDepositAmount: Double,
         commission: SellerCommission,
-        offer: ProductOffer?
+        offer: ProductOffer?,
+        description: String
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -146,6 +148,9 @@ fun ProductEditorDialog(
 
     var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name ?: "") }
     var category by rememberSaveable(initial?.id) { mutableStateOf(initial?.category ?: "General") }
+    var description by rememberSaveable(initial?.id) {
+        mutableStateOf(initial?.description.orEmpty().take(MAX_PRODUCT_DESCRIPTION_CHARS))
+    }
     var stockText by rememberSaveable(initial?.id) { mutableStateOf((initial?.stock ?: 10).toString()) }
     var minStockText by rememberSaveable(initial?.id) { mutableStateOf((initial?.minStock ?: 3).toString()) }
     var salePriceText by rememberSaveable(initial?.id) { mutableStateOf(initial?.salePrice?.toInt()?.toString() ?: "") }
@@ -259,7 +264,8 @@ fun ProductEditorDialog(
                         allowPreOrder,
                         preOrderDepositText.toDoubleOrNull() ?: 0.0,
                         builtCommission,
-                        if (offerEnabled) builtOfferCandidate else null
+                        if (offerEnabled) builtOfferCandidate else null,
+                        description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS)
                     )
                 },
                 enabled = isOfferValidOrDisabled,
@@ -465,6 +471,38 @@ fun ProductEditorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .bringIntoViewOnFocus()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it.take(MAX_PRODUCT_DESCRIPTION_CHARS) },
+                    label = { Text(stringResource(R.string.product_description_label)) },
+                    supportingText = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.product_description_helper),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = stringResource(R.string.product_description_counter, description.length),
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Default
+                    ),
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                        .testTag("product_description_input")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(

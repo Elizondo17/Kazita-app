@@ -48,6 +48,10 @@ jobs:
             echo "::error::Falta ./public/catalogo.html (catálogo público). No se puede publicar un sitio incompleto." >&2
             exit 1
           fi
+          if [ ! -f "./public/404.html" ]; then
+            echo "::error::Falta ./public/404.html (redirección de /c/ y /t/ en GitHub Pages). No se puede publicar un sitio incompleto." >&2
+            exit 1
+          fi
           git fetch --tags --force >/dev/null 2>&1 || true
           touch ./public/.nojekyll
           SHORT_SHA="${GITHUB_SHA::7}"
@@ -335,6 +339,8 @@ jobs:
           check_http_ok "${BASE_URL}catalogo.html" "catalogo.html"
           check_http_ok "${BASE_URL}version.json" "version.json"
           check_http_ok "${CATALOG_URL}" "Catálogo (/catalogo)"
+          REDIRECT_CODE=$(curl -sS -I -o /dev/null -w "%{http_code}" "${BASE_URL}404.html" || echo "000")
+          echo "Redirección /c/ y /t/ (${BASE_URL}404.html) -> HTTP ${REDIRECT_CODE}"
 
           APK_CODE=$(curl -sS -I -o /dev/null -w "%{http_code}" "${APK_URL}" || echo "000")
           echo "APK directa Releases (${APK_URL}) -> HTTP ${APK_CODE}"

@@ -6670,6 +6670,94 @@ test("41. public_photos packs allow public read, manager-only writes, enforce 12
   await assertSucceeds(packRef(ownerDb).delete());
 });
 
+test("42. Optional product description (<= 300 chars) stays backwards compatible in products and public_catalog", async () => {
+  const storeId = "store_desc_test";
+  const ownerEmail = "owner.desc@gmail.com";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc({
+      id: storeId,
+      name: "Tienda Desc",
+      storeCode: "DESCP1",
+      ownerEmail,
+      ownerUid: "uid-desc-owner",
+      ownerEmails: [ownerEmail],
+      adminEmails: [],
+      sellerEmails: [],
+      memberEmails: [ownerEmail],
+      currentOwnersCount: 1,
+      currentAdminsCount: 0,
+      currentSellersCount: 0,
+      maxSellers: 5,
+      maxAdmins: 2,
+    }));
+    await db.collection("stores").doc(storeId).collection("members").doc("m_owner").set({
+      id: "m_owner", storeId, uid: "uid-desc-owner", email: ownerEmail, displayName: "Dueño", roleRaw: "OWNER", active: true, updatedAt: pastDate(10),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-desc-owner", { email: ownerEmail, email_verified: true }).firestore();
+  const baseProduct = (overrides = {}) => ({
+    storeId,
+    name: "Termo Acero",
+    category: "Bazar",
+    photoUrl: "",
+    detectedColors: [],
+    stock: 10,
+    inStock: true,
+    minStock: 2,
+    salePrice: 35000,
+    commission: { type: "FIXED", value: 0, enabled: false },
+    fixedSellerProfit: 0,
+    visible: true,
+    allowPreOrderWithoutStock: false,
+    lowStockAlertSent: false,
+    active: true,
+    updatedAtMs: Date.now() - 100,
+    createdAt: pastDate(1),
+    updatedAt: pastDate(1),
+    ...overrides,
+  });
+
+  const prodRef = (id) => ownerDb.collection("stores").doc(storeId).collection("products").doc(id);
+  await assertSucceeds(prodRef("p_no_desc").set(baseProduct()));
+  await assertSucceeds(prodRef("p_ok_desc").set(baseProduct({ description: "Doble pared térmica 1 litro. ".repeat(10).trim() })));
+  await assertSucceeds(prodRef("p_exact_300").set(baseProduct({ description: "a".repeat(300) })));
+  await assertFails(prodRef("p_too_long").set(baseProduct({ description: "a".repeat(301) })));
+  await assertFails(prodRef("p_bad_type").set(baseProduct({ description: 12345 })));
+
+  const makeCatalog = (itemOverrides = {}) => ({
+    storeId,
+    storeCode: "DESCP1",
+    name: "Tienda Desc",
+    active: true,
+    expiresAtMs: futureMs(30),
+    ownerWhatsapp: "5491155551234",
+    publicSellers: {},
+    items: [
+      {
+        id: "p_1",
+        name: "Termo Acero",
+        category: "Bazar",
+        photoUrl: "",
+        salePrice: 35000,
+        stock: 10,
+        availabilityStatus: "DISPONIBLE",
+        ...itemOverrides,
+      },
+    ],
+    updatedAtMs: Date.now() - 100,
+    updatedAt: pastDate(1),
+  });
+
+  const pubRef = ownerDb.collection("public_catalog").doc(storeId);
+  await assertSucceeds(pubRef.set(makeCatalog()));
+  await assertSucceeds(pubRef.set(makeCatalog({ description: "b".repeat(300) })));
+  await assertFails(pubRef.set(makeCatalog({ description: "b".repeat(301) })));
+  await assertFails(pubRef.set(makeCatalog({ description: ["no"] })));
+});
+
 
 
 

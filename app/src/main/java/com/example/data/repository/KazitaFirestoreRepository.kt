@@ -53,6 +53,7 @@ import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaTeamNotification
 import com.example.data.model.MAX_BULK_STORE_BATCH_OPS
 import com.example.data.model.MAX_DELETE_BATCH_OPS
+import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
 import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
 import com.example.data.model.MAX_PREVIOUS_STORE_CODES
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
@@ -752,6 +753,7 @@ class KazitaFirestoreRepository(context: Context) {
             storeId = doc.getString("storeId") ?: storeId,
             name = doc.getString("name") ?: "",
             category = doc.getString("category") ?: "General",
+            description = doc.getString("description")?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
             photoUrl = doc.getString("photoUrl") ?: "",
             detectedColors = colors,
             stock = resolvedStock,
@@ -3157,6 +3159,10 @@ class KazitaFirestoreRepository(context: Context) {
             "visible" to item.visible,
             "allowPreOrderWithoutStock" to item.allowPreOrderWithoutStock
         )
+        val cleanDesc = item.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS)
+        if (cleanDesc.isNotEmpty()) {
+            m["description"] = cleanDesc
+        }
         val ref = item.photoRef
         if (ref != null && ref.isValid) {
             m["photoRef"] = mapOf(
@@ -3383,6 +3389,7 @@ class KazitaFirestoreRepository(context: Context) {
                     id = product.id,
                     name = product.name.trim().ifBlank { "Producto" }.take(80),
                     category = product.category.trim().take(40),
+                    description = product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                     photoUrl = publicHttps,
                     photoRef = ref,
                     lqip = lqip,
@@ -3429,6 +3436,12 @@ class KazitaFirestoreRepository(context: Context) {
         if (estimatedBytes > MAX_PUBLIC_CATALOG_SAFE_BYTES) {
             photosStripped = true
             workingItems = workingItems.map { it.copy(photoUrl = "", lqip = "") }
+            payload = buildPayloadWith(workingItems)
+            estimatedBytes = estimateFirestorePayloadBytes(payload)
+        }
+
+        if (estimatedBytes > MAX_PUBLIC_CATALOG_SAFE_BYTES) {
+            workingItems = workingItems.map { it.copy(description = "") }
             payload = buildPayloadWith(workingItems)
             estimatedBytes = estimateFirestorePayloadBytes(payload)
         }
@@ -3755,6 +3768,7 @@ class KazitaFirestoreRepository(context: Context) {
                         id = id,
                         name = name,
                         category = m["category"]?.toString()?.ifBlank { "General" } ?: "General",
+                        description = m["description"]?.toString()?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
                         photoUrl = m["photoUrl"]?.toString().orEmpty(),
                         photoRef = parsedPhotoRef,
                         lqip = m["lqip"]?.toString().orEmpty(),
@@ -3788,6 +3802,7 @@ class KazitaFirestoreRepository(context: Context) {
                         id = doc.id,
                         name = name,
                         category = doc.getString("category")?.ifBlank { "General" } ?: "General",
+                        description = doc.getString("description")?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
                         photoUrl = doc.getString("photoUrl").orEmpty(),
                         salePrice = (doc.getDouble("salePrice") ?: 0.0).coerceAtLeast(0.0),
                         stock = stockVal,
@@ -4958,6 +4973,7 @@ class KazitaFirestoreRepository(context: Context) {
                     "storeId" to storeId,
                     "name" to product.name.trim().take(80),
                     "category" to product.category.trim().take(40),
+                    "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                     "photoUrl" to product.photoUrl.trim().take(600),
                     "detectedColors" to cleanColors,
                     "stock" to cleanStock,
@@ -4989,6 +5005,7 @@ class KazitaFirestoreRepository(context: Context) {
                     mapOf(
                         "name" to product.name.trim().take(80),
                         "category" to product.category.trim().take(40),
+                        "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                         "photoUrl" to product.photoUrl.trim().take(600),
                         "detectedColors" to cleanColors,
                         "stock" to cleanStock,
@@ -5118,6 +5135,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "storeId" to storeId,
                         "name" to product.name.trim().take(80),
                         "category" to product.category.trim().take(40).ifBlank { "General" },
+                        "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                         "photoUrl" to product.photoUrl.trim().take(600),
                         "detectedColors" to cleanColors,
                         "stock" to cleanStock,
@@ -5163,6 +5181,7 @@ class KazitaFirestoreRepository(context: Context) {
                         mapOf(
                             "name" to product.name.trim().take(80),
                             "category" to product.category.trim().take(40).ifBlank { "General" },
+                            "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                             "photoUrl" to product.photoUrl.trim().take(600),
                             "stock" to cleanStock,
                             "inStock" to inStock,
@@ -5397,6 +5416,7 @@ class KazitaFirestoreRepository(context: Context) {
                         "storeId" to storeId,
                         "name" to mapped.name.trim().ifBlank { "Producto" }.take(80),
                         "category" to mapped.category.trim().take(40),
+                        "description" to mapped.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                         "photoUrl" to mapped.photoUrl.trim().take(600),
                         "detectedColors" to mapped.detectedColors.take(6),
                         "stock" to stock,

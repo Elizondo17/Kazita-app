@@ -963,6 +963,22 @@ fun StoreQrPosterScreen(
                             color = brand.textSecondary,
                             fontSize = 11.5.sp
                         )
+
+                        Text(
+                            text = stringResource(
+                                if (selectedTarget == QrPosterTarget.TARJETA) {
+                                    R.string.qr_poster_url_caption_card
+                                } else {
+                                    R.string.qr_poster_url_caption_catalog
+                                },
+                                permanentUrl
+                            ),
+                            color = brand.textSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("qr_poster_url_label")
+                        )
                     }
                 }
             }
@@ -1105,6 +1121,32 @@ fun StoreQrPosterScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.qr_poster_save_png_cta), color = brand.primaryContent, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (permanentUrl.isNotBlank()) {
+                                openSafeExternalUrl(context, permanentUrl)
+                            }
+                        },
+                        enabled = permanentUrl.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("qr_poster_test_link_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = brand.primaryContent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.qr_poster_test_link_cta),
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

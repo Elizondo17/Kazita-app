@@ -783,7 +783,7 @@ service cloud.firestore {
                'active', 'updatedAtMs', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
+               'storeId', 'name', 'category', 'description', 'photoUrl', 'detectedColors',
                'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
                'offer', 'importId', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
@@ -791,6 +791,7 @@ service cloud.firestore {
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.category is string && data.category.size() <= 40 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
              data.photoUrl is string && data.photoUrl.size() <= 600 &&
              data.detectedColors is list && data.detectedColors.size() <= 6 &&
              data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
@@ -891,6 +892,7 @@ service cloud.firestore {
                (!('offerEndsAtMs' in data.items[0]) || (data.items[0].offerEndsAtMs is int && data.items[0].offerEndsAtMs >= 0)) &&
                (!('isCombo' in data.items[0]) || data.items[0].isCombo is bool) &&
                (!('promoTag' in data.items[0]) || (data.items[0].promoTag is string && data.items[0].promoTag.size() <= 32)) &&
+               (!('description' in data.items[0]) || (data.items[0].description is string && data.items[0].description.size() <= 300)) &&
                (!('photoRef' in data.items[0]) ||
                 (data.items[0].photoRef is map &&
                  data.items[0].photoRef.keys().hasAll(['pack', 'key', 'v']) &&

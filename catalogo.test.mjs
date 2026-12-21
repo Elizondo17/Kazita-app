@@ -271,3 +271,28 @@ test('photo packs helpers, safe URL filtering, IndexedDB version check, retry an
   assert.ok(html.includes('debug-photo-list'));
 });
 
+test('filterCatalogItems matches optional product description and HTML renders it escaped', () => {
+  const items = [
+    { id: '1', name: 'Remera Lisa', category: 'Indumentaria', description: 'Algodón peinado 100%, talle S al XL', visible: true, stock: 5, salePrice: 12000 },
+    { id: '2', name: 'Taza Cerámica', category: 'Bazar', description: 'Apta microondas 350 ml', visible: true, stock: 3, salePrice: 6500 },
+    { id: '3', name: 'Gorra', category: 'Accesorios', visible: true, stock: 2, salePrice: 9000 }
+  ];
+
+  const byMaterial = Helpers.filterCatalogItems(items, 'Todos', 'algodón');
+  assert.deepEqual(byMaterial.map((i) => i.id), ['1']);
+
+  const byCapacity = Helpers.filterCatalogItems(items, 'Todos', '350 ML');
+  assert.deepEqual(byCapacity.map((i) => i.id), ['2']);
+
+  const byCategoryAndDesc = Helpers.filterCatalogItems(items, 'Bazar', 'microondas');
+  assert.deepEqual(byCategoryAndDesc.map((i) => i.id), ['2']);
+
+  const noMatch = Helpers.filterCatalogItems(items, 'Indumentaria', 'microondas');
+  assert.equal(noMatch.length, 0);
+
+  assert.ok(html.includes('.prod-desc {'));
+  assert.ok(html.includes('.detail-desc {'));
+  assert.ok(html.includes("'<div class=\"prod-desc\">' + escapeHtml(descText) + '</div>'"));
+  assert.ok(html.includes("'<div class=\"detail-desc\">' + escapeHtml(descText) + '</div>'"));
+});
+

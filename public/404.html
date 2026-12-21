@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Abriendo enlace — Kazita</title>
+  <meta name="theme-color" content="#064E3B">
+  <meta name="robots" content="noindex">
+  <style>
+    :root {
+      --primary: #064E3B;
+      --primary-hover: #043B2D;
+      --bg: #F1F5F9;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #CBD5E1;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      text-align: center;
+      box-shadow: 0 12px 26px -14px rgba(15, 23, 42, 0.22);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      background: var(--primary);
+      color: #FFFFFF;
+      font-weight: 800;
+      font-size: 24px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 20px; font-weight: 800; margin-bottom: 8px; }
+    p { font-size: 14px; color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: 0 20px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #FFFFFF;
+      font-weight: 700;
+      font-size: 14px;
+      text-decoration: none;
+    }
+    .btn:hover { background: var(--primary-hover); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge" aria-hidden="true">K</div>
+    <h1 id="statusTitle">Abriendo Kazita…</h1>
+    <p id="statusText">Te estamos llevando al enlace solicitado.</p>
+    <a id="fallbackLink" class="btn" href="./index.html">Ir a Kazita</a>
+  </main>
+
+  <script>
+    (function (root) {
+      "use strict";
+
+      var ALLOWED_QUERY_KEYS = ["v", "cat", "q", "debug"];
+      var STORE_CODE_RE = /^[A-Za-z0-9-]{4,12}$/;
+
+      function detectBasePrefix(pathname) {
+        var clean = String(pathname || "/");
+        if (clean === "/Kazita-app" || clean.indexOf("/Kazita-app/") === 0) {
+          return "/Kazita-app";
+        }
+        return "";
+      }
+
+      function buildSafeQueryPairs(search, storeCode) {
+        var pairs = [];
+        if (storeCode) {
+          pairs.push("tienda=" + encodeURIComponent(storeCode));
+        }
+        var rawSearch = String(search || "");
+        if (rawSearch.charAt(0) === "?") rawSearch = rawSearch.slice(1);
+        if (!rawSearch) return pairs;
+
+        rawSearch.split("&").forEach(function (part) {
+          if (!part) return;
+          var eq = part.indexOf("=");
+          var rawKey = eq >= 0 ? part.slice(0, eq) : part;
+          var rawVal = eq >= 0 ? part.slice(eq + 1) : "";
+          var key;
+          var val;
+          try {
+            key = decodeURIComponent(rawKey).trim();
+            val = decodeURIComponent(rawVal.replace(/\+/g, " ")).trim();
+          } catch (e) {
+            return;
+          }
+          if (ALLOWED_QUERY_KEYS.indexOf(key) === -1) return;
+          if (!val || val.length > 80) return;
+          pairs.push(encodeURIComponent(key) + "=" + encodeURIComponent(val));
+        });
+        return pairs;
+      }
+
+      function resolveRedirectTarget(pathname, search) {
+        var cleanPath = String(pathname || "/").replace(/\/{2,}/g, "/");
+        var prefix = detectBasePrefix(cleanPath);
+        var rel = prefix ? cleanPath.slice(prefix.length) : cleanPath;
+        if (!rel) rel = "/";
+
+        var catalogMatch = rel.match(/^\/c\/([^/]+)\/?$/i);
+        if (catalogMatch && catalogMatch[1]) {
+          var catCode = catalogMatch[1].trim().toUpperCase();
+          if (STORE_CODE_RE.test(catCode)) {
+            var catQs = buildSafeQueryPairs(search, catCode).join("&");
+            return {
+              kind: "CATALOG",
+              storeCode: catCode,
+              url: prefix + "/catalogo.html?" + catQs,
+              title: "Abriendo catálogo…",
+              message: "Te estamos llevando al catálogo actualizado."
+            };
+          }
+        }
+
+        var cardMatch = rel.match(/^\/t\/([^/]+)\/?$/i);
+        if (cardMatch && cardMatch[1]) {
+          var cardCode = cardMatch[1].trim().toUpperCase();
+          if (STORE_CODE_RE.test(cardCode)) {
+            var cardQs = buildSafeQueryPairs(search, cardCode).join("&");
+            return {
+              kind: "CARD",
+              storeCode: cardCode,
+              url: prefix + "/tarjeta.html?" + cardQs,
+              title: "Abriendo tarjeta digital…",
+              message: "Te estamos llevando a la tarjeta de la tienda."
+            };
+          }
+        }
+
+        if (/^\/catalogo\/?$/i.test(rel)) {
+          var rawTienda = "";
+          var rawSearch = String(search || "");
+          if (rawSearch.charAt(0) === "?") rawSearch = rawSearch.slice(1);
+          var parts = rawSearch ? rawSearch.split("&") : [];
+          for (var i = 0; i < parts.length; i++) {
+            var eq = parts[i].indexOf("=");
+            if (eq > 0 && parts[i].slice(0, eq) === "tienda") {
+              try {
+                var candidate = decodeURIComponent(parts[i].slice(eq + 1)).trim().toUpperCase();
+                if (STORE_CODE_RE.test(candidate)) rawTienda = candidate;
+              } catch (e) {}
+              break;
+            }
+          }
+          var qsList = buildSafeQueryPairs(search, rawTienda);
+          return {
+            kind: "CATALOG_ROOT",
+            storeCode: rawTienda,
+            url: prefix + "/catalogo.html" + (qsList.length ? "?" + qsList.join("&") : ""),
+            title: "Abriendo catálogo…",
+            message: "Te estamos llevando al catálogo."
+          };
+        }
+
+        return {
+          kind: "NOT_FOUND",
+          storeCode: "",
+          url: (prefix || "") + "/index.html",
+          title: "Enlace no encontrado",
+          message: "No pudimos abrir esa dirección. Revisá el código QR o volvé al inicio de Kazita."
+        };
+      }
+
+      var Helpers = {
+        detectBasePrefix: detectBasePrefix,
+        resolveRedirectTarget: resolveRedirectTarget
+      };
+
+      if (typeof module !== "undefined" && module.exports) {
+        module.exports = Helpers;
+      }
+      if (root && typeof root === "object") {
+        root.KazitaRedirectHelpers = Helpers;
+      }
+      if (typeof document === "undefined" || !root || !root.location) return;
+
+      var target = resolveRedirectTarget(root.location.pathname, root.location.search);
+      var titleEl = document.getElementById("statusTitle");
+      var textEl = document.getElementById("statusText");
+      var linkEl = document.getElementById("fallbackLink");
+
+      if (titleEl) titleEl.textContent = target.title;
+      if (textEl) textEl.textContent = target.message;
+      if (linkEl) {
+        linkEl.setAttribute("href", target.url);
+        linkEl.textContent = target.kind === "NOT_FOUND" ? "Ir a Kazita" : "Abrir ahora";
+      }
+
+      if (target.kind !== "NOT_FOUND") {
+        root.location.replace(target.url);
+      }
+    })(typeof window !== "undefined" ? window : globalThis);
+  </script>
+</body>
+</html>

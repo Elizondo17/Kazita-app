@@ -1,7 +1,8 @@
-var CACHE_NAME = "kazita-catalog-shell-v1";
+var CACHE_NAME = "kazita-catalog-shell-v2";
 var SHELL_ASSETS = [
   "./catalogo",
   "./catalogo.html",
+  "./tarjeta.html",
   "./kazita-logo.png"
 ];
 
