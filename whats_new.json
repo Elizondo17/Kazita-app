@@ -1,5 +1,35 @@
 [
   {
+    "releaseSeq": 11,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-21",
+    "important": true,
+    "entries": [
+      {
+        "icon": "branding_watermark",
+        "title": "Tu logo, a tu manera",
+        "text": "Elegí forma, fondo, tamaño, posición y limpieza automática de tu logo para tus publicaciones, PDF y catálogo web.",
+        "audience": "OWNER_ADMIN",
+        "destination": "BRANDING"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 10,
+    "versionName": "1.4.0",
+    "fecha": "2026-12-21",
+    "important": true,
+    "entries": [
+      {
+        "icon": "delete_sweep",
+        "title": "Papelera de recuperación",
+        "text": "Ahora lo que borrás queda 30 días en Mi negocio > Papelera para que puedas restaurarlo o eliminarlo definitivamente cuando quieras.",
+        "audience": "OWNER_ADMIN",
+        "destination": "TRASH"
+      }
+    ]
+  },
+  {
     "releaseSeq": 9,
     "versionName": "1.4.0",
     "fecha": "2026-12-20",

@@ -160,6 +160,7 @@ import kotlin.math.roundToInt
 fun SocialPostScreen(
     viewModel: KazitaViewModel,
     preselectedProductIds: List<String> = emptyList(),
+    onOpenBranding: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -173,6 +174,7 @@ fun SocialPostScreen(
     val products by viewModel.activeStoreProducts.collectAsState()
     val promotions by viewModel.activeStorePromotions.collectAsState()
     val savedPrefs by viewModel.socialPostPrefs.collectAsState()
+    val activeStoreBranding by viewModel.activeStoreBranding.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
     val activeMember = remember(members, session) {
@@ -455,7 +457,9 @@ fun SocialPostScreen(
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
                                                     offerOverrides = postOfferOverrides.toMap(),
                                                     promoBadgesByProductId = promoBadgesByProductId,
-                                                    featuredPromoBanner = featuredPromoBanner
+                                                    featuredPromoBanner = featuredPromoBanner,
+                                                    brandingConfig = store?.let { viewModel.effectiveBrandingForStore(it) } ?: activeStoreBranding,
+                                                    onWatermarkDisplaced = { viewModel.notifyFeedbackMessage(context.getString(R.string.branding_displaced_notice)) }
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val caption = buildSocialPostWhatsappText(
@@ -515,7 +519,9 @@ fun SocialPostScreen(
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
                                                     offerOverrides = postOfferOverrides.toMap(),
                                                     promoBadgesByProductId = promoBadgesByProductId,
-                                                    featuredPromoBanner = featuredPromoBanner
+                                                    featuredPromoBanner = featuredPromoBanner,
+                                                    brandingConfig = store?.let { viewModel.effectiveBrandingForStore(it) } ?: activeStoreBranding,
+                                                    onWatermarkDisplaced = { viewModel.notifyFeedbackMessage(context.getString(R.string.branding_displaced_notice)) }
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(
                                                     context = context,
@@ -572,7 +578,9 @@ fun SocialPostScreen(
                                                 hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
                                                 offerOverrides = postOfferOverrides.toMap(),
                                                 promoBadgesByProductId = promoBadgesByProductId,
-                                                featuredPromoBanner = featuredPromoBanner
+                                                featuredPromoBanner = featuredPromoBanner,
+                                                brandingConfig = store?.let { viewModel.effectiveBrandingForStore(it) } ?: activeStoreBranding,
+                                                onWatermarkDisplaced = { viewModel.notifyFeedbackMessage(context.getString(R.string.branding_displaced_notice)) }
                                             )
                                             val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                             val (ok, msg) = SocialPostGenerator.saveImagesToGallery(context, files)
@@ -627,7 +635,9 @@ fun SocialPostScreen(
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
                                                     offerOverrides = postOfferOverrides.toMap(),
                                                     promoBadgesByProductId = promoBadgesByProductId,
-                                                    featuredPromoBanner = featuredPromoBanner
+                                                    featuredPromoBanner = featuredPromoBanner,
+                                                    brandingConfig = store?.let { viewModel.effectiveBrandingForStore(it) } ?: activeStoreBranding,
+                                                    onWatermarkDisplaced = { viewModel.notifyFeedbackMessage(context.getString(R.string.branding_displaced_notice)) }
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val caption = buildSocialPostWhatsappText(
@@ -679,7 +689,9 @@ fun SocialPostScreen(
                                                     hiddenPriceProductIds = hiddenPriceIds.filterValues { it }.keys,
                                                     offerOverrides = postOfferOverrides.toMap(),
                                                     promoBadgesByProductId = promoBadgesByProductId,
-                                                    featuredPromoBanner = featuredPromoBanner
+                                                    featuredPromoBanner = featuredPromoBanner,
+                                                    brandingConfig = store?.let { viewModel.effectiveBrandingForStore(it) } ?: activeStoreBranding,
+                                                    onWatermarkDisplaced = { viewModel.notifyFeedbackMessage(context.getString(R.string.branding_displaced_notice)) }
                                                 )
                                                 val files = SocialPostGenerator.generateSocialPostFiles(context, req)
                                                 val (ok, msg) = SocialPostGenerator.saveImagesToGallery(context, files)
@@ -1138,6 +1150,21 @@ fun SocialPostScreen(
                                 checked = prefs.diagonalWatermark,
                                 onCheckedChange = { checked -> updatePrefs { it.copy(diagonalWatermark = checked) } },
                                 modifier = Modifier.testTag("social_diagonal_watermark_switch")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenBranding,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("social_open_branding_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.branding_open_from_other),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 

@@ -58,7 +58,12 @@ import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
 import com.example.data.model.MAX_PREVIOUS_STORE_CODES
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
 import com.example.data.model.PLATFORM_STORE_NOTES_COLLECTION
+import com.example.data.model.PreOrderDepositDisposition
 import com.example.data.model.PreOrderStatus
+import com.example.data.model.TRASH_DELETE_BATCH_LIMIT
+import com.example.data.model.TrashEffectsReverted
+import com.example.data.model.TrashItemType
+import com.example.data.model.buildTrashEffectsSummary
 import com.example.data.model.ProductImportChunk
 import com.example.data.model.ProductOffer
 import com.example.data.model.ProductOfferType
@@ -770,7 +775,12 @@ class KazitaFirestoreRepository(context: Context) {
             inStock = inStock,
             commission = commission,
             offer = offer,
-            importId = doc.getString("importId") ?: ""
+            importId = doc.getString("importId") ?: "",
+            deleted = doc.getBoolean("deleted") ?: false,
+            deletedAtMs = doc.getLong("deletedAtMs") ?: 0L,
+            deletedBy = doc.getString("deletedBy").orEmpty(),
+            effectsReverted = TrashEffectsReverted.fromFirestoreMap(doc.get("effectsReverted") as? Map<*, *>),
+            effectsSummary = doc.getString("effectsSummary").orEmpty()
         )
     }
 
@@ -3304,6 +3314,8 @@ class KazitaFirestoreRepository(context: Context) {
         photoRefsByProductId: Map<String, PublicPhotoRef> = emptyMap(),
         lqipByProductId: Map<String, String> = emptyMap(),
         watermarkEnabled: Boolean = false,
+        watermarkMap: Map<String, Any> = emptyMap(),
+        publicLogoDataUri: String = "",
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Map<String, Any>, CatalogPublishResult> {
         val cleanName = store.name.trim().ifBlank { "Kazita" }.take(60)
@@ -3320,11 +3332,11 @@ class KazitaFirestoreRepository(context: Context) {
         }
 
         val activePromos = promotions
-            .filter { it.isCurrentlyValid(nowMs) }
+            .filter { !it.deleted && it.isCurrentlyValid(nowMs) }
             .sortedBy { it.createdAtMs }
             .take(MAX_PUBLIC_CATALOG_PROMOTIONS)
 
-        val visibleProducts = products.filter { it.active && it.visible }
+        val visibleProducts = products.filter { it.active && it.visible && !it.deleted }
         val visibleById = visibleProducts.associateBy { it.id }
 
         val comboCatalogItems = activePromos
@@ -3420,6 +3432,12 @@ class KazitaFirestoreRepository(context: Context) {
             put("items", itemsList.map(::buildSingleDocItemMap))
             put("promotions", activePromos.map(::buildSingleDocPromotionMap))
             put("watermarkEnabled", watermarkEnabled)
+            if (watermarkMap.isNotEmpty()) {
+                put("watermark", watermarkMap)
+            }
+            if (publicLogoDataUri.isNotBlank()) {
+                put("publicLogo", publicLogoDataUri)
+            }
             if (previousCodes.isNotEmpty()) {
                 put("previousCodes", previousCodes.take(MAX_PREVIOUS_STORE_CODES))
             }
@@ -3480,6 +3498,8 @@ class KazitaFirestoreRepository(context: Context) {
             items = workingItems,
             promotions = activePromos,
             watermarkEnabled = watermarkEnabled,
+            publicLogo = publicLogoDataUri,
+            watermark = watermarkMap,
             updatedAtMs = nowMs,
             isFromLegacySubcollection = false
         )
@@ -3502,6 +3522,7 @@ class KazitaFirestoreRepository(context: Context) {
         existingSnapshot: PublicCatalogSnapshot? = null,
         reducedQuality: Boolean = false,
         watermarkEnabled: Boolean = false,
+        brandingConfig: com.example.data.model.StoreBrandingConfig? = null,
         forceReencodeAll: Boolean = false,
         batchLimit: Int? = null,
         resumeStartIndex: Int = 0,
@@ -3618,20 +3639,68 @@ class KazitaFirestoreRepository(context: Context) {
                     .forEach { CatalogPhotoProcessor.removeCachedMeta(context, store.id, it) }
             }
 
-            val (payload, publishResult) = buildSingleDocPublicCatalog(
+            val existingSnap = runCatching { pubRef.get().await() }.getOrNull()
+            val existingPublicLogo = existingSnap?.getString("publicLogo").orEmpty()
+            val effectiveBranding = brandingConfig?.takeIf { it.applyToWebCatalog }
+            val resolvedWatermarkMap = effectiveBranding?.toWebWatermarkMap().orEmpty()
+            val resolvedWatermarkEnabled = if (effectiveBranding != null) {
+                effectiveBranding.applyToWebCatalog && effectiveBranding.mode != com.example.data.model.BrandingMode.NONE
+            } else {
+                watermarkEnabled
+            }
+            val computedPublicLogo = if (context != null && effectiveBranding != null &&
+                (effectiveBranding.mode == com.example.data.model.BrandingMode.LOGO ||
+                    effectiveBranding.mode == com.example.data.model.BrandingMode.LOGO_AND_NAME)
+            ) {
+                val logoUri = effectiveBranding.resolveWatermarkLogoUri(store.customLogoUri)
+                if (logoUri.isNotBlank()) {
+                    val raw = com.example.util.LogoBrandingProcessor.loadRawLogoSafely(context, logoUri, 512)
+                    if (raw != null) {
+                        val processed = com.example.util.LogoBrandingProcessor.processLogoBitmap(raw.first, raw.second, effectiveBranding)
+                        val encoded = com.example.util.LogoBrandingProcessor.encodePublicLogoDataUri(processed.bitmap)
+                        encoded.ifBlank { existingPublicLogo }
+                    } else existingPublicLogo
+                } else existingPublicLogo
+            } else {
+                existingPublicLogo
+            }
+
+            val (basePayload, basePublishResult) = buildSingleDocPublicCatalog(
                 store = store,
                 members = resolvedMembers,
                 products = products,
                 promotions = promotions,
                 photoRefsByProductId = packPlan.photoRefsByProductId,
                 lqipByProductId = packPlan.lqipByProductId,
-                watermarkEnabled = watermarkEnabled,
+                watermarkEnabled = resolvedWatermarkEnabled,
+                watermarkMap = resolvedWatermarkMap,
+                publicLogoDataUri = "",
                 nowMs = nowMs
             )
+            val safePublicLogo = com.example.data.model.shouldEmbedPublicLogoInCatalog(
+                currentCatalogBytesWithoutLogo = estimateFirestorePayloadBytes(basePayload),
+                publicLogoDataUri = computedPublicLogo,
+                existingPublicLogo = existingPublicLogo
+            )
+            val (payload, publishResult) = if (safePublicLogo.isNotBlank()) {
+                buildSingleDocPublicCatalog(
+                    store = store,
+                    members = resolvedMembers,
+                    products = products,
+                    promotions = promotions,
+                    photoRefsByProductId = packPlan.photoRefsByProductId,
+                    lqipByProductId = packPlan.lqipByProductId,
+                    watermarkEnabled = resolvedWatermarkEnabled,
+                    watermarkMap = resolvedWatermarkMap,
+                    publicLogoDataUri = safePublicLogo,
+                    nowMs = nowMs
+                )
+            } else {
+                basePayload to basePublishResult
+            }
             val existingPrevCodes = runCatching {
-                val existingSnap = pubRef.get().await()
-                val oldStoredCode = existingSnap.getString("storeCode").orEmpty()
-                val rawPrev = (existingSnap.get("previousCodes") as? List<*>)
+                val oldStoredCode = existingSnap?.getString("storeCode").orEmpty()
+                val rawPrev = (existingSnap?.get("previousCodes") as? List<*>)
                     ?.mapNotNull { it?.toString()?.trim()?.uppercase()?.takeIf { s -> s.length >= 4 } }
                     .orEmpty()
                 appendPreviousStoreCode(rawPrev, oldStoredCode, store.effectiveStoreCode())
@@ -3832,6 +3901,10 @@ class KazitaFirestoreRepository(context: Context) {
                         ?.take(MAX_PREVIOUS_STORE_CODES)
                         .orEmpty(),
                     watermarkEnabled = snap.getBoolean("watermarkEnabled") ?: false,
+                    publicLogo = snap.getString("publicLogo").orEmpty(),
+                    watermark = (snap.get("watermark") as? Map<*, *>)?.entries
+                        ?.associate { (k, v) -> k.toString() to v }
+                        .orEmpty(),
                     updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                     isFromLegacySubcollection = isLegacy
                 )
@@ -5077,23 +5150,18 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun deleteProduct(storeId: String, productId: String): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("products").document(productId)
-        val privateRef = docRef.collection("private").document("data")
-        return try {
-            requireUserId()
-            val batch = db.batch()
-            batch.delete(privateRef)
-            batch.delete(docRef)
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteProduct(
+        storeId: String,
+        productId: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = softDeleteDocument(
+        storeId = storeId,
+        type = TrashItemType.PRODUCT,
+        docId = productId,
+        deletedBy = deletedBy,
+        deletedAtMs = deletedAtMs
+    )
 
     suspend fun importProductsChunkBatch(
         storeId: String,
@@ -5258,21 +5326,31 @@ class KazitaFirestoreRepository(context: Context) {
 
     suspend fun deleteProductsBatchInChunks(
         storeId: String,
-        productIds: List<String>
+        productIds: List<String>,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
     ): Result<Int> {
         if (productIds.isEmpty()) return Result.success(0)
         val storeRef = db.collection("stores").document(storeId)
-        val maxItemsPerBatch = (MAX_PRODUCT_IMPORT_BATCH_OPS / 2).coerceAtLeast(1)
-        val chunks = productIds.distinct().chunked(maxItemsPerBatch)
+        val chunks = productIds.distinct().chunked(TRASH_DELETE_BATCH_LIMIT)
         var deletedCount = 0
         return try {
             requireUserId()
+            val actor = deletedBy.trim().lowercase().take(120)
             for ((idx, chunk) in chunks.withIndex()) {
                 val batch = db.batch()
                 chunk.forEach { pid ->
                     val prodRef = storeRef.collection("products").document(pid)
-                    batch.delete(prodRef.collection("private").document("data"))
-                    batch.delete(prodRef)
+                    batch.update(
+                        prodRef,
+                        mapOf(
+                            "deleted" to true,
+                            "deletedAtMs" to deletedAtMs,
+                            "deletedBy" to actor,
+                            "updatedAtMs" to deletedAtMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
                 try {
                     batch.commit().await()
@@ -5280,8 +5358,8 @@ class KazitaFirestoreRepository(context: Context) {
                 } catch (e: Exception) {
                     throw wrapFirestoreFailure(
                         e,
-                        OperationType.DELETE,
-                        "${storeRef.path}/products (deshacer lote ${idx + 1}/${chunks.size})"
+                        OperationType.UPDATE,
+                        "${storeRef.path}/products (papelera lote ${idx + 1}/${chunks.size})"
                     )
                 }
             }
@@ -6537,19 +6615,18 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun deleteClient(storeId: String, clientId: String): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("clients").document(clientId)
-        return try {
-            requireUserId()
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteClient(
+        storeId: String,
+        clientId: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = softDeleteDocument(
+        storeId = storeId,
+        type = TrashItemType.CLIENT,
+        docId = clientId,
+        deletedBy = deletedBy,
+        deletedAtMs = deletedAtMs
+    )
 
     suspend fun recordStoreAuditLog(storeId: String, entry: AuditLogEntry): Result<Unit> {
         val docRef = db.collection("stores").document(storeId).collection("audit_logs").document(entry.id)
@@ -7018,7 +7095,12 @@ class KazitaFirestoreRepository(context: Context) {
                             productIds = prodIds,
                             allowStacking = doc.getBoolean("allowStacking") ?: false,
                             createdAtMs = doc.getLong("createdAtMs") ?: 0L,
-                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L,
+                            deleted = doc.getBoolean("deleted") ?: false,
+                            deletedAtMs = doc.getLong("deletedAtMs") ?: 0L,
+                            deletedBy = doc.getString("deletedBy").orEmpty(),
+                            effectsReverted = TrashEffectsReverted.fromFirestoreMap(doc.get("effectsReverted") as? Map<*, *>),
+                            effectsSummary = doc.getString("effectsSummary").orEmpty()
                         )
                     }.sortedByDescending { it.createdAtMs }
                 }
@@ -7119,20 +7201,18 @@ class KazitaFirestoreRepository(context: Context) {
 
     suspend fun deleteDiscountCode(
         storeId: String,
-        code: String
+        code: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
     ): Result<Unit> {
         val cleanCode = normalizeDiscountCode(code)
-        val docRef = db.collection("stores").document(storeId).collection("discount_codes").document(cleanCode)
-        return try {
-            requireUserId()
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
-        }
+        return softDeleteDocument(
+            storeId = storeId,
+            type = TrashItemType.DISCOUNT_CODE,
+            docId = cleanCode,
+            deletedBy = deletedBy,
+            deletedAtMs = deletedAtMs
+        )
     }
 
     // ==================== COMBOS Y PROMOCIONES ====================
@@ -7180,7 +7260,12 @@ class KazitaFirestoreRepository(context: Context) {
                             usedCount = (doc.getLong("usedCount") ?: 0L).toInt().coerceAtLeast(0),
                             allowDiscountCode = doc.getBoolean("allowDiscountCode") ?: false,
                             createdAtMs = doc.getLong("createdAtMs") ?: 0L,
-                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L
+                            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L,
+                            deleted = doc.getBoolean("deleted") ?: false,
+                            deletedAtMs = doc.getLong("deletedAtMs") ?: 0L,
+                            deletedBy = doc.getString("deletedBy").orEmpty(),
+                            effectsReverted = TrashEffectsReverted.fromFirestoreMap(doc.get("effectsReverted") as? Map<*, *>),
+                            effectsSummary = doc.getString("effectsSummary").orEmpty()
                         )
                     }.sortedByDescending { it.createdAtMs }
                 }
@@ -7302,20 +7387,16 @@ class KazitaFirestoreRepository(context: Context) {
 
     suspend fun deletePromotion(
         storeId: String,
-        promoId: String
-    ): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("promotions").document(promoId)
-        return try {
-            requireUserId()
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
-        }
-    }
+        promoId: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = softDeleteDocument(
+        storeId = storeId,
+        type = TrashItemType.PROMOTION,
+        docId = promoId,
+        deletedBy = deletedBy,
+        deletedAtMs = deletedAtMs
+    )
 
     // ==================== FASE 6.2: GASTOS Y CAJA (SOLO GERENCIA) ====================
 
@@ -7408,19 +7489,18 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
-    suspend fun deleteExpense(storeId: String, expenseId: String): Result<Unit> {
-        val docRef = db.collection("stores").document(storeId).collection("expenses").document(expenseId)
-        return try {
-            requireUserId()
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteExpense(
+        storeId: String,
+        expenseId: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = softDeleteDocument(
+        storeId = storeId,
+        type = TrashItemType.EXPENSE,
+        docId = expenseId,
+        deletedBy = deletedBy,
+        deletedAtMs = deletedAtMs
+    )
 
     fun observeCashMovements(storeId: String): Flow<List<CashMovement>> = flow {
         val uid = requireUserId()
@@ -7554,98 +7634,341 @@ class KazitaFirestoreRepository(context: Context) {
         }
     }
 
+    private fun TrashItemType.collectionName(): String = when (this) {
+        TrashItemType.PRODUCT -> "products"
+        TrashItemType.CLIENT -> "clients"
+        TrashItemType.PRE_ORDER -> "pre_orders"
+        TrashItemType.SALE -> "sales"
+        TrashItemType.PROMOTION -> "promotions"
+        TrashItemType.DISCOUNT_CODE -> "discount_codes"
+        TrashItemType.EXPENSE -> "expenses"
+    }
+
+    suspend fun softDeleteDocument(
+        storeId: String,
+        type: TrashItemType,
+        docId: String,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis(),
+        effectsReverted: TrashEffectsReverted? = null,
+        effectsSummary: String = ""
+    ): Result<Unit> {
+        val cleanId = docId.trim()
+        if (storeId.isBlank() || cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Elemento inválido para mover a la papelera"))
+        }
+        val docRef = db.collection("stores").document(storeId).collection(type.collectionName()).document(cleanId)
+        return try {
+            requireUserId()
+            val actor = deletedBy.trim().lowercase().take(120)
+            val updates = mutableMapOf<String, Any>(
+                "deleted" to true,
+                "deletedAtMs" to deletedAtMs,
+                "deletedBy" to actor,
+                "updatedAtMs" to deletedAtMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val resolvedSummary = effectsSummary.ifBlank { buildTrashEffectsSummary(effectsReverted) }.trim().take(240)
+            if (effectsReverted != null) {
+                updates["effectsReverted"] = effectsReverted.toFirestoreMap()
+            }
+            if (resolvedSummary.isNotBlank()) {
+                updates["effectsSummary"] = resolvedSummary
+            }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreDocument(
+        storeId: String,
+        type: TrashItemType,
+        docId: String
+    ): Result<Unit> {
+        val cleanId = docId.trim()
+        if (storeId.isBlank() || cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Elemento inválido para restaurar"))
+        }
+        val docRef = db.collection("stores").document(storeId).collection(type.collectionName()).document(cleanId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            docRef.update(
+                mapOf(
+                    "deleted" to false,
+                    "deletedAtMs" to 0L,
+                    "deletedBy" to "",
+                    "effectsReverted" to FieldValue.delete(),
+                    "effectsSummary" to FieldValue.delete(),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreSaleWithEffects(
+        storeId: String,
+        saleId: String,
+        stockToSubtract: Map<String, Int>,
+        clientId: String,
+        creditToAdd: Double,
+        purchaseCountToAdd: Int,
+        totalSpentToAdd: Double
+    ): Result<Unit> {
+        val storeRef = db.collection("stores").document(storeId)
+        val saleRef = storeRef.collection("sales").document(saleId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val productSnaps = mutableMapOf<String, DocumentSnapshot>()
+            for ((pid, qty) in stockToSubtract) {
+                if (pid.isNotBlank() && qty > 0) {
+                    productSnaps[pid] = storeRef.collection("products").document(pid).get().await()
+                }
+            }
+            val clientSnap = if (clientId.isNotBlank() && (creditToAdd > 0.01 || purchaseCountToAdd > 0 || totalSpentToAdd > 0.01)) {
+                storeRef.collection("clients").document(clientId).get().await()
+            } else null
+
+            val batch = db.batch()
+            batch.update(
+                saleRef,
+                mapOf(
+                    "deleted" to false,
+                    "deletedAtMs" to 0L,
+                    "deletedBy" to "",
+                    "effectsReverted" to FieldValue.delete(),
+                    "effectsSummary" to FieldValue.delete(),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            stockToSubtract.forEach { (pid, subQty) ->
+                val snap = productSnaps[pid]
+                if (snap != null && snap.exists() && subQty > 0) {
+                    val currentStock = (snap.getLong("stock") ?: 0L).toInt().coerceAtLeast(0)
+                    val nextStock = (currentStock - subQty).coerceAtLeast(0)
+                    batch.update(
+                        storeRef.collection("products").document(pid),
+                        mapOf(
+                            "stock" to nextStock,
+                            "inStock" to (nextStock > 0),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            if (clientSnap != null && clientSnap.exists()) {
+                val currCredit = (clientSnap.getDouble("creditBalance") ?: 0.0).coerceAtLeast(0.0)
+                val currCount = (clientSnap.getLong("purchaseCount") ?: 0L).toInt().coerceAtLeast(0)
+                val currSpent = (clientSnap.getDouble("totalSpent") ?: 0.0).coerceAtLeast(0.0)
+                batch.update(
+                    storeRef.collection("clients").document(clientId),
+                    mapOf(
+                        "creditBalance" to (currCredit + creditToAdd.coerceAtLeast(0.0)),
+                        "purchaseCount" to (currCount + purchaseCountToAdd.coerceAtLeast(0)),
+                        "totalSpent" to (currSpent + totalSpentToAdd.coerceAtLeast(0.0)),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, saleRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun permanentlyDeleteTrashItem(
+        storeId: String,
+        type: TrashItemType,
+        id: String
+    ): Result<Unit> = permanentlyDeleteTrashItemsInChunks(storeId, listOf(type to id))
+        .map { Unit }
+
+    suspend fun permanentlyDeleteTrashItemsInChunks(
+        storeId: String,
+        items: List<Pair<TrashItemType, String>>,
+        maxOpsPerBatch: Int = TRASH_DELETE_BATCH_LIMIT
+    ): Result<Int> {
+        if (items.isEmpty()) return Result.success(0)
+        val storeRef = db.collection("stores").document(storeId)
+        val safeLimit = maxOpsPerBatch.coerceIn(1, TRASH_DELETE_BATCH_LIMIT)
+        return try {
+            requireUserId()
+            val pendingDeletes = mutableListOf<DocumentReference>()
+            val uniqueItems = items.distinctBy { "${it.first.name}:${it.second.trim()}" }
+            for ((type, rawId) in uniqueItems) {
+                val id = rawId.trim()
+                if (id.isBlank()) continue
+                val docRef = storeRef.collection(type.collectionName()).document(id)
+                when (type) {
+                    TrashItemType.PRODUCT -> {
+                        pendingDeletes += docRef.collection("private").document("data")
+                    }
+                    TrashItemType.SALE -> {
+                        val payDocs = docRef.collection("payments").get().await().documents
+                        payDocs.forEach { pendingDeletes += it.reference }
+                    }
+                    else -> Unit
+                }
+                pendingDeletes += docRef
+            }
+            for (chunk in pendingDeletes.chunked(safeLimit)) {
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+            }
+            Result.success(uniqueItems.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, storeRef.path)
+            Result.failure(e)
+        }
+    }
+
     /**
-     * Elimina encargos no vendidos y/o ventas incompletas en lotes seguros (`<= MAX_DELETE_BATCH_OPS` = 400 ops).
-     * Permite progreso incremental y reanudación desde el lote exacto si ocurre una falla parcial.
+     * Limpieza automática diaria (Spark-safe): ejecuta una consulta por tipo sobre `deletedAtMs`
+     * (índice simple automático, sin índices compuestos) y elimina definitivamente en lotes <= 400
+     * los documentos que llevan más de 30 días en la papelera junto a sus subdocumentos.
+     */
+    suspend fun cleanupExpiredTrash(
+        storeId: String,
+        cutoffMs: Long
+    ): Result<Int> {
+        if (storeId.isBlank() || cutoffMs <= 0L) return Result.success(0)
+        val storeRef = db.collection("stores").document(storeId)
+        return try {
+            requireUserId()
+            val expiredItems = mutableListOf<Pair<TrashItemType, String>>()
+            for (type in TrashItemType.entries) {
+                val snap = storeRef.collection(type.collectionName())
+                    .whereGreaterThan("deletedAtMs", 0L)
+                    .whereLessThanOrEqualTo("deletedAtMs", cutoffMs)
+                    .limit(TRASH_DELETE_BATCH_LIMIT.toLong())
+                    .get()
+                    .await()
+                snap.documents.forEach { doc ->
+                    if (doc.getBoolean("deleted") == true) {
+                        expiredItems += type to doc.id
+                    }
+                }
+            }
+            if (expiredItems.isEmpty()) return Result.success(0)
+            permanentlyDeleteTrashItemsInChunks(storeId, expiredItems, TRASH_DELETE_BATCH_LIMIT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, storeRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Mueve encargos no vendidos y/o ventas incompletas a la papelera de recuperación (borrado suave)
+     * en lotes seguros (`<= MAX_DELETE_BATCH_OPS` = 400 ops), guardando `effectsReverted` y preservando
+     * subcolecciones (`payments/{id}`) para permitir restauración exacta.
      */
     suspend fun deletePendingItemsInChunks(
         storeId: String,
         preOrders: List<KazitaPreOrder>,
         sales: List<KazitaSale>,
         returnStockToInventory: Boolean,
+        depositDisposition: PreOrderDepositDisposition = PreOrderDepositDisposition.RETURN_TO_CLIENT,
+        deletedBy: String = "",
+        deletedAtMs: Long = System.currentTimeMillis(),
         onProgress: (processedCount: Int, totalCount: Int, currentBatchIdx: Int, totalBatches: Int) -> Unit = { _, _, _, _ -> },
         onChunkCommitted: suspend (
             committedPreOrderIds: List<String>,
             committedSaleIds: List<String>,
             restoredProductQty: Map<String, Int>,
             revertedClientDeltas: Map<String, Triple<Double, Int, Double>>
-        ) -> Unit = { _, _, _, _ -> }
+        ) -> Unit = { _, _, _, _ -> },
+        onChunkEffects: (
+            preOrderEffects: Map<String, TrashEffectsReverted>,
+            saleEffects: Map<String, TrashEffectsReverted>
+        ) -> Unit = { _, _ -> }
     ): Result<Unit> {
         val storeRef = db.collection("stores").document(storeId)
         val totalItems = preOrders.size + sales.size
         if (totalItems == 0) return Result.success(Unit)
         return try {
             requireUserId()
-            val preOrderChunks = preOrders.chunked(MAX_DELETE_BATCH_OPS)
-            val salePaymentRefsBySaleId = mutableMapOf<String, List<DocumentReference>>()
-            for (sale in sales) {
-                val paymentDocs = storeRef.collection("sales").document(sale.id)
-                    .collection("payments")
-                    .get()
-                    .await()
-                    .documents
-                salePaymentRefsBySaleId[sale.id] = paymentDocs.map { it.reference }
-            }
-
-            // Si alguna venta supera 350 pagos en subcolección, borramos el excedente primero en chunks de 400
-            val excessPaymentChunks = mutableListOf<List<DocumentReference>>()
-            val remainingPaymentRefsBySaleId = mutableMapOf<String, List<DocumentReference>>()
-            for (sale in sales) {
-                val allRefs = salePaymentRefsBySaleId[sale.id].orEmpty()
-                if (allRefs.size > 350) {
-                    val tailCount = 350
-                    val excess = allRefs.dropLast(tailCount)
-                    excessPaymentChunks += excess.chunked(MAX_DELETE_BATCH_OPS)
-                    remainingPaymentRefsBySaleId[sale.id] = allRefs.takeLast(tailCount)
-                } else {
-                    remainingPaymentRefsBySaleId[sale.id] = allRefs
-                }
-            }
-
+            val actor = deletedBy.trim().lowercase().take(120)
+            val preOrderChunks = preOrders.chunked(380)
             val saleChunks = chunkCleanupItemsByOpCost(
                 items = sales,
                 opCostOf = { sale ->
-                    val payCount = remainingPaymentRefsBySaleId[sale.id].orEmpty().size
                     val prodCount = if (returnStockToInventory) {
                         sale.resolvedLineItems().count { it.productId.isNotBlank() && it.quantity > 0 }
                     } else 0
                     val clientOps = if (sale.clientId.isNotBlank()) 1 else 0
-                    (1 + payCount + prodCount + clientOps).coerceAtLeast(1)
+                    (1 + prodCount + clientOps).coerceAtLeast(1)
                 },
                 maxOpsPerBatch = 380
             )
 
-            val totalBatches = (preOrderChunks.size + excessPaymentChunks.size + saleChunks.size).coerceAtLeast(1)
+            val totalBatches = (preOrderChunks.size + saleChunks.size).coerceAtLeast(1)
             var processedCount = 0
             var currentBatchIdx = 0
 
             for (poChunk in preOrderChunks) {
                 onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
                 val batch = db.batch()
+                val poEffectsMap = linkedMapOf<String, TrashEffectsReverted>()
                 poChunk.forEach { po ->
-                    batch.delete(storeRef.collection("pre_orders").document(po.id))
+                    val depAmt = po.depositAmount.coerceAtLeast(0.0)
+                    val effect = if (depAmt > 0.01) {
+                        TrashEffectsReverted(
+                            depositDisposition = depositDisposition.name,
+                            depositAmount = depAmt
+                        ).let { it.copy(summary = buildTrashEffectsSummary(it)) }
+                    } else {
+                        TrashEffectsReverted(summary = "Encargo movido a la papelera")
+                    }
+                    poEffectsMap[po.id] = effect
+                    val updates = mutableMapOf<String, Any>(
+                        "deleted" to true,
+                        "deletedAtMs" to deletedAtMs,
+                        "deletedBy" to actor,
+                        "effectsReverted" to effect.toFirestoreMap(),
+                        "effectsSummary" to effect.summary,
+                        "updatedAtMs" to deletedAtMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.update(storeRef.collection("pre_orders").document(po.id), updates)
                 }
                 batch.commit().await()
                 val committedIds = poChunk.map { it.id }
                 processedCount += committedIds.size
                 currentBatchIdx++
+                onChunkEffects(poEffectsMap, emptyMap())
                 onChunkCommitted(committedIds, emptyList(), emptyMap(), emptyMap())
-                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
-            }
-
-            for (payChunk in excessPaymentChunks) {
-                onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
-                val batch = db.batch()
-                payChunk.forEach { ref -> batch.delete(ref) }
-                batch.commit().await()
-                currentBatchIdx++
                 onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
             }
 
             for (saleChunk in saleChunks) {
                 onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
                 val chunkSales = saleChunk.items
-                val nowMs = System.currentTimeMillis()
+                val nowMs = deletedAtMs
                 val productQtyToReturn = linkedMapOf<String, Int>()
                 val clientDeltas = linkedMapOf<String, Triple<Double, Int, Double>>()
 
@@ -7678,13 +8001,6 @@ class KazitaFirestoreRepository(context: Context) {
                 }
 
                 val batch = db.batch()
-                chunkSales.forEach { sale ->
-                    remainingPaymentRefsBySaleId[sale.id].orEmpty().forEach { payRef ->
-                        batch.delete(payRef)
-                    }
-                    batch.delete(storeRef.collection("sales").document(sale.id))
-                }
-
                 val appliedProdDeltas = linkedMapOf<String, Int>()
                 if (returnStockToInventory) {
                     productQtyToReturn.forEach { (pid, addQty) ->
@@ -7732,10 +8048,46 @@ class KazitaFirestoreRepository(context: Context) {
                     }
                 }
 
+                val saleEffectsMap = linkedMapOf<String, TrashEffectsReverted>()
+                chunkSales.forEach { sale ->
+                    val saleStock = linkedMapOf<String, Int>()
+                    if (returnStockToInventory) {
+                        sale.resolvedLineItems().forEach { line ->
+                            if (line.productId.isNotBlank() && line.quantity > 0 && appliedProdDeltas.containsKey(line.productId)) {
+                                saleStock[line.productId] = (saleStock[line.productId] ?: 0) + line.quantity
+                            }
+                        }
+                    }
+                    val hasClientApplied = sale.clientId.isNotBlank() && appliedClientDeltas.containsKey(sale.clientId)
+                    val effect = TrashEffectsReverted(
+                        stockRestored = saleStock,
+                        clientId = if (hasClientApplied) sale.clientId else "",
+                        clientCreditSubtracted = if (hasClientApplied) sale.resolvedBalancePending().coerceAtLeast(0.0) else 0.0,
+                        clientPurchaseCountSubtracted = if (hasClientApplied) 1 else 0,
+                        clientTotalSpentSubtracted = if (hasClientApplied) sale.totalAmount.coerceAtLeast(0.0) else 0.0
+                    ).let { it.copy(summary = buildTrashEffectsSummary(it)) }
+                    saleEffectsMap[sale.id] = effect
+                    val updates = mutableMapOf<String, Any>(
+                        "deleted" to true,
+                        "deletedAtMs" to nowMs,
+                        "deletedBy" to actor,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (effect.hasAnyEffect()) {
+                        updates["effectsReverted"] = effect.toFirestoreMap()
+                    }
+                    if (effect.summary.isNotBlank()) {
+                        updates["effectsSummary"] = effect.summary
+                    }
+                    batch.update(storeRef.collection("sales").document(sale.id), updates)
+                }
+
                 batch.commit().await()
                 val committedSaleIds = chunkSales.map { it.id }
                 processedCount += committedSaleIds.size
                 currentBatchIdx++
+                onChunkEffects(emptyMap(), saleEffectsMap)
                 onChunkCommitted(emptyList(), committedSaleIds, appliedProdDeltas, appliedClientDeltas)
                 onProgress(processedCount, totalItems, currentBatchIdx, totalBatches)
             }
@@ -7744,7 +8096,7 @@ class KazitaFirestoreRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, storeRef.path)
+            handleFirestoreError(e, OperationType.UPDATE, storeRef.path)
             Result.failure(e)
         }
     }
@@ -8879,6 +9231,52 @@ class KazitaFirestoreRepository(context: Context) {
                     ?: StoreQrPosterSettings(storeId = storeId)
             } else {
                 StoreQrPosterSettings(storeId = storeId)
+            }
+            trySend(parsed)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun saveBrandingSettings(
+        storeId: String,
+        config: com.example.data.model.StoreBrandingConfig
+    ): Result<com.example.data.model.StoreBrandingConfig> {
+        val docPath = "stores/$storeId/settings/branding"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = config.normalized().copy(storeId = storeId, updatedAtMs = nowMs)
+            val payload = clean.toFirestoreMap(storeId).toMutableMap().apply {
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(docPath).set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeBrandingSettings(storeId: String): Flow<com.example.data.model.StoreBrandingConfig?> = callbackFlow {
+        val uid = currentFirebaseUser()?.uid
+        if (uid.isNullOrBlank() || storeId.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val docPath = "stores/$storeId/settings/branding"
+        val reg = db.document(docPath).addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.GET, docPath)
+                trySend(null)
+                return@addSnapshotListener
+            }
+            val parsed = if (snap != null && snap.exists()) {
+                com.example.data.model.StoreBrandingConfig.fromFirestoreMap(storeId, snap.data)
+            } else {
+                null
             }
             trySend(parsed)
         }

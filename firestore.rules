@@ -128,15 +128,15 @@ service cloud.firestore {
              data.note is string && data.note.size() <= 300 &&
              data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
              data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
-             (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 40)) &&
-             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 120)) &&
-             (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
-             (!('concept' in data) || (data.concept is string && data.concept.size() <= 120)) &&
+             (!('receiptNumber' in data) || isStrMax(data.receiptNumber, 40)) &&
+             (!('storeName' in data) || isStrMax(data.storeName, 120)) &&
+             (!('ownerName' in data) || isStrMax(data.ownerName, 120)) &&
+             (!('concept' in data) || isStrMax(data.concept, 120)) &&
              (!('periodStartMs' in data) || (data.periodStartMs is int && data.periodStartMs >= 0)) &&
              (!('periodEndMs' in data) || (data.periodEndMs is int && data.periodEndMs >= 0)) &&
-             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60)) &&
-             (!('issuerName' in data) || (data.issuerName is string && data.issuerName.size() <= 120)) &&
-             (!('issuerContact' in data) || (data.issuerContact is string && data.issuerContact.size() <= 200)) &&
+             (!('paymentMethod' in data) || isStrMax(data.paymentMethod, 60)) &&
+             (!('issuerName' in data) || isStrMax(data.issuerName, 120)) &&
+             (!('issuerContact' in data) || isStrMax(data.issuerContact, 200)) &&
              (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -775,6 +775,54 @@ service cloud.firestore {
              offer.label is string && offer.label.size() <= 24;
     }
 
+    function isValidEffectsRevertedMap(m) {
+      return m is map &&
+             m.keys().hasOnly([
+               'stockRestored', 'clientId', 'clientCreditSubtracted',
+               'clientPurchaseCountSubtracted', 'clientTotalSpentSubtracted',
+               'depositDisposition', 'depositAmount', 'summary'
+             ]) &&
+             (!('stockRestored' in m) || m.stockRestored is map) &&
+             (!('clientId' in m) || isStrMax(m.clientId, 120)) &&
+             (!('clientCreditSubtracted' in m) || (m.clientCreditSubtracted is number && m.clientCreditSubtracted >= 0)) &&
+             (!('clientPurchaseCountSubtracted' in m) || (m.clientPurchaseCountSubtracted is int && m.clientPurchaseCountSubtracted >= 0)) &&
+             (!('clientTotalSpentSubtracted' in m) || (m.clientTotalSpentSubtracted is number && m.clientTotalSpentSubtracted >= 0)) &&
+             (!('depositDisposition' in m) || m.depositDisposition in ['RETURN_TO_CLIENT', 'KEEP_AS_INCOME']) &&
+             (!('depositAmount' in m) || (m.depositAmount is number && m.depositAmount >= 0)) &&
+             (!('summary' in m) || isStrMax(m.summary, 240));
+    }
+
+    function isValidTrashFields(data) {
+      return (!('deleted' in data) || data.deleted is bool) &&
+             (!('deletedAtMs' in data) || (data.deletedAtMs is int && data.deletedAtMs >= 0)) &&
+             (!('deleted' in data) || data.deleted == false || (('deletedAtMs' in data) && data.deletedAtMs > 0)) &&
+             (!('deletedBy' in data) || isStrMax(data.deletedBy, 120)) &&
+             (!('effectsReverted' in data) || isValidEffectsRevertedMap(data.effectsReverted)) &&
+             (!('effectsSummary' in data) || isStrMax(data.effectsSummary, 240));
+    }
+
+    function isTrashToggleShape() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary', 'updatedAtMs', 'updatedAt']) &&
+             changed.hasAll(['deleted', 'deletedAtMs', 'deletedBy', 'updatedAt']);
+    }
+
+    function isTrashToggleUpdate(storeId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let next = request.resource.data;
+      return isTrashToggleShape() &&
+             (isSuper() || isActiveStoreManager(storeId)) &&
+             next.deleted is bool &&
+             next.deletedAtMs is int && next.deletedAtMs >= 0 &&
+             isStrMax(next.deletedBy, 120) &&
+             (next.deleted == false || next.deletedAtMs > 0) &&
+             (!('effectsReverted' in changed) || !('effectsReverted' in next) || isValidEffectsRevertedMap(next.effectsReverted)) &&
+             (!('effectsSummary' in changed) || !('effectsSummary' in next) || isStrMax(next.effectsSummary, 240)) &&
+             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+             next.updatedAt is timestamp &&
+             next.updatedAt <= request.time;
+    }
+
     function isValidProductDoc(data, storeId) {
       return data.keys().hasAll([
                'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
@@ -786,8 +834,10 @@ service cloud.firestore {
                'storeId', 'name', 'category', 'description', 'photoUrl', 'detectedColors',
                'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
                'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
-               'offer', 'importId', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'offer', 'importId', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.category is string && data.category.size() <= 40 &&
@@ -848,11 +898,115 @@ service cloud.firestore {
              data.styleRaw in ['CLASICO', 'MODERNO', 'OSCURO'] &&
              (!('targetRaw' in data) || data.targetRaw in ['CATALOGO', 'TARJETA']) &&
              data.showWhatsapp is bool &&
-             data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
-             data.customNote is string && data.customNote.size() <= 120 &&
+             isStrMax(data.whatsappPhone, 20) &&
+             isStrMax(data.customNote, 120) &&
              data.showWhatsappQr is bool &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isBrMode(v) { return v in ['LOGO', 'STORE_NAME', 'CUSTOM_PHRASE', 'LOGO_AND_NAME', 'NONE']; }
+    function isBrVar(v) { return v in ['ORIGINAL', 'WHITE', 'BLACK', 'AUTO']; }
+    function isBrShape(v) { return v in ['NONE', 'CIRCLE', 'ROUNDED_SQUARE', 'HEXAGON', 'HANG_TAG']; }
+    function isBrBg(v) { return v in ['TRANSPARENT', 'WHITE', 'BLACK', 'STORE_COLOR', 'GLASS']; }
+    function isBrBdr(v) { return v in ['NONE', 'STORE_PRIMARY', 'STORE_ACCENT', 'WHITE', 'BLACK']; }
+    function isBrPre(v) { return v in ['DISCREET', 'ROUND_SEAL', 'HANG_TAG', 'BORDERED_BADGE', 'STRONG', 'CUSTOM']; }
+    function isNumRange(v, lo, hi) { return v is number && v >= lo && v <= hi; }
+    function isStrMax(v, n) { return v is string && v.size() <= n; }
+
+    function isValidBrandingSettingsDoc(data, storeId) {
+      let keys = [
+        'storeId', 'modeRaw', 'customPhrase', 'headerLogoUri', 'watermarkLogoUri', 'fillerLogoUri',
+        'colorVariantRaw', 'autoCropMargins', 'removeWhiteBg', 'whiteBgThreshold',
+        'shapeRaw', 'backgroundRaw', 'borderColorModeRaw', 'borderWidthPx',
+        'softShadow', 'innerPaddingPercent', 'applyShapeToHeader',
+        'posXPercent', 'posYPercent', 'sizePercent', 'opacityPercent',
+        'scopeRaw', 'centerSealSizePercent', 'centerSealXPercent', 'centerSealYPercent',
+        'fillEmptyWithBrand', 'presetRaw',
+        'applyToSocialPosts', 'applyToPdfCatalog', 'applyToWebCatalog',
+        'updatedAtMs', 'updatedAt'
+      ];
+      return data.keys().hasAll(keys) && data.keys().hasOnly(keys) &&
+             data.storeId is string && data.storeId == storeId &&
+             isBrMode(data.modeRaw) &&
+             isStrMax(data.customPhrase, 40) &&
+             isStrMax(data.headerLogoUri, 400) &&
+             isStrMax(data.watermarkLogoUri, 400) &&
+             isStrMax(data.fillerLogoUri, 400) &&
+             isBrVar(data.colorVariantRaw) &&
+             data.autoCropMargins is bool &&
+             data.removeWhiteBg is bool &&
+             data.whiteBgThreshold is int && data.whiteBgThreshold >= 200 && data.whiteBgThreshold <= 255 &&
+             isBrShape(data.shapeRaw) &&
+             isBrBg(data.backgroundRaw) &&
+             isBrBdr(data.borderColorModeRaw) &&
+             isNumRange(data.borderWidthPx, 0, 6) &&
+             data.softShadow is bool &&
+             isNumRange(data.innerPaddingPercent, 0, 25) &&
+             data.applyShapeToHeader is bool &&
+             isNumRange(data.posXPercent, 0, 100) &&
+             isNumRange(data.posYPercent, 0, 100) &&
+             isNumRange(data.sizePercent, 5, 40) &&
+             isNumRange(data.opacityPercent, 20, 100) &&
+             data.scopeRaw in ['PER_PHOTO', 'CENTER_SEAL', 'BOTH'] &&
+             isNumRange(data.centerSealSizePercent, 5, 40) &&
+             isNumRange(data.centerSealXPercent, 0, 100) &&
+             isNumRange(data.centerSealYPercent, 0, 100) &&
+             data.fillEmptyWithBrand is bool &&
+             isBrPre(data.presetRaw) &&
+             data.applyToSocialPosts is bool &&
+             data.applyToPdfCatalog is bool &&
+             data.applyToWebCatalog is bool &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicWatermarkMap(wm) {
+      return wm is map &&
+             wm.keys().hasOnly([
+               'enabled', 'mode', 'phrase', 'colorVariant', 'shape', 'background',
+               'borderColorMode', 'borderWidthPx', 'softShadow', 'innerPaddingPercent',
+               'posX', 'posY', 'size', 'opacity', 'preset'
+             ]) &&
+             (!('enabled' in wm) || wm.enabled is bool) &&
+             (!('mode' in wm) || isBrMode(wm.mode)) &&
+             (!('phrase' in wm) || isStrMax(wm.phrase, 40)) &&
+             (!('colorVariant' in wm) || isBrVar(wm.colorVariant)) &&
+             (!('shape' in wm) || isBrShape(wm.shape)) &&
+             (!('background' in wm) || isBrBg(wm.background)) &&
+             (!('borderColorMode' in wm) || isBrBdr(wm.borderColorMode)) &&
+             (!('borderWidthPx' in wm) || isNumRange(wm.borderWidthPx, 0, 6)) &&
+             (!('softShadow' in wm) || wm.softShadow is bool) &&
+             (!('innerPaddingPercent' in wm) || isNumRange(wm.innerPaddingPercent, 0, 25)) &&
+             (!('posX' in wm) || isNumRange(wm.posX, 0, 100)) &&
+             (!('posY' in wm) || isNumRange(wm.posY, 0, 100)) &&
+             (!('size' in wm) || isNumRange(wm.size, 5, 40)) &&
+             (!('opacity' in wm) || isNumRange(wm.opacity, 20, 100)) &&
+             (!('preset' in wm) || isBrPre(wm.preset));
+    }
+
+    function isValidCatalogFirstItem(it) {
+      return it is map &&
+             it.keys().hasAll(['id', 'name', 'salePrice', 'stock', 'availabilityStatus']) &&
+             it.stock is int && it.stock >= 0 &&
+             it.salePrice is number && it.salePrice >= 0 &&
+             (!('originalPrice' in it) || (it.originalPrice is number && it.originalPrice >= 0)) &&
+             (!('offerLabel' in it) || isStrMax(it.offerLabel, 24)) &&
+             (!('offerEndsAtMs' in it) || (it.offerEndsAtMs is int && it.offerEndsAtMs >= 0)) &&
+             (!('isCombo' in it) || it.isCombo is bool) &&
+             (!('promoTag' in it) || isStrMax(it.promoTag, 32)) &&
+             (!('description' in it) || isStrMax(it.description, 300)) &&
+             (!('photoRef' in it) ||
+              (it.photoRef is map &&
+               it.photoRef.keys().hasAll(['pack', 'key', 'v']) &&
+               it.photoRef.keys().hasOnly(['pack', 'key', 'v']) &&
+               it.photoRef.pack is string && it.photoRef.pack.size() >= 1 && it.photoRef.pack.size() <= 40 &&
+               it.photoRef.key is string && it.photoRef.key.size() >= 1 && it.photoRef.key.size() <= 120 &&
+               it.photoRef.v is string && it.photoRef.v.size() >= 1 && it.photoRef.v.size() <= 24)) &&
+             (!('lqip' in it) ||
+              (isStrMax(it.lqip, 1200) &&
+               (it.lqip == '' || it.lqip.matches('^data:image/(webp|jpeg|png);base64,.+$')))) &&
+             !it.keys().hasAny(['unitCost', 'stockValue', 'commission', 'fixedSellerProfit']);
     }
 
     function isValidPublicCatalogStore(data, storeId) {
@@ -864,49 +1018,25 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'storeCode', 'name', 'active', 'blockedReason', 'publicCatalogEnabled',
                'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'promotions',
-               'previousCodes', 'watermarkEnabled',
+               'previousCodes', 'watermarkEnabled', 'publicLogo', 'watermark',
                'updatedAtMs', 'updatedAt'
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              isValidStoreCode(data.storeCode) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              data.active is bool &&
-             (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 40)) &&
+             (!('blockedReason' in data) || isStrMax(data.blockedReason, 40)) &&
              (!('publicCatalogEnabled' in data) || data.publicCatalogEnabled is bool) &&
              (!('watermarkEnabled' in data) || data.watermarkEnabled is bool) &&
+             (!('publicLogo' in data) ||
+              (isStrMax(data.publicLogo, 42000) &&
+               (data.publicLogo == '' || data.publicLogo.matches('^data:image/(webp|png);base64,.+$')))) &&
+             (!('watermark' in data) || isValidPublicWatermarkMap(data.watermark)) &&
              data.expiresAtMs is int && data.expiresAtMs >= 0 &&
              data.publicSellers is map &&
-             data.ownerWhatsapp is string && data.ownerWhatsapp.size() <= 20 &&
+             isStrMax(data.ownerWhatsapp, 20) &&
              data.items is list && data.items.size() <= 500 &&
-             (data.items.size() == 0 ||
-              (data.items[0] is map &&
-               'id' in data.items[0] &&
-               'name' in data.items[0] &&
-               'salePrice' in data.items[0] &&
-               'stock' in data.items[0] &&
-               'availabilityStatus' in data.items[0] &&
-               data.items[0].stock is int && data.items[0].stock >= 0 &&
-               data.items[0].salePrice is number && data.items[0].salePrice >= 0 &&
-               (!('originalPrice' in data.items[0]) || (data.items[0].originalPrice is number && data.items[0].originalPrice >= 0)) &&
-               (!('offerLabel' in data.items[0]) || (data.items[0].offerLabel is string && data.items[0].offerLabel.size() <= 24)) &&
-               (!('offerEndsAtMs' in data.items[0]) || (data.items[0].offerEndsAtMs is int && data.items[0].offerEndsAtMs >= 0)) &&
-               (!('isCombo' in data.items[0]) || data.items[0].isCombo is bool) &&
-               (!('promoTag' in data.items[0]) || (data.items[0].promoTag is string && data.items[0].promoTag.size() <= 32)) &&
-               (!('description' in data.items[0]) || (data.items[0].description is string && data.items[0].description.size() <= 300)) &&
-               (!('photoRef' in data.items[0]) ||
-                (data.items[0].photoRef is map &&
-                 data.items[0].photoRef.keys().hasAll(['pack', 'key', 'v']) &&
-                 data.items[0].photoRef.keys().hasOnly(['pack', 'key', 'v']) &&
-                 data.items[0].photoRef.pack is string && data.items[0].photoRef.pack.size() >= 1 && data.items[0].photoRef.pack.size() <= 40 &&
-                 data.items[0].photoRef.key is string && data.items[0].photoRef.key.size() >= 1 && data.items[0].photoRef.key.size() <= 120 &&
-                 data.items[0].photoRef.v is string && data.items[0].photoRef.v.size() >= 1 && data.items[0].photoRef.v.size() <= 24)) &&
-               (!('lqip' in data.items[0]) ||
-                (data.items[0].lqip is string && data.items[0].lqip.size() <= 1200 &&
-                 (data.items[0].lqip == '' || data.items[0].lqip.matches('^data:image/(webp|jpeg|png);base64,.+$')))) &&
-               !('unitCost' in data.items[0]) &&
-               !('stockValue' in data.items[0]) &&
-               !('commission' in data.items[0]) &&
-               !('fixedSellerProfit' in data.items[0]))) &&
+             (data.items.size() == 0 || isValidCatalogFirstItem(data.items[0])) &&
              (!('promotions' in data) || (data.promotions is list && data.promotions.size() <= 20)) &&
              (!('previousCodes' in data) || isValidPreviousStoreCodes(data.previousCodes)) &&
              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
@@ -930,8 +1060,10 @@ service cloud.firestore {
                'returnedTotal', 'returnStatusRaw',
                'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs',
                'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
-               'createdAt', 'updatedAt'
+               'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              !('unitCost' in data) &&
              !('costo' in data) &&
              data.storeId is string && data.storeId == storeId &&
@@ -988,8 +1120,10 @@ service cloud.firestore {
                'storeId', 'typeRaw', 'value', 'active',
                'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount',
                'minPurchase', 'scopeRaw', 'productIds', 'allowStacking',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.typeRaw in ['PERCENT', 'FIXED'] &&
              data.value is number && data.value > 0 &&
@@ -1021,8 +1155,10 @@ service cloud.firestore {
                'storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems',
                'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent',
                'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.typeRaw in ['COMBO', 'BUY_X_PAY_Y', 'SECOND_UNIT_DISCOUNT', 'QUANTITY_PRICE'] &&
@@ -1112,8 +1248,10 @@ service cloud.firestore {
                'sellerName', 'sellerWhatsapp', 'statusRaw', 'sourceRaw',
                'source', 'sourceRef',
                'reassignedBy', 'reassignedAtMs', 'notes', 'createdAtMs',
-               'updatedAtMs', 'createdAt', 'updatedAt'
+               'updatedAtMs', 'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 80 &&
              data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 80 &&
@@ -1155,8 +1293,10 @@ service cloud.firestore {
                'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'storeCreditBalance', 'lastOrderAtMs',
                'lastPurchaseAtMs', 'purchaseCount', 'totalSpent', 'lastProductName', 'lastContactedAtMs',
                'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
-               'createdAt', 'updatedAt'
+               'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.createdBy is string && data.createdBy.size() <= 128 &&
              data.vendedorId is string && data.vendedorId.size() <= 128 &&
@@ -1192,8 +1332,10 @@ service cloud.firestore {
              data.keys().hasOnly([
                'storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note',
                'recordedByUid', 'recordedByEmail', 'recordedByName',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
+               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
              ]) &&
+             isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
              data.categoryRaw in ['ALQUILER', 'MERCADERIA', 'SUELDOS', 'SERVICIOS', 'TRANSPORTE', 'IMPUESTOS', 'OTROS'] &&
@@ -1742,50 +1884,54 @@ service cloud.firestore {
         let prev = resource.data;
         let isStockOnly = changed.hasOnly(['stock', 'inStock', 'updatedAt', 'updatedAtMs']);
         let isOfferOnly = !isStockOnly && changed.hasOnly(['offer', 'updatedAt', 'updatedAtMs']);
-        return (
-                 isStockOnly &&
-                 changed.hasAll(['stock', 'updatedAt']) &&
-                 prev.active == true &&
-                 next.stock is int &&
-                 next.stock >= 0 &&
-                 next.stock <= 1000000 &&
-                 (!('inStock' in changed) || next.inStock == (next.stock > 0)) &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time &&
-                 (
-                   (next.stock < prev.stock &&
-                    (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.visible == true))) ||
-                   (next.stock > prev.stock &&
-                    (isSuper() ||
-                     isActiveStoreManager(storeId) ||
-                     (isActiveStoreSellerList(storeId) &&
-                      ('sellersCanRegisterReturns' in storeDoc(storeId)) &&
-                      storeDoc(storeId).sellersCanRegisterReturns == true)))
-                 )
-               ) ||
-               (
-                 isOfferOnly &&
-                 changed.hasAll(['updatedAt']) &&
-                 (isSuper() || isActiveStoreManager(storeId)) &&
-                 (!('offer' in next) || isValidProductOfferMap(next.offer, prev.salePrice)) &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time
-               ) ||
-               (
-                 !isStockOnly &&
-                 !isOfferOnly &&
-                 (
-                   isSuper() ||
-                   isActiveStoreOwner(storeId) ||
-                   (isActiveStoreAdminOnly(storeId) &&
-                    next.allowPreOrderWithoutStock == prev.allowPreOrderWithoutStock)
-                 ) &&
-                 next.storeId == prev.storeId &&
-                 next.createdAt == prev.createdAt &&
-                 isValidProductDoc(next, storeId)
-               );
+        return isTrashToggleShape()
+                 ? isTrashToggleUpdate(storeId)
+                 : (
+                     (
+                       isStockOnly &&
+                       changed.hasAll(['stock', 'updatedAt']) &&
+                       prev.active == true &&
+                       next.stock is int &&
+                       next.stock >= 0 &&
+                       next.stock <= 1000000 &&
+                       (!('inStock' in changed) || next.inStock == (next.stock > 0)) &&
+                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                       next.updatedAt is timestamp &&
+                       next.updatedAt <= request.time &&
+                       (
+                         (next.stock < prev.stock &&
+                          (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.visible == true))) ||
+                         (next.stock > prev.stock &&
+                          (isSuper() ||
+                           isActiveStoreManager(storeId) ||
+                           (isActiveStoreSellerList(storeId) &&
+                            ('sellersCanRegisterReturns' in storeDoc(storeId)) &&
+                            storeDoc(storeId).sellersCanRegisterReturns == true)))
+                       )
+                     ) ||
+                     (
+                       isOfferOnly &&
+                       changed.hasAll(['updatedAt']) &&
+                       (isSuper() || isActiveStoreManager(storeId)) &&
+                       (!('offer' in next) || isValidProductOfferMap(next.offer, prev.salePrice)) &&
+                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                       next.updatedAt is timestamp &&
+                       next.updatedAt <= request.time
+                     ) ||
+                     (
+                       !isStockOnly &&
+                       !isOfferOnly &&
+                       (
+                         isSuper() ||
+                         isActiveStoreOwner(storeId) ||
+                         (isActiveStoreAdminOnly(storeId) &&
+                          next.allowPreOrderWithoutStock == prev.allowPreOrderWithoutStock)
+                       ) &&
+                       next.storeId == prev.storeId &&
+                       next.createdAt == prev.createdAt &&
+                       isValidProductDoc(next, storeId)
+                     )
+                   );
       }
 
       match /products/{productId} {
@@ -1800,7 +1946,8 @@ service cloud.firestore {
                            (isActiveStoreAdminOnly(storeId) && request.resource.data.allowPreOrderWithoutStock == false)
                          );
         allow update: if isValidId(productId) && canUpdateProductDoc(storeId);
-        allow delete: if isValidId(productId) && (isSuper() || isActiveStoreManager(storeId));
+        allow delete: if isValidId(productId) &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
 
         match /private/{docId} {
           allow get: if isSuper() ||
@@ -1812,7 +1959,9 @@ service cloud.firestore {
                                    isValidProductPrivateDoc(request.resource.data);
           allow delete: if isValidId(productId) &&
                            docId == 'data' &&
-                           (isSuper() || isActiveStoreManager(storeId));
+                           (isSuper() ||
+                            (isActiveStoreManager(storeId) &&
+                             get(/databases/$(database)/documents/stores/$(storeId)/products/$(productId)).data.deleted == true));
         }
       }
 
@@ -1915,8 +2064,10 @@ service cloud.firestore {
                          isValidSaleDoc(request.resource.data, storeId) &&
                          (isSuper() ||
                           isActiveStoreManagerOrFlag(storeId, request.resource.data.sellerEmail == authEmail()));
-        allow update: if isValidId(saleId) && canUpdateSaleDoc(storeId);
-        allow delete: if isValidId(saleId) && (isSuper() || isActiveStoreManager(storeId));
+        allow update: if isValidId(saleId) &&
+                         (isTrashToggleShape() ? isTrashToggleUpdate(storeId) : canUpdateSaleDoc(storeId));
+        allow delete: if isValidId(saleId) &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
 
         match /payments/{paymentId} {
           allow get, list: if isSuper() ||
@@ -1932,7 +2083,10 @@ service cloud.firestore {
                               (isSuper() || isActiveStoreManager(storeId)))
                            );
           allow update: if false;
-          allow delete: if isValidId(saleId) && isValidId(paymentId) && (isSuper() || isActiveStoreManager(storeId));
+          allow delete: if isValidId(saleId) && isValidId(paymentId) &&
+                           (isSuper() ||
+                            (isActiveStoreManager(storeId) &&
+                             get(/databases/$(database)/documents/stores/$(storeId)/sales/$(saleId)).data.deleted == true));
         }
       }
 
@@ -1955,65 +2109,85 @@ service cloud.firestore {
                            request.resource.data.vendedorId == request.auth.uid &&
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(preOrderId) &&
-                         isValidPreOrderDoc(request.resource.data, storeId) &&
-                         request.resource.data.storeId == resource.data.storeId &&
-                         request.resource.data.createdAt == resource.data.createdAt &&
-                         (isSuper() ||
-                          isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerList(storeId) &&
-                           isSellerOwnerOfPreOrder(resource.data) &&
-                           request.resource.data.vendedorId == resource.data.vendedorId &&
-                           request.resource.data.sellerEmail == resource.data.sellerEmail &&
-                           request.resource.data.sellerId == resource.data.sellerId));
-        allow delete: if isValidId(preOrderId) && (isSuper() || isActiveStoreManager(storeId));
+                         (isTrashToggleShape()
+                           ? isTrashToggleUpdate(storeId)
+                           : (
+                               isValidPreOrderDoc(request.resource.data, storeId) &&
+                               request.resource.data.storeId == resource.data.storeId &&
+                               request.resource.data.createdAt == resource.data.createdAt &&
+                               (isSuper() ||
+                                isActiveStoreManager(storeId) ||
+                                (isActiveStoreSellerList(storeId) &&
+                                 isSellerOwnerOfPreOrder(resource.data) &&
+                                 request.resource.data.vendedorId == resource.data.vendedorId &&
+                                 request.resource.data.sellerEmail == resource.data.sellerEmail &&
+                                 request.resource.data.sellerId == resource.data.sellerId))
+                             )
+                         );
+        allow delete: if isValidId(preOrderId) &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
       }
 
       function canUpdateClientDoc(storeId) {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         let next = request.resource.data;
         let prev = resource.data;
-        let isPartial = changed.hasOnly([
+        let isTrash = changed.hasOnly(['deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary', 'updatedAtMs', 'updatedAt']) &&
+                      changed.hasAll(['deleted', 'deletedAtMs', 'deletedBy', 'updatedAt']);
+        let isPartial = !isTrash && changed.hasOnly([
           'creditBalance', 'storeCreditBalance', 'lastOrderAtMs', 'lastPurchaseAtMs', 'purchaseCount',
           'totalSpent', 'lastProductName', 'lastContactedAtMs', 'updatedAtMs', 'updatedAt'
         ]);
-        return (
-                 isPartial &&
-                 (isSuper() || isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(prev))) &&
-                 changed.hasAll(['updatedAt']) &&
-                 changed.hasAny([
-                   'creditBalance', 'storeCreditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs',
-                   'purchaseCount', 'totalSpent', 'lastProductName', 'lastOrderAtMs'
-                 ]) &&
-                 (!('creditBalance' in changed) || (next.creditBalance is number && next.creditBalance >= -0.01)) &&
-                 (!('storeCreditBalance' in changed) || (next.storeCreditBalance is number && next.storeCreditBalance >= 0)) &&
-                 (!('lastOrderAtMs' in changed) || (next.lastOrderAtMs is int && next.lastOrderAtMs >= 0)) &&
-                 (!('lastPurchaseAtMs' in changed) || (next.lastPurchaseAtMs is int && next.lastPurchaseAtMs >= 0)) &&
-                 (!('purchaseCount' in changed) || (next.purchaseCount is int && next.purchaseCount >= 0)) &&
-                 (!('totalSpent' in changed) || (next.totalSpent is number && next.totalSpent >= 0)) &&
-                 (!('lastProductName' in changed) || (next.lastProductName is string && next.lastProductName.size() <= 100)) &&
-                 (!('lastContactedAtMs' in changed) || (next.lastContactedAtMs is int && next.lastContactedAtMs >= 0)) &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time
-               ) ||
-               (
-                 !isPartial &&
-                 (isSuper() ||
-                  isActiveStoreManager(storeId) ||
-                  (isActiveStoreSellerList(storeId) &&
-                   isSellerOwnerOfClient(prev) &&
-                   next.createdBy == prev.createdBy &&
-                   next.vendedorId == prev.vendedorId &&
-                   next.sellerEmail == prev.sellerEmail &&
-                   next.sellerId == prev.sellerId)) &&
-                 next.storeId == prev.storeId &&
-                 next.createdAt == prev.createdAt &&
-                 isValidClientDoc(next, storeId)
-               );
+        return isTrash
+                 ? isTrashToggleUpdate(storeId)
+                 : (
+                     (
+                       isPartial &&
+                       (isSuper() || isActiveStoreManagerOrFlag(storeId, isSellerOwnerOfClient(prev))) &&
+                       changed.hasAll(['updatedAt']) &&
+                       changed.hasAny([
+                         'creditBalance', 'storeCreditBalance', 'lastContactedAtMs', 'lastPurchaseAtMs',
+                         'purchaseCount', 'totalSpent', 'lastProductName', 'lastOrderAtMs'
+                       ]) &&
+                       (!('creditBalance' in changed) || (next.creditBalance is number && next.creditBalance >= -0.01)) &&
+                       (!('storeCreditBalance' in changed) || (next.storeCreditBalance is number && next.storeCreditBalance >= 0)) &&
+                       (!('lastOrderAtMs' in changed) || (next.lastOrderAtMs is int && next.lastOrderAtMs >= 0)) &&
+                       (!('lastPurchaseAtMs' in changed) || (next.lastPurchaseAtMs is int && next.lastPurchaseAtMs >= 0)) &&
+                       (!('purchaseCount' in changed) || (next.purchaseCount is int && next.purchaseCount >= 0)) &&
+                       (!('totalSpent' in changed) || (next.totalSpent is number && next.totalSpent >= 0)) &&
+                       (!('lastProductName' in changed) || (next.lastProductName is string && next.lastProductName.size() <= 100)) &&
+                       (!('lastContactedAtMs' in changed) || (next.lastContactedAtMs is int && next.lastContactedAtMs >= 0)) &&
+                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+                       next.updatedAt is timestamp &&
+                       next.updatedAt <= request.time
+                     ) ||
+                     (
+                       !isPartial &&
+                       (
+                         isSuper() ||
+                         (
+                           isSignedIn() &&
+                           isActiveStore(storeId) &&
+                           (
+                             isStoreManagerInData(storeDoc(storeId), authEmail()) ||
+                             (emailMatchInList(storeDoc(storeId), 'sellerEmails', authEmail(), request.auth.token.email) &&
+                              isSellerOwnerOfClient(prev) &&
+                              next.createdBy == prev.createdBy &&
+                              next.vendedorId == prev.vendedorId &&
+                              next.sellerEmail == prev.sellerEmail &&
+                              next.sellerId == prev.sellerId)
+                           )
+                         )
+                       ) &&
+                       next.storeId == prev.storeId &&
+                       next.createdAt == prev.createdAt &&
+                       isValidClientDoc(next, storeId)
+                     )
+                   );
       }
 
       match /clients/{clientId} {
-        // Regla estricta: vendedor solo lee, crea, edita y elimina clientes con createdBy == su uid; dueño/admin/super ven todos los de la tienda.
+        // Regla estricta: vendedor solo lee, crea y edita clientes con createdBy == su uid; dueño/admin/super ven todos los de la tienda y mueven a papelera.
         allow get, list: if isSuper() ||
                             isActiveStoreManager(storeId) ||
                             (isActiveStoreSellerList(storeId) && isSellerOwnerOfClient(resource.data));
@@ -2026,9 +2200,7 @@ service cloud.firestore {
                            request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(clientId) && canUpdateClientDoc(storeId);
         allow delete: if isValidId(clientId) &&
-                         (isSuper() ||
-                          isActiveStoreManager(storeId) ||
-                          (isActiveStoreSellerList(storeId) && isSellerOwnerOfClient(resource.data)));
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
       }
 
       match /audit_logs/{logId} {
@@ -2086,8 +2258,10 @@ service cloud.firestore {
                          isValidDiscountCodeDoc(request.resource.data, storeId) &&
                          request.resource.data.usedCount == 0 &&
                          (isSuper() || isActiveStoreManager(storeId));
-        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') && canUpdateDiscountCode(storeId);
-        allow delete: if codeId.matches('^[A-Z0-9]{4,12}$') && (isSuper() || isActiveStoreManager(storeId));
+        allow update: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         (isTrashToggleShape() ? isTrashToggleUpdate(storeId) : canUpdateDiscountCode(storeId));
+        allow delete: if codeId.matches('^[A-Z0-9]{4,12}$') &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
       }
 
       function canUpdatePromotionDoc(storeId) {
@@ -2136,8 +2310,10 @@ service cloud.firestore {
                          isValidPromotionDoc(request.resource.data, storeId) &&
                          request.resource.data.usedCount == 0 &&
                          (isSuper() || isActiveStoreManager(storeId));
-        allow update: if isValidId(promoId) && canUpdatePromotionDoc(storeId);
-        allow delete: if isValidId(promoId) && (isSuper() || isActiveStoreManager(storeId));
+        allow update: if isValidId(promoId) &&
+                         (isTrashToggleShape() ? isTrashToggleUpdate(storeId) : canUpdatePromotionDoc(storeId));
+        allow delete: if isValidId(promoId) &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
       }
 
       match /payments/{paymentId} {
@@ -2157,14 +2333,20 @@ service cloud.firestore {
                          request.resource.data.recordedByUid == request.auth.uid &&
                          request.resource.data.recordedByEmail == authEmail();
         allow update: if isValidId(expenseId) &&
-                         (isSuper() || isActiveStoreManager(storeId)) &&
-                         isValidExpenseDoc(request.resource.data, storeId) &&
-                         request.resource.data.storeId == resource.data.storeId &&
-                         request.resource.data.recordedByUid == resource.data.recordedByUid &&
-                         request.resource.data.recordedByEmail == resource.data.recordedByEmail &&
-                         request.resource.data.createdAtMs == resource.data.createdAtMs &&
-                         request.resource.data.createdAt == resource.data.createdAt;
-        allow delete: if isValidId(expenseId) && (isSuper() || isActiveStoreManager(storeId));
+                         (isTrashToggleShape()
+                           ? isTrashToggleUpdate(storeId)
+                           : (
+                               (isSuper() || isActiveStoreManager(storeId)) &&
+                               isValidExpenseDoc(request.resource.data, storeId) &&
+                               request.resource.data.storeId == resource.data.storeId &&
+                               request.resource.data.recordedByUid == resource.data.recordedByUid &&
+                               request.resource.data.recordedByEmail == resource.data.recordedByEmail &&
+                               request.resource.data.createdAtMs == resource.data.createdAtMs &&
+                               request.resource.data.createdAt == resource.data.createdAt
+                             )
+                         );
+        allow delete: if isValidId(expenseId) &&
+                         (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
       }
 
       match /cash_movements/{movementId} {
@@ -2243,13 +2425,13 @@ service cloud.firestore {
       }
 
       match /settings/{docId} {
-        allow get: if docId == 'poster' &&
+        allow get: if (docId == 'poster' || docId == 'branding') &&
                       (isSuper() || isActiveStoreTeamMember(storeId));
         allow list: if isSuper();
-        allow create, update: if docId == 'poster' &&
-                                 (isSuper() || isActiveStoreManager(storeId)) &&
-                                 isValidPosterSettingsDoc(request.resource.data, storeId);
-        allow delete: if docId == 'poster' && isSuper();
+        allow create, update: if (isSuper() || isActiveStoreManager(storeId)) &&
+                                 ((docId == 'poster' && isValidPosterSettingsDoc(request.resource.data, storeId)) ||
+                                  (docId == 'branding' && isValidBrandingSettingsDoc(request.resource.data, storeId)));
+        allow delete: if (docId == 'poster' || docId == 'branding') && isSuper();
       }
 
       // ==================== A. LISTA DE ESPERA ("AVISAME CUANDO LLEGUÉ") ====================

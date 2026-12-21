@@ -484,7 +484,19 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("products").doc("p_vis").delete()
   );
-  // Owner/Admin CAN delete product + private/data
+  // Owner/Admin CANNOT hard-delete non-trashed product; must soft-delete first
+  await assertFails(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("p_hid").delete()
+  );
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("products").doc("p_hid").update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: ADMIN_MODA_EMAIL,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(100),
+    })
+  );
   await assertSucceeds(
     adminDb.collection("stores").doc(storeId).collection("products").doc("p_hid").delete()
   );
@@ -510,7 +522,8 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
       updatedAt: pastDate(100),
     })
   );
-  await assertSucceeds(
+  // Seller CANNOT delete even their own client (moves to Papelera require owner/admin)
+  await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("clients").doc("cli_s1_opt").delete()
   );
   await assertFails(
@@ -522,8 +535,18 @@ test("Phase 2, 3, 6B & 6: Owner/Admin/Seller permissions, quotas, sellerCode, pu
   await assertFails(
     seller1Db.collection("stores").doc(storeId).collection("clients").get()
   );
-  // Owner & Admin can read & delete any client
+  // Owner & Admin can read any client and delete only after soft-deleting to Papelera
   await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("clients").get());
+  await assertFails(adminDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").delete());
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: ADMIN_MODA_EMAIL,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(90),
+    })
+  );
   await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("clients").doc("cli_s2").delete());
 
   // 5) Manager reassigns pre-order & writes immutable audit log; ONLY Superuser can read audit_logs
@@ -4183,9 +4206,21 @@ test("Discount codes: manager CRUD + seller atomic checkout increment + paused/e
     })
   );
 
-  // 8) Seller cannot delete discount code; Admin/Owner can delete
+  // 8) Seller cannot delete discount code; Owner must soft-delete before permanent delete
   await assertFails(
     sellerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").delete()
+  );
+  await assertFails(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").delete()
+  );
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: OWNER_MODA_EMAIL,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
   );
   await assertSucceeds(
     ownerDb.collection("stores").doc(storeId).collection("discount_codes").doc("VERANO15").delete()
@@ -4390,6 +4425,16 @@ test("Fase 6: Client reactivation/purchase stats rules, manager-only expenses/ca
       amount: 0,
     })
   );
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1").delete());
+  await assertSucceeds(
+    ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1").update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: OWNER_MODA_EMAIL,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    })
+  );
   await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("expenses").doc("exp_1").delete());
 
   // 4) Cash sessions: Owner opens, Admin adds movement & closes; Seller denied; closed session immutable
@@ -4583,8 +4628,17 @@ test("Part G & H: Manager-only cleanup of pre_orders/sales/payments, stock retur
     })
   );
 
-  // 2) Admin CAN delete pre-order & emit CLEANUP_PENDING_ITEMS platform audit log, but CANNOT create non-cleanup platform logs or read platform logs
-  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").delete());
+  // 2) Admin CAN soft-delete pre-order to Papelera & emit CLEANUP_PENDING_ITEMS platform audit log, but CANNOT hard-delete non-trashed doc or read platform logs
+  await assertFails(adminDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").delete());
+  await assertSucceeds(
+    adminDb.collection("stores").doc(storeId).collection("pre_orders").doc("po_clean_1").update({
+      deleted: true,
+      deletedAtMs: Date.now() - 95,
+      deletedBy: ADMIN_MODA_EMAIL,
+      updatedAtMs: Date.now() - 95,
+      updatedAt: pastDate(95),
+    })
+  );
   await assertSucceeds(
     adminDb.collection("platform_audit_logs").doc("paud_admin_ok").set({
       storeId: "PLATFORM",
@@ -4613,14 +4667,26 @@ test("Part G & H: Manager-only cleanup of pre_orders/sales/payments, stock retur
   );
   await assertFails(adminDb.collection("platform_audit_logs").get());
 
-  // 3) Owner CAN delete sale + payment subcollection, return stock (> previous), and decrement client balance/purchaseCount/totalSpent atomically
+  // 3) Owner CAN soft-delete sale (preserving payments subcollection), return stock (> previous), and decrement client balance/purchaseCount/totalSpent atomically
   const now = pastDate(50);
   const nowMs = Date.now() - 50;
   const cleanupBatch = ownerDb.batch();
-  cleanupBatch.delete(
-    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").collection("payments").doc("pay_1")
-  );
-  cleanupBatch.delete(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1"));
+  cleanupBatch.update(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1"), {
+    deleted: true,
+    deletedAtMs: nowMs,
+    deletedBy: OWNER_MODA_EMAIL,
+    effectsReverted: {
+      stockRestored: { prod_1: 1 },
+      clientId: "cli_1",
+      clientCreditSubtracted: 25000,
+      clientPurchaseCountSubtracted: 1,
+      clientTotalSpentSubtracted: 25000,
+      summary: "Stock devuelto (+1 u.) · Saldo cliente ajustado",
+    },
+    effectsSummary: "Stock devuelto (+1 u.) · Saldo cliente ajustado",
+    updatedAtMs: nowMs,
+    updatedAt: now,
+  });
   cleanupBatch.update(ownerDb.collection("stores").doc(storeId).collection("products").doc("prod_1"), {
     stock: 6,
     inStock: true,
@@ -4635,6 +4701,13 @@ test("Part G & H: Manager-only cleanup of pre_orders/sales/payments, stock retur
     updatedAt: now,
   });
   await assertSucceeds(cleanupBatch.commit());
+  // Now that sale_clean_1 has deleted == true, Owner can permanently delete its payment subdoc and the sale doc
+  const purgeBatch = ownerDb.batch();
+  purgeBatch.delete(
+    ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1").collection("payments").doc("pay_1")
+  );
+  purgeBatch.delete(ownerDb.collection("stores").doc(storeId).collection("sales").doc("sale_clean_1"));
+  await assertSucceeds(purgeBatch.commit());
 
   // 4) Superuser CAN toggle kazitaBrandHidden and read platform_audit_logs; Owner CANNOT change kazitaBrandHidden
   await assertFails(
@@ -4909,8 +4982,18 @@ test("Bulk CSV/XLSX product import: OWNER/ADMIN batch create/update with importI
     })
   );
 
-  // 5) Undo import: SELLER cannot delete; OWNER CAN batch delete product + private/data
+  // 5) Undo import: SELLER cannot delete; OWNER soft-deletes to Papelera first, then can purge product + private/data
   await assertFails(sellerDb.collection("stores").doc(storeId).collection("products").doc("prod_imp_owner_1").delete());
+  await assertFails(ownerProdRef.collection("private").doc("data").delete());
+  await assertSucceeds(
+    ownerProdRef.update({
+      deleted: true,
+      deletedAtMs: Date.now() - 50,
+      deletedBy: OWNER_MODA_EMAIL,
+      updatedAtMs: Date.now() - 50,
+      updatedAt: pastDate(50),
+    })
+  );
   const undoBatch = ownerDb.batch();
   undoBatch.delete(ownerProdRef.collection("private").doc("data"));
   undoBatch.delete(ownerProdRef);
@@ -6757,6 +6840,387 @@ test("42. Optional product description (<= 300 chars) stays backwards compatible
   await assertFails(pubRef.set(makeCatalog({ description: "b".repeat(301) })));
   await assertFails(pubRef.set(makeCatalog({ description: ["no"] })));
 });
+
+test("43. Papelera de recuperación (30 días): soft-delete, restore, hard-delete guard, subdocs, and type validation", async () => {
+  const path = require("path");
+  const rutDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
+  const firebaseCompatMod = require(require.resolve("firebase/compat/app", { paths: [rutDir] }));
+  const firebaseCompat = firebaseCompatMod.default || firebaseCompatMod;
+  require(require.resolve("firebase/compat/firestore", { paths: [rutDir] }));
+  const FieldValue = firebaseCompat.firestore.FieldValue;
+
+  const storeId = "store_trash_test";
+  const nowMs = Date.now() - 1000;
+  const now = pastDate(1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin").set(
+      buildMemberDoc(storeId, { uid: "uid-admin", name: "Ana Admin", email: ADMIN_MODA_EMAIL, roleRaw: "ADMIN", sellerCode: "ADM123", catalogCode: "ADM123" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").set(
+      buildMemberDoc(storeId, { uid: "uid-s1", name: "Camila", email: SELLER_MODA_EMAIL, roleRaw: "SELLER", sellerCode: "CAMI78", catalogCode: "CAMI78" })
+    );
+    await db.collection("stores").doc(storeId).collection("products").doc("p_tr").set(buildProductDoc(storeId));
+    await db.collection("stores").doc(storeId).collection("products").doc("p_tr").collection("private").doc("data").set(buildProductPrivateDoc());
+    await db.collection("stores").doc(storeId).collection("clients").doc("c_tr").set(buildClientDoc(storeId));
+    await db.collection("stores").doc(storeId).collection("pre_orders").doc("po_tr").set(buildPreOrderDoc(storeId));
+    await db.collection("stores").doc(storeId).collection("sales").doc("s_tr").set({
+      storeId,
+      sellerId: "mem_seller_1",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "1x Campera",
+      totalAmount: 45000,
+      sellerProfitEarned: 4500,
+      createdAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("stores").doc(storeId).collection("sales").doc("s_tr").collection("payments").doc("pay_tr").set({
+      storeId,
+      saleId: "s_tr",
+      amount: 10000,
+      paymentMethodRaw: "EFECTIVO",
+      recordedByUid: "uid-owner",
+      recordedByEmail: OWNER_MODA_EMAIL,
+      recordedByName: "Carla Dueña",
+      createdAtMs: nowMs,
+      createdAt: now,
+    });
+    await db.collection("stores").doc(storeId).collection("discount_codes").doc("TRASH10").set({
+      storeId,
+      code: "TRASH10",
+      discountTypeRaw: "PERCENT",
+      discountValue: 10,
+      active: true,
+      usageCount: 0,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("stores").doc(storeId).collection("promotions").doc("promo_tr").set({
+      storeId,
+      name: "Promo 2x1",
+      promoTypeRaw: "BUY_X_GET_Y",
+      active: true,
+      productIds: ["p_tr"],
+      buyQty: 2,
+      payQty: 1,
+      bundlePrice: 0,
+      discountPercent: 0,
+      comboItems: [],
+      priority: 1,
+      validFromMs: 0,
+      validUntilMs: 0,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("stores").doc(storeId).collection("expenses").doc("exp_tr").set({
+      storeId,
+      title: "Bolsa kraft",
+      categoryRaw: "EMPAQUE",
+      amount: 5000,
+      paymentMethodRaw: "EFECTIVO",
+      notes: "",
+      recordedByUid: "uid-owner",
+      recordedByEmail: OWNER_MODA_EMAIL,
+      recordedByName: "Carla Dueña",
+      expenseDateMs: nowMs,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  const targets = [
+    ["products", "p_tr"],
+    ["clients", "c_tr"],
+    ["pre_orders", "po_tr"],
+    ["sales", "s_tr"],
+    ["discount_codes", "TRASH10"],
+    ["promotions", "promo_tr"],
+    ["expenses", "exp_tr"],
+  ];
+
+  // 1) Seller CANNOT soft-delete, restore, or hard-delete any of the 7 collections
+  for (const [col, id] of targets) {
+    const ref = sellerDb.collection("stores").doc(storeId).collection(col).doc(id);
+    await assertFails(ref.update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: SELLER_MODA_EMAIL,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    }));
+    await assertFails(ref.delete());
+  }
+
+  // 2) Invalid trash field types/values are rejected for Owner/Admin
+  const prodOwnerRef = ownerDb.collection("stores").doc(storeId).collection("products").doc("p_tr");
+  await assertFails(prodOwnerRef.update({ deleted: "yes", updatedAtMs: Date.now(), updatedAt: pastDate(50) }));
+  await assertFails(prodOwnerRef.update({ deleted: true, deletedAtMs: 0, deletedBy: OWNER_MODA_EMAIL, updatedAtMs: Date.now(), updatedAt: pastDate(50) }));
+  await assertFails(prodOwnerRef.update({ deleted: true, deletedAtMs: -5, deletedBy: OWNER_MODA_EMAIL, updatedAtMs: Date.now(), updatedAt: pastDate(50) }));
+  await assertFails(prodOwnerRef.update({
+    deleted: true,
+    deletedAtMs: Date.now(),
+    deletedBy: OWNER_MODA_EMAIL,
+    effectsSummary: "x".repeat(241),
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(50),
+  }));
+  await assertFails(prodOwnerRef.update({
+    deleted: true,
+    deletedAtMs: Date.now(),
+    deletedBy: OWNER_MODA_EMAIL,
+    effectsReverted: { unknownKey: true },
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(50),
+  }));
+
+  // 3) Owner/Admin CANNOT hard-delete non-trashed docs or their subdocs
+  for (const [col, id] of targets) {
+    await assertFails(ownerDb.collection("stores").doc(storeId).collection(col).doc(id).delete());
+    await assertFails(adminDb.collection("stores").doc(storeId).collection(col).doc(id).delete());
+  }
+  await assertFails(prodOwnerRef.collection("private").doc("data").delete());
+  await assertFails(ownerDb.collection("stores").doc(storeId).collection("sales").doc("s_tr").collection("payments").doc("pay_tr").delete());
+
+  // 4) Owner and Admin CAN soft-delete all 7 collections (including effectsReverted + effectsSummary), restore with FieldValue.delete(), then soft-delete again
+  for (let i = 0; i < targets.length; i++) {
+    const [col, id] = targets[i];
+    const actorDb = i % 2 === 0 ? ownerDb : adminDb;
+    const actorEmail = i % 2 === 0 ? OWNER_MODA_EMAIL : ADMIN_MODA_EMAIL;
+    const ref = actorDb.collection("stores").doc(storeId).collection(col).doc(id);
+    const effectsPayload = col === "sales"
+      ? {
+          stockRestored: { p_tr: 1 },
+          clientId: "c_tr",
+          clientCreditSubtracted: 10000,
+          clientPurchaseCountSubtracted: 1,
+          clientTotalSpentSubtracted: 45000,
+          summary: "Stock devuelto (+1 u.)",
+        }
+      : col === "pre_orders"
+      ? {
+          depositDisposition: "RETURN_TO_CLIENT",
+          depositAmount: 15000,
+          summary: "Seña devuelta ($15.000)",
+        }
+      : null;
+    const updatePayload = {
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: actorEmail,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(50),
+    };
+    if (effectsPayload) {
+      updatePayload.effectsReverted = effectsPayload;
+      updatePayload.effectsSummary = effectsPayload.summary;
+    }
+    await assertSucceeds(ref.update(updatePayload));
+    // Seller CANNOT restore
+    await assertFails(
+      sellerDb.collection("stores").doc(storeId).collection(col).doc(id).update({
+        deleted: false,
+        deletedAtMs: 0,
+        deletedBy: "",
+        effectsReverted: FieldValue.delete(),
+        effectsSummary: FieldValue.delete(),
+        updatedAtMs: Date.now(),
+        updatedAt: pastDate(40),
+      })
+    );
+    // Owner/Admin CAN restore using FieldValue.delete()
+    await assertSucceeds(ref.update({
+      deleted: false,
+      deletedAtMs: 0,
+      deletedBy: "",
+      effectsReverted: FieldValue.delete(),
+      effectsSummary: FieldValue.delete(),
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(30),
+    }));
+    // Non-trashed again -> hard-delete rejected again
+    await assertFails(ref.delete());
+    // Soft-delete again for permanent delete verification
+    await assertSucceeds(ref.update({
+      deleted: true,
+      deletedAtMs: Date.now(),
+      deletedBy: actorEmail,
+      updatedAtMs: Date.now(),
+      updatedAt: pastDate(20),
+    }));
+  }
+
+  // 5) Once soft-deleted, Owner/Admin CAN delete subdocs and parent docs for all 7 collections
+  await assertSucceeds(ownerDb.collection("stores").doc(storeId).collection("products").doc("p_tr").collection("private").doc("data").delete());
+  await assertSucceeds(adminDb.collection("stores").doc(storeId).collection("sales").doc("s_tr").collection("payments").doc("pay_tr").delete());
+  for (const [col, id] of targets) {
+    await assertSucceeds(adminDb.collection("stores").doc(storeId).collection(col).doc(id).delete());
+  }
+
+  // 6) Superuser CAN hard-delete non-trashed doc directly
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc(storeId).collection("expenses").doc("exp_super").set({
+      storeId,
+      title: "Prueba super",
+      categoryRaw: "OTRO",
+      amount: 1000,
+      paymentMethodRaw: "EFECTIVO",
+      notes: "",
+      recordedByUid: "uid-owner",
+      recordedByEmail: OWNER_MODA_EMAIL,
+      recordedByName: "Carla Dueña",
+      expenseDateMs: nowMs,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  await assertSucceeds(superDb.collection("stores").doc(storeId).collection("expenses").doc("exp_super").delete());
+});
+
+test("44. Branding settings (stores/{id}/settings/branding) & public_catalog publicLogo/watermark rules", async () => {
+  const storeId = "store_branding_test";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc());
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_admin").set(
+      buildMemberDoc(storeId, { uid: "uid-admin", name: "Ana Admin", email: ADMIN_MODA_EMAIL, roleRaw: "ADMIN", sellerCode: "ADM123", catalogCode: "ADM123" })
+    );
+    await db.collection("stores").doc(storeId).collection("members").doc("mem_seller_1").set(
+      buildMemberDoc(storeId, { uid: "uid-s1", name: "Camila", email: SELLER_MODA_EMAIL, roleRaw: "SELLER", sellerCode: "CAMI78", catalogCode: "CAMI78" })
+    );
+  });
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("uid-admin", { email: ADMIN_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext("uid-outsider", { email: "intruso.branding@gmail.com", email_verified: true }).firestore();
+  const superDb = testEnv.authenticatedContext("uid-super", { email: SUPERUSER_EMAIL, email_verified: true }).firestore();
+
+  const validBranding = (overrides = {}) => ({
+    storeId,
+    modeRaw: "LOGO_AND_NAME",
+    customPhrase: "Hecho con amor",
+    headerLogoUri: "",
+    watermarkLogoUri: "",
+    fillerLogoUri: "",
+    colorVariantRaw: "AUTO",
+    autoCropMargins: true,
+    removeWhiteBg: true,
+    whiteBgThreshold: 245,
+    shapeRaw: "HANG_TAG",
+    backgroundRaw: "GLASS",
+    borderColorModeRaw: "STORE_PRIMARY",
+    borderWidthPx: 2,
+    softShadow: true,
+    innerPaddingPercent: 10,
+    applyShapeToHeader: true,
+    posXPercent: 92,
+    posYPercent: 8,
+    sizePercent: 16,
+    opacityPercent: 80,
+    scopeRaw: "BOTH",
+    centerSealSizePercent: 22,
+    centerSealXPercent: 50,
+    centerSealYPercent: 50,
+    fillEmptyWithBrand: true,
+    presetRaw: "HANG_TAG",
+    applyToSocialPosts: true,
+    applyToPdfCatalog: true,
+    applyToWebCatalog: true,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(100),
+    ...overrides,
+  });
+
+  const ref = (db) => db.collection("stores").doc(storeId).collection("settings").doc("branding");
+
+  // Seller CANNOT create or update branding
+  await assertFails(ref(sellerDb).set(validBranding()));
+  // Outsider CANNOT read or write branding
+  await assertFails(ref(outsiderDb).get());
+  await assertFails(ref(outsiderDb).set(validBranding()));
+
+  // Invalid phrase > 40 chars rejected
+  await assertFails(ref(ownerDb).set(validBranding({ customPhrase: "x".repeat(41) })));
+  // Invalid whiteBgThreshold rejected
+  await assertFails(ref(ownerDb).set(validBranding({ whiteBgThreshold: 120 })));
+  // Invalid sizePercent rejected
+  await assertFails(ref(ownerDb).set(validBranding({ sizePercent: 80 })));
+  // Invalid opacityPercent rejected
+  await assertFails(ref(ownerDb).set(validBranding({ opacityPercent: 5 })));
+  // Invalid shape rejected
+  await assertFails(ref(ownerDb).set(validBranding({ shapeRaw: "STAR" })));
+
+  // Owner creates valid branding, Admin updates, Seller can read
+  await assertSucceeds(ref(ownerDb).set(validBranding()));
+  await assertSucceeds(ref(adminDb).update({ sizePercent: 20, presetRaw: "CUSTOM", updatedAt: pastDate(50) }));
+  await assertSucceeds(ref(sellerDb).get());
+  // Owner/Admin/Seller cannot delete branding; only Superuser can
+  await assertFails(ref(ownerDb).delete());
+  await assertFails(ref(sellerDb).delete());
+
+  // public_catalog accepts optional publicLogo (data URI <= 42k) and watermark map
+  const catRef = (db) => db.collection("public_catalog").doc(storeId);
+  const baseCatalog = (extra = {}) => ({
+    storeId,
+    storeCode: "MODA01",
+    name: "Tienda Moda",
+    active: true,
+    publicCatalogEnabled: true,
+    expiresAtMs: Date.now() + 86400000,
+    publicSellers: {},
+    ownerWhatsapp: "5491112345678",
+    items: [],
+    watermarkEnabled: true,
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(20),
+    ...extra,
+  });
+
+  // Invalid publicLogo scheme rejected
+  await assertFails(catRef(ownerDb).set(baseCatalog({ publicLogo: "javascript:alert(1)" })));
+  // Invalid watermark enum rejected
+  await assertFails(catRef(ownerDb).set(baseCatalog({ watermark: { shape: "TRIANGLE" } })));
+  // Valid publicLogo + watermark accepted
+  await assertSucceeds(catRef(ownerDb).set(baseCatalog({
+    publicLogo: "data:image/png;base64,iVBORw0KGgo=",
+    watermark: {
+      enabled: true,
+      mode: "LOGO",
+      phrase: "",
+      colorVariant: "AUTO",
+      shape: "CIRCLE",
+      background: "WHITE",
+      borderColorMode: "STORE_PRIMARY",
+      borderWidthPx: 2,
+      softShadow: true,
+      innerPaddingPercent: 10,
+      posX: 92,
+      posY: 8,
+      size: 16,
+      opacity: 80,
+      preset: "ROUND_SEAL",
+    },
+  })));
+
+  await assertSucceeds(ref(superDb).delete());
+});
+
 
 
 

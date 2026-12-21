@@ -296,3 +296,21 @@ test('filterCatalogItems matches optional product description and HTML renders i
   assert.ok(html.includes("'<div class=\"detail-desc\">' + escapeHtml(descText) + '</div>'"));
 });
 
+test('detail preview modal has subtotal confirm button, toast feedback, and vertical scroll', () => {
+  assert.equal(Helpers.buildDetailConfirmLabel(1, 10000, false), 'Agregar al pedido - $10.000');
+  assert.equal(Helpers.buildDetailConfirmLabel(2, 10000, false), 'Agregar al pedido - $20.000');
+  assert.equal(Helpers.buildDetailConfirmLabel(3, 7500, true), 'Agregar al pedido - $22.500');
+  assert.equal(Helpers.buildDetailConfirmLabel(0, 10000, true), 'Quitar del pedido');
+  assert.equal(Helpers.buildDetailConfirmLabel(0, 10000, false), 'Confirmar y volver');
+
+  assert.ok(html.includes('id="detailConfirmBtn"'));
+  assert.ok(html.includes('data-act="detail-confirm"'));
+  assert.ok(html.includes('data-act="detail-dec"'));
+  assert.ok(html.includes('data-act="detail-inc"'));
+  assert.ok(html.includes('id="catalogToast"'));
+  assert.ok(html.includes('✓ Producto agregado al pedido'));
+  assert.ok(html.includes('#detailBody {'));
+  assert.ok(html.includes('overflow-y: auto;'));
+  assert.ok(html.includes('max-height: 90dvh;'));
+});
+

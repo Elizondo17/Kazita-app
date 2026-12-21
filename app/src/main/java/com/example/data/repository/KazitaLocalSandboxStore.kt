@@ -67,6 +67,7 @@ import com.example.data.model.PaymentInfoConfig
 import com.example.data.model.SuperuserInboxNotice
 import com.example.data.model.SuperuserMessageTemplatesConfig
 import com.example.data.model.SuperuserStoreNote
+import com.example.data.model.TrashEffectsReverted
 import com.example.ui.theme.FontScaleLevel
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.first
@@ -139,6 +140,72 @@ class KazitaLocalSandboxStore(context: Context) {
 
     fun saveSensitiveValuesHidden(hidden: Boolean) {
         prefs.edit().putBoolean("sensitive_values_hidden", hidden).apply()
+    }
+
+    fun loadLastTrashCleanupMs(storeId: String): Long {
+        if (storeId.isBlank()) return 0L
+        return prefs.getLong("last_trash_cleanup_ms_${storeId.trim()}", 0L)
+    }
+
+    fun saveLastTrashCleanupMs(storeId: String, timestampMs: Long) {
+        if (storeId.isBlank()) return
+        prefs.edit().putLong("last_trash_cleanup_ms_${storeId.trim()}", timestampMs.coerceAtLeast(0L)).apply()
+    }
+
+    private fun writeTrashFields(
+        obj: JSONObject,
+        deleted: Boolean,
+        deletedAtMs: Long,
+        deletedBy: String,
+        effectsReverted: TrashEffectsReverted?,
+        effectsSummary: String
+    ) {
+        if (deleted) obj.put("deleted", true)
+        if (deletedAtMs > 0L) obj.put("deletedAtMs", deletedAtMs)
+        if (deletedBy.isNotBlank()) obj.put("deletedBy", deletedBy)
+        if (effectsSummary.isNotBlank()) obj.put("effectsSummary", effectsSummary)
+        if (effectsReverted != null) {
+            obj.put("effectsReverted", JSONObject().apply {
+                if (effectsReverted.stockRestored.isNotEmpty()) {
+                    put("stockRestored", JSONObject().apply {
+                        effectsReverted.stockRestored.forEach { (k, v) ->
+                            if (k.isNotBlank() && v > 0) put(k, v)
+                        }
+                    })
+                }
+                if (effectsReverted.clientId.isNotBlank()) put("clientId", effectsReverted.clientId)
+                if (effectsReverted.clientCreditSubtracted > 0.0) put("clientCreditSubtracted", effectsReverted.clientCreditSubtracted)
+                if (effectsReverted.clientPurchaseCountSubtracted > 0) put("clientPurchaseCountSubtracted", effectsReverted.clientPurchaseCountSubtracted)
+                if (effectsReverted.clientTotalSpentSubtracted > 0.0) put("clientTotalSpentSubtracted", effectsReverted.clientTotalSpentSubtracted)
+                if (effectsReverted.depositDisposition.isNotBlank()) put("depositDisposition", effectsReverted.depositDisposition)
+                if (effectsReverted.depositAmount > 0.0) put("depositAmount", effectsReverted.depositAmount)
+                if (effectsReverted.summary.isNotBlank()) put("summary", effectsReverted.summary)
+            })
+        }
+    }
+
+    private fun readEffectsReverted(o: JSONObject?): TrashEffectsReverted? {
+        if (o == null) return null
+        val stockObj = o.optJSONObject("stockRestored")
+        val stockMap = linkedMapOf<String, Int>()
+        if (stockObj != null) {
+            val keys = stockObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = stockObj.optInt(k, 0)
+                if (k.isNotBlank() && v > 0) stockMap[k] = v
+            }
+        }
+        return TrashEffectsReverted(
+            stockRestored = stockMap,
+            clientId = o.optString("clientId", ""),
+            clientCreditSubtracted = o.optDouble("clientCreditSubtracted", 0.0).coerceAtLeast(0.0),
+            clientPurchaseCountSubtracted = o.optInt("clientPurchaseCountSubtracted", 0).coerceAtLeast(0),
+            clientTotalSpentSubtracted = o.optDouble("clientTotalSpentSubtracted", 0.0).coerceAtLeast(0.0),
+            depositDisposition = o.optString("depositDisposition", ""),
+            depositAmount = o.optDouble("depositAmount", 0.0).coerceAtLeast(0.0),
+            summary = o.optString("summary", "")
+        )
     }
 
     fun hasDeliveredLocalNotification(key: String): Boolean {
@@ -509,6 +576,7 @@ class KazitaLocalSandboxStore(context: Context) {
                         })
                     }
                     put("importId", p.importId)
+                    writeTrashFields(this, p.deleted, p.deletedAtMs, p.deletedBy, p.effectsReverted, p.effectsSummary)
                 })
             }
         })
@@ -559,6 +627,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("commissionPaidAtMs", sa.commissionPaidAtMs)
                     put("createdAtMs", sa.createdAtMs)
                     put("updatedAtMs", sa.updatedAtMs)
+                    writeTrashFields(this, sa.deleted, sa.deletedAtMs, sa.deletedBy, sa.effectsReverted, sa.effectsSummary)
                 })
             }
         })
@@ -591,6 +660,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("notes", po.notes)
                     put("createdAtMs", po.createdAtMs)
                     put("updatedAtMs", po.updatedAtMs)
+                    writeTrashFields(this, po.deleted, po.deletedAtMs, po.deletedBy, po.effectsReverted, po.effectsSummary)
                 })
             }
         })
@@ -620,6 +690,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("reassignedAtMs", c.reassignedAtMs)
                     put("createdAtMs", c.createdAtMs)
                     put("updatedAtMs", c.updatedAtMs)
+                    writeTrashFields(this, c.deleted, c.deletedAtMs, c.deletedBy, c.effectsReverted, c.effectsSummary)
                 })
             }
         })
@@ -754,6 +825,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("allowStacking", dc.allowStacking)
                     put("createdAtMs", dc.createdAtMs)
                     put("updatedAtMs", dc.updatedAtMs)
+                    writeTrashFields(this, dc.deleted, dc.deletedAtMs, dc.deletedBy, dc.effectsReverted, dc.effectsSummary)
                 })
             }
         })
@@ -788,6 +860,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("allowDiscountCode", pr.allowDiscountCode)
                     put("createdAtMs", pr.createdAtMs)
                     put("updatedAtMs", pr.updatedAtMs)
+                    writeTrashFields(this, pr.deleted, pr.deletedAtMs, pr.deletedBy, pr.effectsReverted, pr.effectsSummary)
                 })
             }
         })
@@ -806,6 +879,7 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("recordedByName", ex.recordedByName)
                     put("createdAtMs", ex.createdAtMs)
                     put("updatedAtMs", ex.updatedAtMs)
+                    writeTrashFields(this, ex.deleted, ex.deletedAtMs, ex.deletedBy, ex.effectsReverted, ex.effectsSummary)
                 })
             }
         })
@@ -1059,7 +1133,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 inStock = o.optBoolean("inStock", loadedStock > 0),
                 commission = commission,
                 offer = parsedOffer,
-                importId = o.optString("importId", "")
+                importId = o.optString("importId", ""),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1116,7 +1195,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 commissionPayoutId = o.optString("commissionPayoutId", ""),
                 commissionPaidAtMs = o.optLong("commissionPaidAtMs", 0L),
                 createdAtMs = createdMs,
-                updatedAtMs = o.optLong("updatedAtMs", createdMs)
+                updatedAtMs = o.optLong("updatedAtMs", createdMs),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1149,7 +1233,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 reassignedAtMs = o.optLong("reassignedAtMs", 0L),
                 notes = o.optString("notes", ""),
                 createdAtMs = o.optLong("createdAtMs", 0L),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1179,7 +1268,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 reassignedBy = o.optString("reassignedBy", ""),
                 reassignedAtMs = o.optLong("reassignedAtMs", 0L),
                 createdAtMs = o.optLong("createdAtMs", 0L),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1322,7 +1416,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 productIds = readStringList(o.optJSONArray("productIds")),
                 allowStacking = o.optBoolean("allowStacking", false),
                 createdAtMs = o.optLong("createdAtMs", 0L),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1363,7 +1462,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 usedCount = o.optInt("usedCount", 0),
                 allowDiscountCode = o.optBoolean("allowDiscountCode", false),
                 createdAtMs = o.optLong("createdAtMs", 0L),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -1384,7 +1488,12 @@ class KazitaLocalSandboxStore(context: Context) {
                 recordedByEmail = o.optString("recordedByEmail", ""),
                 recordedByName = o.optString("recordedByName", ""),
                 createdAtMs = o.optLong("createdAtMs", 0L),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                deleted = o.optBoolean("deleted", false),
+                deletedAtMs = o.optLong("deletedAtMs", 0L),
+                deletedBy = o.optString("deletedBy", ""),
+                effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
+                effectsSummary = o.optString("effectsSummary", "")
             )
         }
 
@@ -2165,6 +2274,36 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[posterSettingsKey(storeId)] = json.toString()
+        }
+    }
+
+    private fun brandingSettingsKey(storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("branding_settings_${sanitizeKeyPart(storeId)}")
+
+    suspend fun loadBrandingSettings(storeId: String): com.example.data.model.StoreBrandingConfig? {
+        if (storeId.isBlank()) return null
+        val raw = appContext.kazitaUserPrefsDataStore.data.first()[brandingSettingsKey(storeId)]
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val map = buildMap<String, Any?> {
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, o.get(k))
+                }
+            }
+            com.example.data.model.StoreBrandingConfig.fromFirestoreMap(storeId, map)
+        }.getOrNull()
+    }
+
+    suspend fun saveBrandingSettings(storeId: String, config: com.example.data.model.StoreBrandingConfig) {
+        if (storeId.isBlank()) return
+        val map = config.toFirestoreMap(storeId)
+        val json = JSONObject()
+        map.forEach { (k, v) -> json.put(k, v) }
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[brandingSettingsKey(storeId)] = json.toString()
         }
     }
 

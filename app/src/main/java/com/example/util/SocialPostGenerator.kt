@@ -34,13 +34,20 @@ import com.example.data.model.SocialPostGridSpec
 import com.example.data.model.SocialPostPreferences
 import com.example.data.model.SocialPostTemplate
 import com.example.data.model.SocialPriceTagStyle
+import com.example.data.model.BrandingMode
+import com.example.data.model.BrandingPlacementRect
+import com.example.data.model.LogoShape
+import com.example.data.model.StoreBrandingConfig
 import com.example.data.model.StoreSummary
 import com.example.data.model.WatermarkCorner
 import com.example.data.model.chooseWatermarkCorner
 import com.example.data.model.chunkCollagePages
+import com.example.data.model.computeCenterSealAnchor
 import com.example.data.model.computeCollageFrame
+import com.example.data.model.computePlacementRectFromPercent
 import com.example.data.model.formatCurrency
 import com.example.data.model.resolveCollageGridForPage
+import com.example.data.model.resolveNonCollidingWatermarkRect
 import com.example.data.model.resolveSocialStockBadgeText
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -64,7 +71,9 @@ data class SocialPostRenderRequest(
     val offerOverrides: Map<String, ProductOffer> = emptyMap(),
     val promoBadgesByProductId: Map<String, String> = emptyMap(),
     val featuredPromoBanner: String = "",
-    val nowMs: Long = System.currentTimeMillis()
+    val nowMs: Long = System.currentTimeMillis(),
+    val brandingConfig: StoreBrandingConfig? = null,
+    val onWatermarkDisplaced: ((String) -> Unit)? = null
 )
 
 object SocialPostGenerator {
@@ -205,16 +214,58 @@ object SocialPostGenerator {
             .distinct()
 
         val photoBitmaps = hashMapOf<String, Bitmap?>()
-        val logoUrl = request.store.customLogoUri.trim()
-        var logoBitmap: Bitmap? = null
+        val activeBranding = request.brandingConfig?.takeIf { it.applyToSocialPosts }
+        val fallbackLogoUrl = request.store.customLogoUri.trim()
+        val headerLogoUrl = activeBranding?.resolveHeaderLogoUri(fallbackLogoUrl) ?: fallbackLogoUrl
+        val watermarkLogoUrl = activeBranding?.resolveWatermarkLogoUri(fallbackLogoUrl) ?: fallbackLogoUrl
+        val fillerLogoUrl = activeBranding?.resolveFillerLogoUri(fallbackLogoUrl) ?: fallbackLogoUrl
+        val shouldFillEmpty = activeBranding?.fillEmptyWithBrand ?: request.prefs.fillEmptyWithBrand
+
+        var headerLogoBitmap: Bitmap? = null
+        var watermarkLogoBitmap: Bitmap? = null
+        var fillerLogoBitmap: Bitmap? = null
+        var watermarkLogoAvgLum = 0.5
+        var fillerLogoAvgLum = 0.5
+        val ownedBitmaps = mutableListOf<Bitmap>()
         var qrBitmap: Bitmap? = null
         var brandFillerQrBitmap: Bitmap? = null
+
+        suspend fun loadProcessedLogo(uri: String): Pair<Bitmap?, Double> {
+            if (uri.isBlank()) return null to 0.5
+            if (activeBranding == null) {
+                val simple = loadDownsampledBitmap(context, uri, 240)
+                if (simple != null) ownedBitmaps += simple
+                return simple to 0.5
+            }
+            val rawPair = LogoBrandingProcessor.loadRawLogoSafely(context, uri, maxSidePx = 768)
+            val rawBmp = rawPair?.first ?: loadDownsampledBitmap(context, uri, 512)
+            if (rawBmp == null) return null to 0.5
+            val quality = rawPair?.second ?: com.example.data.model.validateLogoQuality(rawBmp.width, rawBmp.height)
+            val processed = LogoBrandingProcessor.processLogoBitmap(rawBmp, quality, activeBranding)
+            if (processed.bitmap !== rawBmp && !rawBmp.isRecycled) runCatching { rawBmp.recycle() }
+            ownedBitmaps += processed.bitmap
+            return processed.bitmap to processed.avgLuminance
+        }
 
         try {
             neededUrls.forEach { url ->
                 photoBitmaps[url] = loadDownsampledBitmap(context, url, approxCellPx)
             }
-            logoBitmap = if (logoUrl.isNotBlank()) loadDownsampledBitmap(context, logoUrl, 240) else null
+            val loadedByUri = hashMapOf<String, Pair<Bitmap?, Double>>()
+            suspend fun getCachedLogo(uri: String): Pair<Bitmap?, Double> {
+                val key = uri.trim()
+                if (key.isBlank()) return null to 0.5
+                return loadedByUri.getOrPut(key) { loadProcessedLogo(key) }
+            }
+            headerLogoBitmap = getCachedLogo(headerLogoUrl).first
+            getCachedLogo(watermarkLogoUrl).let {
+                watermarkLogoBitmap = it.first
+                watermarkLogoAvgLum = it.second
+            }
+            getCachedLogo(fillerLogoUrl).let {
+                fillerLogoBitmap = it.first
+                fillerLogoAvgLum = it.second
+            }
 
             // QR >= 15% of 1080px image width -> 174px inside >= 192px white quiet box
             qrBitmap = if (request.prefs.includeQr && request.catalogUrl.isNotBlank()) {
@@ -226,7 +277,7 @@ object SocialPostGenerator {
             } else null
 
             // Secondary high-contrast QR for brand filler cells if catalogUrl present
-            brandFillerQrBitmap = if (request.prefs.fillEmptyWithBrand && request.catalogUrl.isNotBlank()) {
+            brandFillerQrBitmap = if (shouldFillEmpty && request.catalogUrl.isNotBlank()) {
                 qrBitmap ?: createQrCodeBitmap(
                     content = request.catalogUrl,
                     sizePx = 192,
@@ -244,7 +295,11 @@ object SocialPostGenerator {
                     pageIndex = pageIdx,
                     totalPages = pages.size,
                     photoBitmaps = photoBitmaps,
-                    logoBitmap = logoBitmap,
+                    logoBitmap = headerLogoBitmap,
+                    watermarkLogoBitmap = watermarkLogoBitmap,
+                    watermarkLogoAvgLum = watermarkLogoAvgLum,
+                    fillerLogoBitmap = fillerLogoBitmap,
+                    fillerLogoAvgLum = fillerLogoAvgLum,
                     qrBitmap = qrBitmap,
                     brandFillerQrBitmap = brandFillerQrBitmap,
                     stampLabel = stampLabel,
@@ -255,7 +310,9 @@ object SocialPostGenerator {
             photoBitmaps.values.forEach { bmp ->
                 if (bmp != null && !bmp.isRecycled) runCatching { bmp.recycle() }
             }
-            if (logoBitmap != null && !logoBitmap.isRecycled) runCatching { logoBitmap.recycle() }
+            ownedBitmaps.distinct().forEach { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
             if (qrBitmap != null && !qrBitmap.isRecycled) runCatching { qrBitmap.recycle() }
             if (brandFillerQrBitmap != null && brandFillerQrBitmap !== qrBitmap && !brandFillerQrBitmap.isRecycled) {
                 runCatching { brandFillerQrBitmap.recycle() }
@@ -294,6 +351,10 @@ object SocialPostGenerator {
         totalPages: Int,
         photoBitmaps: Map<String, Bitmap?>,
         logoBitmap: Bitmap?,
+        watermarkLogoBitmap: Bitmap?,
+        watermarkLogoAvgLum: Double,
+        fillerLogoBitmap: Bitmap?,
+        fillerLogoAvgLum: Double,
         qrBitmap: Bitmap?,
         brandFillerQrBitmap: Bitmap?,
         stampLabel: String,
@@ -335,8 +396,29 @@ object SocialPostGenerator {
         val avatarSize = 68f
         val cleanStoreName = request.store.name.trim().ifBlank { "Kazita" }
 
+        val activeBranding = request.brandingConfig?.takeIf { it.applyToSocialPosts }
         val avatarRect = RectF(marginH, cursorY, marginH + avatarSize, cursorY + avatarSize)
-        if (logoBitmap != null && !logoBitmap.isRecycled) {
+        if (activeBranding != null && activeBranding.applyShapeToHeader && logoBitmap != null && !logoBitmap.isRecycled) {
+            val headerShape = activeBranding.shape
+            val headerLum = LogoBrandingProcessor.calculateBitmapLuminance(bmp, avatarRect)
+            LogoBrandingProcessor.drawBrandedMark(
+                canvas = canvas,
+                rect = avatarRect,
+                config = activeBranding.copy(
+                    modeRaw = BrandingMode.LOGO.name,
+                    opacityPercent = 100f
+                ),
+                logoBitmap = logoBitmap,
+                storeName = cleanStoreName,
+                storePrimaryColor = request.store.primaryColorHex.toInt(),
+                storeAccentColor = request.store.accentColorHex.toInt(),
+                zoneLuminance = headerLum,
+                logoAvgLuminance = watermarkLogoAvgLum,
+                overrideOpacity = 1f,
+                overrideShape = headerShape,
+                forceLogoOnly = true
+            )
+        } else if (logoBitmap != null && !logoBitmap.isRecycled) {
             canvas.save()
             val clipPath = Path().apply {
                 addRoundRect(avatarRect, 18f, 18f, Path.Direction.CW)
@@ -348,7 +430,12 @@ object SocialPostGenerator {
             val avPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (template == SocialPostTemplate.VIBRANTE) Color.WHITE else request.store.primaryColorHex.toInt()
             }
-            canvas.drawRoundRect(avatarRect, 18f, 18f, avPaint)
+            val headerPath = if (activeBranding != null && activeBranding.applyShapeToHeader && activeBranding.shape != LogoShape.NONE) {
+                LogoBrandingProcessor.buildShapePath(activeBranding.shape, avatarRect)
+            } else {
+                Path().apply { addRoundRect(avatarRect, 18f, 18f, Path.Direction.CW) }
+            }
+            canvas.drawPath(headerPath, avPaint)
             val initLetter = cleanStoreName.firstOrNull()?.uppercaseChar()?.toString() ?: "K"
             val initPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (template == SocialPostTemplate.VIBRANTE) request.store.primaryColorHex.toInt() else Color.WHITE
@@ -482,9 +569,13 @@ object SocialPostGenerator {
             pal = pal,
             cleanStoreName = cleanStoreName,
             photoBitmaps = photoBitmaps,
-            logoBitmap = logoBitmap,
+            watermarkLogoBitmap = watermarkLogoBitmap,
+            watermarkLogoAvgLum = watermarkLogoAvgLum,
+            fillerLogoBitmap = fillerLogoBitmap,
+            fillerLogoAvgLum = fillerLogoAvgLum,
             brandFillerQrBitmap = brandFillerQrBitmap,
-            consultanosLabel = consultanosLabel
+            consultanosLabel = consultanosLabel,
+            pageBitmapForSampling = bmp
         )
 
         // 5. Optional discount code strip above footer (preserved)
@@ -617,10 +708,16 @@ object SocialPostGenerator {
         pal: TemplatePalette,
         cleanStoreName: String,
         photoBitmaps: Map<String, Bitmap?>,
-        logoBitmap: Bitmap?,
+        watermarkLogoBitmap: Bitmap?,
+        watermarkLogoAvgLum: Double,
+        fillerLogoBitmap: Bitmap?,
+        fillerLogoAvgLum: Double,
         brandFillerQrBitmap: Bitmap?,
-        consultanosLabel: String
+        consultanosLabel: String,
+        pageBitmapForSampling: Bitmap
     ) {
+        val activeBranding = request.brandingConfig?.takeIf { it.applyToSocialPosts }
+        val shouldFillEmpty = activeBranding?.fillEmptyWithBrand ?: request.prefs.fillEmptyWithBrand
         val outerRadius = 24f
         val dividerColor = Color.parseColor("#111827")
         val dividerWidth = 2.5f
@@ -636,6 +733,7 @@ object SocialPostGenerator {
 
         val totalSlots = spec.columns * spec.rows
         val count = pageProducts.size.coerceAtMost(totalSlots)
+        var lastAutoLightLogo: Boolean? = null
 
         // Draw occupied product cells
         for (idx in 0 until count) {
@@ -648,7 +746,7 @@ object SocialPostGenerator {
                 collageRect.top + (row + 1) * cellH
             )
             val prod = pageProducts[idx]
-            drawCollageProductCell(
+            lastAutoLightLogo = drawCollageProductCell(
                 canvas = canvas,
                 cellRect = cellRect,
                 product = prod,
@@ -656,7 +754,9 @@ object SocialPostGenerator {
                 pal = pal,
                 cleanStoreName = cleanStoreName,
                 photoBitmap = photoBitmaps[prod.photoUrl.trim()],
-                logoBitmap = logoBitmap,
+                logoBitmap = watermarkLogoBitmap,
+                logoAvgLum = watermarkLogoAvgLum,
+                previousAutoLightLogo = lastAutoLightLogo,
                 compact = spec.columns >= 3 || spec.rows >= 3
             )
         }
@@ -666,7 +766,7 @@ object SocialPostGenerator {
             val firstEmptyRow = count / spec.columns
             val firstEmptyCol = count % spec.columns
 
-            if (request.prefs.fillEmptyWithBrand) {
+            if (shouldFillEmpty) {
                 // If partial row has trailing empty cells, merge those into one brand cell
                 if (firstEmptyCol > 0 && firstEmptyRow < spec.rows) {
                     val partialRowBrandRect = RectF(
@@ -680,9 +780,10 @@ object SocialPostGenerator {
                         rect = partialRowBrandRect,
                         request = request,
                         cleanStoreName = cleanStoreName,
-                        logoBitmap = logoBitmap,
+                        logoBitmap = fillerLogoBitmap,
                         qrBitmap = brandFillerQrBitmap,
-                        consultanosLabel = consultanosLabel
+                        consultanosLabel = consultanosLabel,
+                        fillerLogoAvgLum = fillerLogoAvgLum
                     )
                     val nextRow = firstEmptyRow + 1
                     if (nextRow < spec.rows) {
@@ -697,9 +798,10 @@ object SocialPostGenerator {
                             rect = bottomRowsRect,
                             request = request,
                             cleanStoreName = cleanStoreName,
-                            logoBitmap = logoBitmap,
+                            logoBitmap = fillerLogoBitmap,
                             qrBitmap = brandFillerQrBitmap,
-                            consultanosLabel = consultanosLabel
+                            consultanosLabel = consultanosLabel,
+                            fillerLogoAvgLum = fillerLogoAvgLum
                         )
                     }
                 } else {
@@ -714,9 +816,10 @@ object SocialPostGenerator {
                         rect = fullEmptyRect,
                         request = request,
                         cleanStoreName = cleanStoreName,
-                        logoBitmap = logoBitmap,
+                        logoBitmap = fillerLogoBitmap,
                         qrBitmap = brandFillerQrBitmap,
-                        consultanosLabel = consultanosLabel
+                        consultanosLabel = consultanosLabel,
+                        fillerLogoAvgLum = fillerLogoAvgLum
                     )
                 }
             } else {
@@ -752,17 +855,17 @@ object SocialPostGenerator {
             val rowTop = collageRect.top + r * cellH
             val rowBottom = collageRect.top + (r + 1) * cellH
             val occupiedInRow = ((count - r * spec.columns).coerceIn(0, spec.columns))
-            val isMergedEmptyRow = request.prefs.fillEmptyWithBrand && occupiedInRow == 0
+            val isMergedEmptyRow = shouldFillEmpty && occupiedInRow == 0
 
             if (r > 0) {
                 val prevRowOccupied = ((count - (r - 1) * spec.columns).coerceIn(0, spec.columns))
-                val prevWasMergedEmpty = request.prefs.fillEmptyWithBrand && prevRowOccupied == 0
+                val prevWasMergedEmpty = shouldFillEmpty && prevRowOccupied == 0
                 if (!(isMergedEmptyRow && prevWasMergedEmpty)) {
                     canvas.drawLine(collageRect.left, rowTop, collageRect.right, rowTop, divPaint)
                 }
             }
             if (!isMergedEmptyRow) {
-                val maxDivCol = if (request.prefs.fillEmptyWithBrand && occupiedInRow in 1 until spec.columns) {
+                val maxDivCol = if (shouldFillEmpty && occupiedInRow in 1 until spec.columns) {
                     occupiedInRow
                 } else {
                     spec.columns - 1
@@ -774,6 +877,45 @@ object SocialPostGenerator {
                     }
                 }
             }
+        }
+
+        // Center seal overlay across collage intersection when enabled
+        if (activeBranding != null && activeBranding.isCenterSealActive()) {
+            val (anchorX, anchorY) = computeCenterSealAnchor(
+                collageRect = BrandingPlacementRect(collageRect.left, collageRect.top, collageRect.right, collageRect.bottom),
+                cols = spec.columns,
+                rows = spec.rows,
+                sealXPercent = activeBranding.centerSealXPercent,
+                sealYPercent = activeBranding.centerSealYPercent
+            )
+            val sealW = (collageRect.width() * (activeBranding.centerSealSizePercent / 100f)).coerceIn(48f, collageRect.width() * 0.45f)
+            val sealH = if (activeBranding.shape == LogoShape.CIRCLE || activeBranding.shape == LogoShape.ROUNDED_SQUARE || activeBranding.shape == LogoShape.HEXAGON) {
+                sealW
+            } else {
+                sealW * 0.78f
+            }
+            val sealRect = RectF(
+                (anchorX - sealW / 2f).coerceIn(collageRect.left + 8f, (collageRect.right - 8f - sealW).coerceAtLeast(collageRect.left + 8f)),
+                (anchorY - sealH / 2f).coerceIn(collageRect.top + 8f, (collageRect.bottom - 8f - sealH).coerceAtLeast(collageRect.top + 8f)),
+                0f,
+                0f
+            ).apply {
+                right = left + sealW
+                bottom = top + sealH
+            }
+            val zoneLum = LogoBrandingProcessor.calculateBitmapLuminance(pageBitmapForSampling, sealRect)
+            LogoBrandingProcessor.drawBrandedMark(
+                canvas = canvas,
+                rect = sealRect,
+                config = activeBranding,
+                logoBitmap = watermarkLogoBitmap,
+                storeName = cleanStoreName,
+                storePrimaryColor = request.store.primaryColorHex.toInt(),
+                storeAccentColor = request.store.accentColorHex.toInt(),
+                zoneLuminance = zoneLum,
+                previousAutoLightLogo = lastAutoLightLogo,
+                logoAvgLuminance = watermarkLogoAvgLum
+            )
         }
 
         canvas.restore()
@@ -796,8 +938,10 @@ object SocialPostGenerator {
         cleanStoreName: String,
         photoBitmap: Bitmap?,
         logoBitmap: Bitmap?,
+        logoAvgLum: Double,
+        previousAutoLightLogo: Boolean?,
         compact: Boolean
-    ) {
+    ): Boolean? {
         val storePrimary = request.store.primaryColorHex.toInt()
         val storeAccent = request.store.accentColorHex.toInt()
         val minSide = min(cellRect.width(), cellRect.height())
@@ -1011,8 +1155,69 @@ object SocialPostGenerator {
             }
         }
 
-        // 7. H5 Per-cell anti-theft watermark with smart corner collision avoidance
-        if (request.prefs.watermarkEnabled) {
+        // 7. Per-cell anti-theft watermark (new StoreBrandingConfig or legacy fallback)
+        var nextAutoLightLogo = previousAutoLightLogo
+        val activeBranding = request.brandingConfig?.takeIf { it.applyToSocialPosts }
+        if (activeBranding != null) {
+            if (activeBranding.isPerPhotoActive()) {
+                val wmW = (cellRect.width() * (activeBranding.sizePercent / 100f))
+                    .coerceIn(24f, cellRect.width() * 0.45f)
+                val wmH = if (activeBranding.shape == LogoShape.CIRCLE || activeBranding.shape == LogoShape.ROUNDED_SQUARE || activeBranding.shape == LogoShape.HEXAGON) {
+                    wmW
+                } else {
+                    (wmW * 0.72f).coerceAtLeast(20f)
+                }
+                val cellContainer = BrandingPlacementRect(cellRect.left, cellRect.top, cellRect.right, cellRect.bottom)
+                val desired = computePlacementRectFromPercent(
+                    container = cellContainer,
+                    posXPercent = activeBranding.posXPercent,
+                    posYPercent = activeBranding.posYPercent,
+                    widthPx = wmW,
+                    heightPx = wmH,
+                    edgePad = edgePad
+                )
+                val obstacles = buildList {
+                    if (hasTopLeftBadge) {
+                        add(BrandingPlacementRect(cellRect.left + edgePad, cellRect.top + edgePad, cellRect.left + cellRect.width() * 0.58f, stockPillBottom))
+                    }
+                    if (eff.hasActiveOffer) {
+                        add(BrandingPlacementRect(cellRect.right - cellRect.width() * 0.44f, cellRect.top + edgePad, cellRect.right - edgePad, offerBadgeBottom))
+                    }
+                    if (showProductPrice) {
+                        add(BrandingPlacementRect(priceReserveLeft, cellRect.bottom - edgePad - minSide * 0.24f, cellRect.right - edgePad, cellRect.bottom - edgePad))
+                    }
+                    if (showName) {
+                        add(BrandingPlacementRect(cellRect.left + edgePad, cellRect.bottom - edgePad - minSide * 0.20f, priceReserveLeft, cellRect.bottom - edgePad))
+                    }
+                }
+                val resolved = resolveNonCollidingWatermarkRect(desired, cellContainer, obstacles, edgePad)
+                if (resolved.wasDisplaced && resolved.displacementReason.isNotBlank()) {
+                    request.onWatermarkDisplaced?.invoke(resolved.displacementReason)
+                }
+                val wmRect = RectF(resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom)
+                val zoneLum = if (photoBitmap != null && !photoBitmap.isRecycled) {
+                    val relZone = RectF(
+                        ((wmRect.left - cellRect.left) / cellRect.width().coerceAtLeast(1f)) * photoBitmap.width,
+                        ((wmRect.top - cellRect.top) / cellRect.height().coerceAtLeast(1f)) * photoBitmap.height,
+                        ((wmRect.right - cellRect.left) / cellRect.width().coerceAtLeast(1f)) * photoBitmap.width,
+                        ((wmRect.bottom - cellRect.top) / cellRect.height().coerceAtLeast(1f)) * photoBitmap.height
+                    )
+                    LogoBrandingProcessor.calculateBitmapLuminance(photoBitmap, relZone)
+                } else 0.72
+                nextAutoLightLogo = LogoBrandingProcessor.drawBrandedMark(
+                    canvas = canvas,
+                    rect = wmRect,
+                    config = activeBranding,
+                    logoBitmap = logoBitmap,
+                    storeName = cleanStoreName,
+                    storePrimaryColor = storePrimary,
+                    storeAccentColor = storeAccent,
+                    zoneLuminance = zoneLum,
+                    previousAutoLightLogo = previousAutoLightLogo,
+                    logoAvgLuminance = logoAvgLum
+                )
+            }
+        } else if (request.prefs.watermarkEnabled) {
             val corner = chooseWatermarkCorner(
                 hasStockTopLeft = hasTopLeftBadge,
                 hasOfferTopRight = eff.hasActiveOffer,
@@ -1034,6 +1239,7 @@ object SocialPostGenerator {
         }
 
         canvas.restore()
+        return nextAutoLightLogo
     }
 
     /**
@@ -1279,7 +1485,8 @@ object SocialPostGenerator {
         cleanStoreName: String,
         logoBitmap: Bitmap?,
         qrBitmap: Bitmap?,
-        consultanosLabel: String
+        consultanosLabel: String,
+        fillerLogoAvgLum: Double = 0.5
     ) {
         val storePrimary = request.store.primaryColorHex.toInt()
         val storeAccent = request.store.accentColorHex.toInt()

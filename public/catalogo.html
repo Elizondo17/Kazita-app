@@ -271,6 +271,26 @@
       object-fit: cover;
       display: block;
     }
+    .img-frame .wm-overlay {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      overflow: hidden;
+      font-weight: 700;
+      text-align: center;
+      line-height: 1.1;
+      z-index: 2;
+      box-sizing: border-box;
+    }
+    .img-frame .wm-overlay img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
 
     .img-frame img.lqip-img {
       filter: blur(12px);
@@ -509,6 +529,8 @@
       cursor: pointer;
     }
 
+    .step-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
     .step-qty { font-size: 15px; font-weight: 800; color: var(--text); min-width: 28px; text-align: center; }
 
     .status-card, .blocked-card {
@@ -669,6 +691,80 @@
     }
 
     .detail-img-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    #detailModal .sheet {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      max-height: 90vh;
+      max-height: 90dvh;
+    }
+
+    #detailModal .sheet-head { flex: 0 0 auto; }
+
+    #detailBody {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      padding-bottom: 4px;
+    }
+
+    @media (max-height: 680px) {
+      #detailModal .detail-img-wrap { max-height: 210px; }
+    }
+
+    .detail-confirm-btn {
+      width: 100%;
+      min-height: 52px;
+      margin-top: 10px;
+      border: none;
+      border-radius: 14px;
+      background: var(--wa);
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 800;
+      padding: 12px 16px;
+      cursor: pointer;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+    }
+
+    .detail-confirm-btn.is-remove {
+      background: var(--surface-alt);
+      color: var(--danger);
+      border: 1px solid var(--border);
+      box-shadow: none;
+    }
+
+    .detail-confirm-btn:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+
+    .catalog-toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(84px + env(safe-area-inset-bottom));
+      transform: translate(-50%, 16px);
+      z-index: 70;
+      max-width: calc(100% - 32px);
+      padding: 12px 18px;
+      border-radius: 999px;
+      background: #111827;
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 800;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .catalog-toast.visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
 
     .order-item {
       display: flex;
@@ -833,6 +929,8 @@
       </div>
     </div>
   </div>
+
+  <div id="catalogToast" class="catalog-toast" role="status" aria-live="polite"></div>
 
   <script>
     (function (root) {
@@ -1558,6 +1656,14 @@
         return "sin foto";
       }
 
+      function buildDetailConfirmLabel(qty, unitPrice, isAlreadyInCart) {
+        var q = Math.max(0, Math.floor(Number(qty || 0)));
+        if (q > 0) {
+          return "Agregar al pedido - " + formatMoney(q * Number(unitPrice || 0));
+        }
+        return isAlreadyInCart ? "Quitar del pedido" : "Confirmar y volver";
+      }
+
       var Helpers = {
         filterCatalogItems: filterCatalogItems,
         resolveItemStatus: resolveItemStatus,
@@ -1579,6 +1685,7 @@
         classifyPhotoSource: classifyPhotoSource,
         packEntryMatchesRef: packEntryMatchesRef,
         resolvePhotoDebugLabel: resolvePhotoDebugLabel,
+        buildDetailConfirmLabel: buildDetailConfirmLabel,
         unavailableMessage: MESSAGES.notPublishedYet,
         formatMoney: formatMoney
       };
@@ -1640,6 +1747,9 @@
       var detailModal = document.getElementById("detailModal");
       var detailTitle = document.getElementById("detailTitle");
       var detailBody = document.getElementById("detailBody");
+      var catalogToast = document.getElementById("catalogToast");
+      var toastTimer = null;
+      var activeDetailDraftQty = 1;
       var orderModal = document.getElementById("orderModal");
       var orderItemsList = document.getElementById("orderItemsList");
       var orderTotalText = document.getElementById("orderTotalText");
@@ -1742,6 +1852,8 @@
       var photoPackInFlight = {};
       var photoStatusByItemId = {};
       var photoObserver = null;
+      var watermarkImageCache = {};
+      var cachedPublicLogoImg = { uri: "", img: null, loading: false, waiters: [] };
       var PHOTO_IDB_NAME = "kazita_photo_packs_v1";
       var PHOTO_IDB_STORE = "packs";
       var photoIdbPromise = null;
@@ -1810,6 +1922,263 @@
         if (isDebug) updateDebugPanel();
       }
 
+      function getStoreWatermarkCfg() {
+        if (!activeStore || typeof activeStore !== "object") return null;
+        var wm = activeStore.watermark;
+        if (wm && typeof wm === "object") {
+          if (wm.enabled === false || String(wm.mode || "").toUpperCase() === "NONE") return null;
+          return {
+            enabled: true,
+            mode: String(wm.mode || "LOGO").toUpperCase(),
+            phrase: String(wm.phrase || "").trim().slice(0, 40),
+            colorVariant: String(wm.colorVariant || "AUTO").toUpperCase(),
+            shape: String(wm.shape || "NONE").toUpperCase(),
+            background: String(wm.background || "TRANSPARENT").toUpperCase(),
+            borderColorMode: String(wm.borderColorMode || "NONE").toUpperCase(),
+            borderWidthPx: Math.max(0, Math.min(6, Number(wm.borderWidthPx || 0))),
+            softShadow: wm.softShadow !== false,
+            innerPaddingPercent: Math.max(0, Math.min(25, Number(wm.innerPaddingPercent != null ? wm.innerPaddingPercent : 8))),
+            posX: Math.max(0, Math.min(100, Number(wm.posX != null ? wm.posX : 92))),
+            posY: Math.max(0, Math.min(100, Number(wm.posY != null ? wm.posY : 8))),
+            size: Math.max(5, Math.min(40, Number(wm.size != null ? wm.size : 14))),
+            opacity: Math.max(20, Math.min(100, Number(wm.opacity != null ? wm.opacity : 60))),
+            publicLogo: isSafeDataImageUri(activeStore.publicLogo) ? String(activeStore.publicLogo).trim() : "",
+            storeName: String(activeStore.name || "Kazita").trim() || "Kazita",
+            primaryColor: /^#[0-9a-fA-F]{6}$/.test(String(activeStore.primaryColor || "")) ? activeStore.primaryColor : "#065F46",
+            accentColor: /^#[0-9a-fA-F]{6}$/.test(String(activeStore.accentColor || "")) ? activeStore.accentColor : "#D97706"
+          };
+        }
+        if (activeStore.watermarkEnabled === true) {
+          return {
+            enabled: true,
+            mode: "STORE_NAME",
+            phrase: "",
+            colorVariant: "WHITE",
+            shape: "NONE",
+            background: "TRANSPARENT",
+            borderColorMode: "NONE",
+            borderWidthPx: 0,
+            softShadow: true,
+            innerPaddingPercent: 6,
+            posX: 50,
+            posY: 50,
+            size: 28,
+            opacity: 40,
+            publicLogo: "",
+            storeName: String(activeStore.name || "Kazita").trim() || "Kazita",
+            primaryColor: "#065F46",
+            accentColor: "#D97706"
+          };
+        }
+        return null;
+      }
+
+      function loadPublicLogoImage(uri, cb) {
+        if (!uri) { cb(null); return; }
+        if (cachedPublicLogoImg.uri === uri && cachedPublicLogoImg.img) { cb(cachedPublicLogoImg.img); return; }
+        if (cachedPublicLogoImg.uri === uri && cachedPublicLogoImg.loading) { cachedPublicLogoImg.waiters.push(cb); return; }
+        cachedPublicLogoImg = { uri: uri, img: null, loading: true, waiters: [cb] };
+        var li = new Image();
+        li.onload = function () {
+          cachedPublicLogoImg.img = li;
+          cachedPublicLogoImg.loading = false;
+          var list = cachedPublicLogoImg.waiters;
+          cachedPublicLogoImg.waiters = [];
+          list.forEach(function (fn) { fn(li); });
+        };
+        li.onerror = function () {
+          cachedPublicLogoImg.loading = false;
+          var list = cachedPublicLogoImg.waiters;
+          cachedPublicLogoImg.waiters = [];
+          list.forEach(function (fn) { fn(null); });
+        };
+        li.src = uri;
+      }
+
+      function buildWmShapePath(ctx, shape, x, y, w, h) {
+        var ms = Math.min(w, h);
+        ctx.beginPath();
+        if (shape === "CIRCLE") {
+          ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+        } else if (shape === "ROUNDED_SQUARE" || shape === "HANG_TAG") {
+          var r = ms * (shape === "HANG_TAG" ? 0.14 : 0.22);
+          ctx.moveTo(x + r, y);
+          ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+          ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+          ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+          ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+          ctx.closePath();
+          if (shape === "HANG_TAG") {
+            var hr = Math.max(2, ms * 0.065);
+            ctx.moveTo(x + w / 2 + hr, y + hr * 2.1);
+            ctx.arc(x + w / 2, y + hr * 2.1, hr, 0, Math.PI * 2, true);
+          }
+        } else if (shape === "HEXAGON") {
+          for (var i = 0; i < 6; i++) {
+            var a = (Math.PI / 180) * (60 * i - 30);
+            var px = x + w / 2 + (w / 2) * Math.cos(a);
+            var py = y + h / 2 + (h / 2) * Math.sin(a);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+        } else {
+          ctx.rect(x, y, w, h);
+        }
+      }
+
+      function sampleZoneLuminance(ctx, x, y, w, h) {
+        try {
+          var sx = Math.max(0, Math.floor(x)), sy = Math.max(0, Math.floor(y));
+          var sw = Math.max(1, Math.min(24, Math.floor(w))), sh = Math.max(1, Math.min(24, Math.floor(h)));
+          var d = ctx.getImageData(sx, sy, sw, sh).data;
+          var sum = 0, n = 0;
+          for (var i = 0; i < d.length; i += 16) {
+            sum += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+            n++;
+          }
+          return n > 0 ? sum / n : 0.5;
+        } catch (e) {
+          return 0.5;
+        }
+      }
+
+      function drawBrandedWatermarkOnCanvas(ctx, w, h, cfg, logoImg) {
+        var alpha = cfg.opacity / 100;
+        var padEdge = Math.max(4, Math.min(w, h) * 0.04);
+        var wmW = Math.max(24, Math.min(w * 0.45, w * (cfg.size / 100)));
+        var isSquareShape = cfg.shape === "CIRCLE" || cfg.shape === "ROUNDED_SQUARE" || cfg.shape === "HEXAGON";
+        var wmH = isSquareShape ? wmW : Math.max(18, wmW * 0.72);
+        var x = padEdge + Math.max(0, w - padEdge * 2 - wmW) * (cfg.posX / 100);
+        var y = padEdge + Math.max(0, h - padEdge * 2 - wmH) * (cfg.posY / 100);
+        var zoneLum = sampleZoneLuminance(ctx, x, y, wmW, wmH);
+        var useLight = cfg.colorVariant === "WHITE" ? true : (cfg.colorVariant === "BLACK" ? false : zoneLum < 0.52);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        buildWmShapePath(ctx, cfg.shape, x, y, wmW, wmH);
+        if (cfg.background !== "TRANSPARENT") {
+          if (cfg.softShadow) { ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2; }
+          ctx.fillStyle = cfg.background === "WHITE" ? "#FFFFFF"
+            : cfg.background === "BLACK" ? "#0F172A"
+            : cfg.background === "STORE_COLOR" ? cfg.primaryColor
+            : "rgba(255,255,255,0.42)";
+          ctx.fill(cfg.shape === "HANG_TAG" ? "evenodd" : "nonzero");
+          ctx.shadowColor = "transparent";
+        }
+        var bw = cfg.borderWidthPx > 0 && cfg.borderColorMode !== "NONE" ? cfg.borderWidthPx : (cfg.background === "GLASS" ? 1.2 : 0);
+        if (bw > 0) {
+          ctx.lineWidth = bw;
+          ctx.strokeStyle = cfg.borderColorMode === "STORE_PRIMARY" ? cfg.primaryColor
+            : cfg.borderColorMode === "STORE_ACCENT" ? cfg.accentColor
+            : cfg.borderColorMode === "BLACK" ? "#0F172A"
+            : "rgba(255,255,255,0.78)";
+          ctx.stroke();
+        }
+        ctx.clip(cfg.shape === "HANG_TAG" ? "evenodd" : "nonzero");
+        var pf = (cfg.background === "TRANSPARENT" && cfg.shape === "NONE") ? 0 : (cfg.innerPaddingPercent / 100);
+        var holeTop = cfg.shape === "HANG_TAG" ? Math.min(wmW, wmH) * 0.16 : 0;
+        var ix = x + wmW * pf, iy = y + wmH * pf + holeTop;
+        var iw = Math.max(8, wmW - wmW * pf * 2), ih = Math.max(8, wmH - wmH * pf * 2 - holeTop);
+        var showLogo = Boolean(logoImg && (cfg.mode === "LOGO" || cfg.mode === "LOGO_AND_NAME"));
+        var label = cfg.mode === "CUSTOM_PHRASE" ? (cfg.phrase || cfg.storeName)
+          : (cfg.mode === "STORE_NAME" || cfg.mode === "LOGO_AND_NAME" || (!showLogo && cfg.mode === "LOGO")) ? cfg.storeName
+          : "";
+        if (showLogo) {
+          var lh = label ? ih * 0.66 : ih;
+          var r = Math.min(iw / (logoImg.naturalWidth || 1), lh / (logoImg.naturalHeight || 1), 1.5);
+          var dw = (logoImg.naturalWidth || iw) * r, dh = (logoImg.naturalHeight || lh) * r;
+          if (cfg.colorVariant === "WHITE" || cfg.colorVariant === "BLACK" || cfg.colorVariant === "AUTO") {
+            var tmp = document.createElement("canvas");
+            tmp.width = Math.max(1, Math.round(dw));
+            tmp.height = Math.max(1, Math.round(dh));
+            var tctx = tmp.getContext("2d");
+            tctx.drawImage(logoImg, 0, 0, tmp.width, tmp.height);
+            tctx.globalCompositeOperation = "source-in";
+            tctx.fillStyle = useLight ? "#FFFFFF" : "#0F172A";
+            tctx.fillRect(0, 0, tmp.width, tmp.height);
+            ctx.drawImage(tmp, ix + (iw - dw) / 2, iy + (lh - dh) / 2, dw, dh);
+          } else {
+            ctx.drawImage(logoImg, ix + (iw - dw) / 2, iy + (lh - dh) / 2, dw, dh);
+          }
+        }
+        if (label) {
+          var ty = showLogo ? iy + ih * 0.66 : iy;
+          var th = showLogo ? ih * 0.34 : ih;
+          var fg = cfg.background === "WHITE" ? "#0F172A"
+            : cfg.background === "BLACK" ? "#FFFFFF"
+            : useLight ? "#FFFFFF" : "#0F172A";
+          ctx.fillStyle = fg;
+          var fs = Math.max(9, Math.min(28, th * (showLogo ? 0.58 : 0.42)));
+          ctx.font = "700 " + fs + "px -apple-system, BlinkMacSystemFont, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          if (cfg.background === "TRANSPARENT" && cfg.softShadow) {
+            ctx.shadowColor = useLight ? "rgba(0,0,0,0.65)" : "rgba(255,255,255,0.65)";
+            ctx.shadowBlur = 3;
+          }
+          ctx.fillText(label.slice(0, 40), ix + iw / 2, ty + th / 2, iw - 4);
+        }
+        ctx.restore();
+      }
+
+      function renderWatermarkedImgUri(cacheKey, img, cfg, logoImg, onDone) {
+        if (cacheKey && watermarkImageCache[cacheKey]) {
+          onDone(watermarkImageCache[cacheKey], null);
+          return;
+        }
+        try {
+          var w = img.naturalWidth || 320;
+          var h = img.naturalHeight || 320;
+          var canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          var ctx = canvas.getContext("2d");
+          if (!ctx) { onDone("", "sin canvas"); return; }
+          ctx.drawImage(img, 0, 0, w, h);
+          drawBrandedWatermarkOnCanvas(ctx, w, h, cfg, logoImg);
+          var out = canvas.toDataURL("image/webp", 0.86);
+          if (!out || out.indexOf("data:image/") !== 0) out = canvas.toDataURL("image/png");
+          if (cacheKey) watermarkImageCache[cacheKey] = out;
+          onDone(out, null);
+        } catch (e) {
+          onDone("", e && e.name ? e.name : "tainted");
+        }
+      }
+
+      function applyWatermarkCssFallback(slot, cfg) {
+        if (!slot || !cfg || slot.querySelector(".wm-overlay")) return;
+        var el = document.createElement("div");
+        el.className = "wm-overlay";
+        el.style.left = cfg.posX + "%";
+        el.style.top = cfg.posY + "%";
+        el.style.width = cfg.size + "%";
+        el.style.opacity = String(cfg.opacity / 100);
+        el.style.padding = Math.round(cfg.innerPaddingPercent * 0.4) + "px";
+        el.style.borderRadius = cfg.shape === "CIRCLE" ? "999px" : (cfg.shape === "ROUNDED_SQUARE" || cfg.shape === "HANG_TAG" ? "10px" : "0px");
+        if (cfg.background === "WHITE") el.style.background = "#FFFFFF";
+        else if (cfg.background === "BLACK") el.style.background = "#0F172A";
+        else if (cfg.background === "STORE_COLOR") el.style.background = cfg.primaryColor;
+        else if (cfg.background === "GLASS") el.style.background = "rgba(255,255,255,0.42)";
+        var color = cfg.colorVariant === "BLACK" || cfg.background === "WHITE" ? "#0F172A" : "#FFFFFF";
+        el.style.color = color;
+        if (cfg.publicLogo && (cfg.mode === "LOGO" || cfg.mode === "LOGO_AND_NAME")) {
+          var l = document.createElement("img");
+          l.src = cfg.publicLogo;
+          l.alt = cfg.storeName;
+          el.appendChild(l);
+        }
+        var label = cfg.mode === "CUSTOM_PHRASE" ? (cfg.phrase || cfg.storeName)
+          : (cfg.mode === "STORE_NAME" || cfg.mode === "LOGO_AND_NAME" || !cfg.publicLogo) ? cfg.storeName
+          : "";
+        if (label) {
+          var sp = document.createElement("span");
+          sp.textContent = label.slice(0, 40);
+          sp.style.fontSize = "10px";
+          el.appendChild(sp);
+        }
+        slot.appendChild(el);
+      }
+
       function drawDataUriOnCanvas(canvas, dataUri, storeName, withWatermark, onError) {
         var img = new Image();
         img.onload = function () {
@@ -1823,20 +2192,11 @@
             return;
           }
           ctx.drawImage(img, 0, 0, w, h);
-          if (withWatermark) {
-            var wm = String(storeName || "Kazita").trim() || "Kazita";
-            ctx.save();
-            ctx.translate(w / 2, h / 2);
-            ctx.rotate(-Math.PI / 6);
-            var fontSize = Math.max(12, Math.round(Math.min(w, h) * 0.085));
-            ctx.font = "700 " + fontSize + "px -apple-system, BlinkMacSystemFont, sans-serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillStyle = "rgba(255, 255, 255, 0.34)";
-            ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
-            ctx.shadowBlur = 4;
-            ctx.fillText(wm, 0, 0);
-            ctx.restore();
+          var cfg = withWatermark ? getStoreWatermarkCfg() : null;
+          if (cfg) {
+            loadPublicLogoImage(cfg.publicLogo, function (logoImg) {
+              drawBrandedWatermarkOnCanvas(ctx, w, h, cfg, logoImg);
+            });
           }
         };
         img.onerror = function () {
@@ -1926,25 +2286,42 @@
               return;
             }
             var entry = packDoc.photos[key];
-            var useWatermark = Boolean(activeStore && activeStore.watermarkEnabled === true);
+            var wmCfg = getStoreWatermarkCfg();
             slot.setAttribute("data-photo-state", "loaded");
             slot.innerHTML = "";
-            if (useWatermark) {
-              var canvas = document.createElement("canvas");
-              canvas.className = "photo-canvas";
-              canvas.setAttribute("role", "img");
-              canvas.setAttribute("aria-label", (item && item.name) || "Producto");
-              slot.appendChild(canvas);
-              drawDataUriOnCanvas(canvas, entry.data, activeStore && activeStore.name, true, function (errMsg) {
-                applySlotError(slot, item, errMsg || "error de dibujo", "pack");
-              });
+            var img = document.createElement("img");
+            img.alt = (item && item.name) || "Producto";
+            img.width = Number(entry.w || 320);
+            img.height = Number(entry.h || 320);
+            img.decoding = "async";
+            if (wmCfg) {
+              var cacheKey = storeId + "|" + packId + "|" + key + "|" + v + "|" + JSON.stringify(wmCfg);
+              if (watermarkImageCache[cacheKey]) {
+                img.src = watermarkImageCache[cacheKey];
+                slot.appendChild(img);
+              } else {
+                var rawImg = new Image();
+                rawImg.onload = function () {
+                  loadPublicLogoImage(wmCfg.publicLogo, function (logoImg) {
+                    renderWatermarkedImgUri(cacheKey, rawImg, wmCfg, logoImg, function (uri, err) {
+                      if (uri) {
+                        img.src = uri;
+                        slot.appendChild(img);
+                      } else {
+                        img.src = entry.data;
+                        slot.appendChild(img);
+                        applyWatermarkCssFallback(slot, wmCfg);
+                      }
+                    });
+                  });
+                };
+                rawImg.onerror = function () {
+                  applySlotError(slot, item, "imagen corrupta", "pack");
+                };
+                rawImg.src = entry.data;
+              }
             } else {
-              var img = document.createElement("img");
               img.src = entry.data;
-              img.alt = (item && item.name) || "Producto";
-              img.width = Number(entry.w || 320);
-              img.height = Number(entry.h || 320);
-              img.decoding = "async";
               img.onerror = function () {
                 applySlotError(slot, item, "imagen corrupta", "pack");
               };
@@ -1960,10 +2337,36 @@
 
       function attachPhotoObservers(container) {
         if (!container) return;
+        var wmCfg = getStoreWatermarkCfg();
         var extImgs = container.querySelectorAll("img[data-ext-photo-id]");
         extImgs.forEach(function (img) {
           var itemId = img.getAttribute("data-ext-photo-id") || "";
           setItemPhotoStatus(itemId, "external");
+          if (wmCfg) {
+            var slot = img.closest("[data-photo-slot]");
+            var srcUrl = img.getAttribute("src") || "";
+            if (slot && srcUrl) {
+              var ckey = "ext|" + srcUrl + "|" + JSON.stringify(wmCfg);
+              if (watermarkImageCache[ckey]) {
+                img.src = watermarkImageCache[ckey];
+              } else {
+                var corsImg = new Image();
+                corsImg.crossOrigin = "anonymous";
+                corsImg.onload = function () {
+                  loadPublicLogoImage(wmCfg.publicLogo, function (logoImg) {
+                    renderWatermarkedImgUri(ckey, corsImg, wmCfg, logoImg, function (uri) {
+                      if (uri) img.src = uri;
+                      else applyWatermarkCssFallback(slot, wmCfg);
+                    });
+                  });
+                };
+                corsImg.onerror = function () {
+                  applyWatermarkCssFallback(slot, wmCfg);
+                };
+                corsImg.src = srcUrl;
+              }
+            }
+          }
           img.onerror = function () {
             var slot = img.closest("[data-photo-slot]");
             var item = allItems.find(function (x) { return x.id === itemId; });
@@ -2298,6 +2701,75 @@
         }).join(" + ");
       }
 
+      function showCatalogToast(message) {
+        if (!catalogToast) return;
+        catalogToast.textContent = String(message || "");
+        catalogToast.classList.add("visible");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          catalogToast.classList.remove("visible");
+          toastTimer = null;
+        }, 2400);
+      }
+
+      function closeDetailSheet() {
+        detailModal.classList.remove("visible");
+        activeDetailItemId = null;
+      }
+
+      function setCartQuantity(id, nextQty) {
+        var targetItem = allItems.find(function (x) { return x.id === id; });
+        if (!targetItem) return;
+        var maxAllowed = computeMaxAllowedQuantity(targetItem);
+        var clamped = Math.max(0, Math.min(maxAllowed, Math.floor(Number(nextQty || 0))));
+        if (clamped <= 0) delete cart[id];
+        else cart[id] = clamped;
+        renderProducts();
+        renderCart();
+      }
+
+      function updateDetailActionUi(item) {
+        if (!item) return;
+        var inCart = (cart[item.id] || 0) > 0;
+        var minQty = inCart ? 0 : 1;
+        var maxAllowed = computeMaxAllowedQuantity(item);
+        var clamped = Math.max(minQty, Math.min(maxAllowed, activeDetailDraftQty));
+        activeDetailDraftQty = clamped;
+        var priceInfo = resolveCatalogItemPrice(item);
+        var qtyEl = document.getElementById("detailStepQty");
+        var decBtn = detailBody.querySelector('button[data-act="detail-dec"]');
+        var incBtn = detailBody.querySelector('button[data-act="detail-inc"]');
+        var confirmBtn = document.getElementById("detailConfirmBtn");
+        if (qtyEl) qtyEl.textContent = String(clamped);
+        if (decBtn) decBtn.disabled = clamped <= minQty;
+        if (incBtn) incBtn.disabled = clamped >= maxAllowed;
+        if (confirmBtn) {
+          confirmBtn.textContent = buildDetailConfirmLabel(clamped, priceInfo.effectivePrice, inCart);
+          confirmBtn.classList.toggle("is-remove", clamped <= 0 && inCart);
+        }
+      }
+
+      function buildDetailActionHtml(item, status, priceInfo) {
+        var maxAllowed = computeMaxAllowedQuantity(item);
+        if (status === "AGOTADO" || maxAllowed <= 0) {
+          return buildActionControlHtml(item, "AGOTADO");
+        }
+        var inCart = (cart[item.id] || 0) > 0;
+        var minQty = inCart ? 0 : 1;
+        var initialQty = inCart ? cart[item.id] : 1;
+        activeDetailDraftQty = Math.max(minQty, Math.min(maxAllowed, initialQty));
+        var safeId = escapeHtml(item.id);
+        var isRemove = activeDetailDraftQty <= 0 && inCart;
+        return '<div class="stepper">' +
+            '<button type="button" class="step-btn" data-act="detail-dec" data-id="' + safeId + '" aria-label="Quitar uno"' + (activeDetailDraftQty <= minQty ? ' disabled' : '') + '>−</button>' +
+            '<span class="step-qty" id="detailStepQty">' + activeDetailDraftQty + '</span>' +
+            '<button type="button" class="step-btn" data-act="detail-inc" data-id="' + safeId + '" aria-label="Sumar uno"' + (activeDetailDraftQty >= maxAllowed ? ' disabled' : '') + '>+</button>' +
+          '</div>' +
+          '<button type="button" id="detailConfirmBtn" class="detail-confirm-btn' + (isRemove ? ' is-remove' : '') + '" data-act="detail-confirm" data-id="' + safeId + '">' +
+            escapeHtml(buildDetailConfirmLabel(activeDetailDraftQty, priceInfo.effectivePrice, inCart)) +
+          '</button>';
+      }
+
       function openDetailSheet(item) {
         if (!item) return;
         activeDetailItemId = item.id;
@@ -2325,7 +2797,8 @@
           descHtml +
           priceHtml +
           '<div style="margin:8px 0 14px;">' + promoPill + '<span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span></div>' +
-          buildActionControlHtml(item, status);
+          buildDetailActionHtml(item, status, priceInfo);
+        detailBody.scrollTop = 0;
         attachPhotoObservers(detailBody);
         detailModal.classList.add("visible");
       }
@@ -2456,7 +2929,23 @@
           var id = actBtn.getAttribute("data-id");
           if (act === "inc") updateCartQuantity(id, 1);
           else if (act === "dec") updateCartQuantity(id, -1);
-          else if (act === "waitlist") {
+          else if (act === "detail-inc" || act === "detail-dec") {
+            var detailItem = allItems.find(function (x) { return x.id === id; });
+            if (detailItem) {
+              activeDetailDraftQty += (act === "detail-inc" ? 1 : -1);
+              updateDetailActionUi(detailItem);
+            }
+          } else if (act === "detail-confirm") {
+            var prevQty = cart[id] || 0;
+            var confirmQty = activeDetailDraftQty;
+            setCartQuantity(id, confirmQty);
+            closeDetailSheet();
+            if (confirmQty > 0) {
+              showCatalogToast("✓ Producto agregado al pedido");
+            } else if (prevQty > 0) {
+              showCatalogToast("Producto quitado del pedido");
+            }
+          } else if (act === "waitlist") {
             var targetWait = allItems.find(function (x) { return x.id === id; });
             if (targetWait) {
               var msgWait = buildWaitlistWhatsappMessage(
@@ -2492,10 +2981,10 @@
       });
 
       document.getElementById("closeDetailBtn").addEventListener("click", function () {
-        detailModal.classList.remove("visible");
+        closeDetailSheet();
       });
       detailModal.addEventListener("click", function (ev) {
-        if (ev.target === detailModal) detailModal.classList.remove("visible");
+        if (ev.target === detailModal) closeDetailSheet();
       });
 
       openOrderSheetBtn.addEventListener("click", function () {

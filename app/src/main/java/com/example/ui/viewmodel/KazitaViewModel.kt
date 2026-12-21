@@ -96,8 +96,19 @@ import com.example.data.model.SellerCommissionSettlementSummary
 import com.example.data.model.QrPosterTarget
 import com.example.data.model.RestockWaitlistAlert
 import com.example.data.model.StorePublicProfile
+import com.example.data.model.BrandingMode
+import com.example.data.model.StoreBrandingConfig
 import com.example.data.model.StoreQrPosterSettings
+import com.example.data.model.TRASH_AUTO_CLEANUP_INTERVAL_MS
+import com.example.data.model.TRASH_CONFIRM_KEYWORD
+import com.example.data.model.TRASH_RETENTION_MS
+import com.example.data.model.TrashEffectsReverted
+import com.example.data.model.TrashEntryItem
+import com.example.data.model.TrashItemType
+import com.example.data.model.TrashRestoreOutcome
 import com.example.data.model.WaitlistEntry
+import com.example.data.model.buildTrashEffectsSummary
+import com.example.data.model.buildTrashEntryItems
 import com.example.data.model.WaitlistStatus
 import com.example.data.model.appendPreviousStoreCode
 import com.example.data.model.availableComboUnits
@@ -347,6 +358,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeStorePosterSettings = MutableStateFlow(StoreQrPosterSettings())
     val activeStorePosterSettings: StateFlow<StoreQrPosterSettings> = _activeStorePosterSettings.asStateFlow()
+
+    private val _activeStoreBranding = MutableStateFlow(StoreBrandingConfig())
+    val activeStoreBranding: StateFlow<StoreBrandingConfig> = _activeStoreBranding.asStateFlow()
+    private val _hasSavedBrandingForActiveStore = MutableStateFlow(false)
 
     private val _waitlistEntries = MutableStateFlow<List<WaitlistEntry>>(emptyList())
     private val _restockWaitlistAlert = MutableStateFlow<RestockWaitlistAlert?>(null)
@@ -811,6 +826,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 list.filter {
                     it.storeId == user.activeStoreId &&
                         it.active &&
+                        !it.deleted &&
                         (user.role != KazitaRole.SELLER || it.visible)
                 }
             }
@@ -821,7 +837,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
                 emptyList()
             } else {
-                list.filter { it.storeId == user.activeStoreId }
+                list.filter { it.storeId == user.activeStoreId && !it.deleted }
                     .sortedByDescending { it.createdAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -831,7 +847,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
                 emptyList()
             } else {
-                list.filter { it.storeId == user.activeStoreId }
+                list.filter { it.storeId == user.activeStoreId && !it.deleted }
                     .sortedByDescending { it.createdAtMs }
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -869,7 +885,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
                 emptyList()
             } else {
-                val storeSales = list.filter { it.storeId == user.activeStoreId }
+                val storeSales = list.filter { it.storeId == user.activeStoreId && !it.deleted }
                 val scoped = if (user.role == KazitaRole.SELLER) {
                     storeSales.filter {
                         it.sellerEmail.equals(user.email, ignoreCase = true) ||
@@ -890,7 +906,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
                 emptyList()
             } else {
-                val storePos = list.filter { it.storeId == user.activeStoreId }
+                val storePos = list.filter { it.storeId == user.activeStoreId && !it.deleted }
                 val scoped = if (user.role == KazitaRole.SELLER) {
                     storePos.filter {
                         (user.uid.isNotBlank() && it.vendedorId == user.uid) ||
@@ -907,7 +923,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
                 emptyList()
             } else {
-                val storeClients = list.filter { it.storeId == user.activeStoreId }
+                val storeClients = list.filter { it.storeId == user.activeStoreId && !it.deleted }
                 val scoped = if (user.role == KazitaRole.SELLER) {
                     storeClients.filter {
                         if (it.createdBy.isNotBlank()) {
@@ -992,8 +1008,36 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             ) {
                 emptyList()
             } else {
-                list.filter { it.storeId == user.activeStoreId }
+                list.filter { it.storeId == user.activeStoreId && !it.deleted }
                     .sortedByDescending { it.expenseDateMs }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _trashCoreBundle = combine(_products, _clients, _preOrders, _sales) { p, c, po, s ->
+        Triple(p to c, po, s)
+    }
+
+    private val _trashPromoBundle = combine(_promotions, _discountCodes, _expenses) { pr, dc, ex ->
+        Triple(pr, dc, ex)
+    }
+
+    val activeStoreTrashItems: StateFlow<List<TrashEntryItem>> =
+        combine(_trashCoreBundle, _trashPromoBundle, _sessionUser, _showSuperuserMasterPanel, isActiveStoreBlocked) { core, promos, user, inMasterPanel, blocked ->
+            if (user == null || user.isPendingAccessReview || user.isRejectedAccess || blocked ||
+                !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)
+            ) {
+                emptyList()
+            } else {
+                buildTrashEntryItems(
+                    storeId = user.activeStoreId,
+                    products = core.first.first,
+                    clients = core.first.second,
+                    preOrders = core.second,
+                    sales = core.third,
+                    promotions = promos.first,
+                    discountCodes = promos.second,
+                    expenses = promos.third
+                )
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -2532,6 +2576,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                 localStore.saveSuperuserStoreStatsMap(nextMap)
                             }
                         }
+                        maybeRunDailyTrashCleanup(storeId)
                     }
                 }
             }
@@ -2541,7 +2586,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     .collect { items ->
                         val currentUser = _sessionUser.value
                         if (!isSellerOnly && currentUser != null && currentUser.role.isStoreManager) {
-                            items.forEach { prod ->
+                            items.filter { !it.deleted }.forEach { prod ->
                                 val prevStock = lastKnownProductStocks[prod.id]
                                 handleStockAlertTransition(currentUser, prod, prevStock)
                                 lastKnownProductStocks[prod.id] = prod.stock
@@ -2687,6 +2732,33 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     .collect { settings ->
                         _activeStorePosterSettings.value = settings.sanitized(storeId)
                         runCatching { userPrefsStore.savePosterSettings(storeId, settings) }
+                    }
+            }
+            launch {
+                cloudRepo.observeBrandingSettings(storeId)
+                    .catch { }
+                    .collect { branding ->
+                        if (branding != null) {
+                            val clean = branding.copy(storeId = storeId).normalized()
+                            _activeStoreBranding.value = clean
+                            _hasSavedBrandingForActiveStore.value = true
+                            runCatching { userPrefsStore.saveBrandingSettings(storeId, clean) }
+                        } else {
+                            val local = runCatching { userPrefsStore.loadBrandingSettings(storeId) }.getOrNull()
+                            if (local != null) {
+                                _activeStoreBranding.value = local.copy(storeId = storeId).normalized()
+                                _hasSavedBrandingForActiveStore.value = true
+                            } else {
+                                val storeObj = _stores.value.firstOrNull { it.id == storeId }
+                                val migrated = StoreBrandingConfig.migrateFromLegacySocialPrefs(
+                                    storeId = storeId,
+                                    legacy = _socialPostPrefs.value,
+                                    hasCustomStoreLogo = !storeObj?.customLogoUri.isNullOrBlank()
+                                )
+                                _activeStoreBranding.value = migrated
+                                _hasSavedBrandingForActiveStore.value = false
+                            }
+                        }
                     }
             }
             launch {
@@ -4662,6 +4734,74 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    fun refreshLocalBrandingForActiveStore() {
+        val store = resolveActiveStore() ?: return
+        viewModelScope.launch {
+            val loaded = runCatching { userPrefsStore.loadBrandingSettings(store.id) }.getOrNull()
+            if (loaded != null) {
+                _activeStoreBranding.value = loaded.copy(storeId = store.id).normalized()
+                _hasSavedBrandingForActiveStore.value = true
+            } else {
+                _activeStoreBranding.value = StoreBrandingConfig.migrateFromLegacySocialPrefs(
+                    storeId = store.id,
+                    legacy = _socialPostPrefs.value,
+                    hasCustomStoreLogo = store.customLogoUri.isNotBlank()
+                )
+                _hasSavedBrandingForActiveStore.value = false
+            }
+        }
+    }
+
+    fun effectiveBrandingForStore(store: StoreSummary): StoreBrandingConfig {
+        val cur = _activeStoreBranding.value
+        return if (cur.storeId == store.id) {
+            cur.normalized()
+        } else {
+            StoreBrandingConfig.migrateFromLegacySocialPrefs(
+                storeId = store.id,
+                legacy = _socialPostPrefs.value,
+                hasCustomStoreLogo = store.customLogoUri.isNotBlank()
+            )
+        }
+    }
+
+    fun saveStoreBranding(config: StoreBrandingConfig): Boolean {
+        val user = _sessionUser.value ?: run {
+            _actionFeedback.value = "Iniciá sesión para guardar el logo y marca de agua."
+            return false
+        }
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo el dueño o admin pueden modificar el logo y marca de agua."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val clean = config.copy(storeId = store.id, updatedAtMs = nowMs).normalized()
+        val previous = _activeStoreBranding.value
+        val hadPrev = _hasSavedBrandingForActiveStore.value
+        _activeStoreBranding.value = clean
+        _hasSavedBrandingForActiveStore.value = true
+        viewModelScope.launch {
+            runCatching { userPrefsStore.saveBrandingSettings(store.id, clean) }
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveBrandingSettings(store.id, clean)
+                if (res.isFailure) {
+                    _activeStoreBranding.value = previous
+                    _hasSavedBrandingForActiveStore.value = hadPrev
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo guardar la marca de agua."
+                } else {
+                    _actionFeedback.value = "Logo y marca de agua guardados para todo el equipo."
+                }
+            }
+        } else {
+            _actionFeedback.value = "Logo y marca de agua guardados en este dispositivo."
+        }
+        return true
+    }
+
     fun changeStoreCodeBySuperuser(storeId: String, newCodeRaw: String): Boolean {
         val user = _sessionUser.value ?: return false
         if (user.role != KazitaRole.SUPERUSER) {
@@ -6256,24 +6396,34 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Solo dueños o administradores pueden eliminar productos."
             return false
         }
-        val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id } ?: return false
+        val prod = _products.value.firstOrNull { it.id == productId && it.storeId == store.id && !it.deleted } ?: return false
         val previousProducts = _products.value
-        _products.value = previousProducts.filterNot { it.id == productId }
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        val updated = prod.copy(
+            deleted = true,
+            deletedAtMs = nowMs,
+            deletedBy = actor,
+            effectsReverted = null,
+            effectsSummary = "",
+            updatedAtMs = nowMs
+        )
+        _products.value = previousProducts.map { if (it.id == productId && it.storeId == store.id) updated else it }
         emitStoreAudit(
             store.id,
-            "PRODUCT_DELETED",
+            "PRODUCT_MOVED_TO_TRASH",
             productId,
-            "'${prod.name}' eliminado del catálogo y stock por ${user.email}."
+            "'${prod.name}' movido a la papelera por $actor."
         )
         persistLocal()
-        _actionFeedback.value = "Producto '${prod.name}' eliminado."
+        _actionFeedback.value = "Producto '${prod.name}' movido a la papelera (30 días)."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.deleteProduct(store.id, productId)
+                val res = cloudRepo.deleteProduct(store.id, productId, deletedBy = actor, deletedAtMs = nowMs)
                 if (res.isFailure) {
                     _products.value = previousProducts
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar producto en la nube."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al mover producto a la papelera."
                 }
             }
         }
@@ -6520,25 +6670,46 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Solo dueños o administradores pueden eliminar productos."
             return 0
         }
-        val targets = _products.value.filter { it.id in productIds && it.storeId == store.id }
+        val targets = _products.value.filter { it.id in productIds && it.storeId == store.id && !it.deleted }
         if (targets.isEmpty()) return 0
         val targetIds = targets.map { it.id }.toSet()
         val prev = _products.value
-        _products.value = prev.filterNot { it.id in targetIds }
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        _products.value = prev.map { prod ->
+            if (prod.storeId == store.id && prod.id in targetIds) {
+                prod.copy(
+                    deleted = true,
+                    deletedAtMs = nowMs,
+                    deletedBy = actor,
+                    effectsReverted = null,
+                    effectsSummary = "",
+                    updatedAtMs = nowMs
+                )
+            } else prod
+        }
         targets.forEach { prod ->
             emitStoreAudit(
                 store.id,
-                "PRODUCT_DELETED",
+                "PRODUCT_MOVED_TO_TRASH",
                 prod.id,
-                "'${prod.name}' eliminado en lote por ${user.email}."
+                "'${prod.name}' movido a la papelera en lote por $actor."
             )
         }
         persistLocal()
-        _actionFeedback.value = "${targets.size} producto(s) eliminado(s)."
+        _actionFeedback.value = "${targets.size} producto(s) movido(s) a la papelera (30 días)."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                targets.forEach { prod ->
-                    cloudRepo.deleteProduct(store.id, prod.id)
+                val res = cloudRepo.deleteProductsBatchInChunks(
+                    storeId = store.id,
+                    productIds = targetIds.toList(),
+                    deletedBy = actor,
+                    deletedAtMs = nowMs
+                )
+                if (res.isFailure) {
+                    _products.value = prev
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al mover productos a la papelera."
                 }
             }
         }
@@ -7002,19 +7173,25 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Solo el dueño o administrador puede eliminar promociones."
             return false
         }
-        val target = _promotions.value.firstOrNull { it.storeId == store.id && it.id == promoId } ?: return false
+        val target = _promotions.value.firstOrNull { it.storeId == store.id && it.id == promoId && !it.deleted } ?: return false
         val prevList = _promotions.value
-        _promotions.value = prevList.filterNot { it.storeId == store.id && it.id == promoId }
-        emitStoreAudit(store.id, "PROMOTION_DELETED", promoId, "Promoción '${target.name}' eliminada.")
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        _promotions.value = prevList.map { pr ->
+            if (pr.storeId == store.id && pr.id == promoId) {
+                pr.copy(deleted = true, deletedAtMs = nowMs, deletedBy = actor, updatedAtMs = nowMs)
+            } else pr
+        }
+        emitStoreAudit(store.id, "PROMOTION_MOVED_TO_TRASH", promoId, "Promoción '${target.name}' movida a la papelera.")
         persistLocal()
-        _actionFeedback.value = "Promoción '${target.name}' eliminada."
+        _actionFeedback.value = "Promoción '${target.name}' movida a la papelera (30 días)."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.deletePromotion(store.id, promoId)
+                val res = cloudRepo.deletePromotion(store.id, promoId, deletedBy = actor, deletedAtMs = nowMs)
                 if (res.isFailure) {
                     _promotions.value = prevList
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar la promoción."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo mover la promoción a la papelera."
                 }
             }
         }
@@ -7135,19 +7312,26 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         val cleanCode = normalizeDiscountCode(code)
         val prevCodes = _discountCodes.value
-        _discountCodes.value = prevCodes.filterNot {
-            it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode
+        if (prevCodes.none { it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode && !it.deleted }) {
+            return false
         }
-        emitStoreAudit(store.id, "DISCOUNT_CODE_DELETED", cleanCode, "Código $cleanCode eliminado.")
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        _discountCodes.value = prevCodes.map { dc ->
+            if (dc.storeId == store.id && normalizeDiscountCode(dc.code) == cleanCode) {
+                dc.copy(deleted = true, deletedAtMs = nowMs, deletedBy = actor, updatedAtMs = nowMs)
+            } else dc
+        }
+        emitStoreAudit(store.id, "DISCOUNT_CODE_MOVED_TO_TRASH", cleanCode, "Código $cleanCode movido a la papelera.")
         persistLocal()
-        _actionFeedback.value = "Código $cleanCode eliminado."
+        _actionFeedback.value = "Código $cleanCode movido a la papelera (30 días)."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.deleteDiscountCode(store.id, cleanCode)
+                val res = cloudRepo.deleteDiscountCode(store.id, cleanCode, deletedBy = actor, deletedAtMs = nowMs)
                 if (res.isFailure) {
                     _discountCodes.value = prevCodes
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar el código en Firestore."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo mover el código a la papelera."
                 }
             }
         }
@@ -7514,7 +7698,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     limitCount = 500L
                 )
                 if (res.isSuccess) {
-                    _closingRangeSales.value = res.getOrNull().orEmpty()
+                    _closingRangeSales.value = res.getOrNull().orEmpty().filter { !it.deleted }
                 }
                 if (user.role.isStoreManager) {
                     val expRes = cloudRepo.fetchExpensesInRange(
@@ -7523,7 +7707,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         limitCount = 500L
                     )
                     if (expRes.isSuccess) {
-                        _closingRangeExpenses.value = expRes.getOrNull().orEmpty()
+                        _closingRangeExpenses.value = expRes.getOrNull().orEmpty().filter { !it.deleted }
                     }
                 } else {
                     _closingRangeExpenses.value = emptyList()
@@ -7541,16 +7725,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val user = _sessionUser.value ?: return null
         val store = resolveActiveStore() ?: return null
         val mergedSales = (_closingRangeSales.value + activeStoreSales.value)
-            .filter { it.storeId == store.id }
+            .filter { it.storeId == store.id && !it.deleted }
             .distinctBy { it.id }
         val mergedExpenses = if (user.role.isStoreManager) {
             (_closingRangeExpenses.value + activeStoreExpenses.value)
-                .filter { it.storeId == store.id }
+                .filter { it.storeId == store.id && !it.deleted }
                 .distinctBy { it.id }
         } else {
             emptyList()
         }
-        val storeProducts = _products.value.filter { it.storeId == store.id }
+        val storeProducts = _products.value.filter { it.storeId == store.id && !it.deleted }
         val storeReturns = _returns.value.filter { it.storeId == store.id }
         return computeDailyClosingSummary(
             period = period,
@@ -7748,19 +7932,26 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         val store = resolveActiveUnblockedStore() ?: return false
-        val target = _expenses.value.firstOrNull { it.id == expenseId && it.storeId == store.id } ?: return false
+        val target = _expenses.value.firstOrNull { it.id == expenseId && it.storeId == store.id && !it.deleted } ?: return false
         val prevExpenses = _expenses.value
-        _expenses.value = prevExpenses.filterNot { it.id == expenseId && it.storeId == store.id }
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        _expenses.value = prevExpenses.map { ex ->
+            if (ex.id == expenseId && ex.storeId == store.id) {
+                ex.copy(deleted = true, deletedAtMs = nowMs, deletedBy = actor, updatedAtMs = nowMs)
+            } else ex
+        }
         _closingRangeExpenses.value = _closingRangeExpenses.value.filterNot { it.id == expenseId }
+        emitStoreAudit(store.id, "EXPENSE_MOVED_TO_TRASH", expenseId, "Gasto (${target.category.label}) movido a la papelera.")
         persistLocal()
-        _actionFeedback.value = "Gasto eliminado (${target.category.label})."
+        _actionFeedback.value = "Gasto movido a la papelera (${target.category.label})."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.deleteExpense(store.id, expenseId)
+                val res = cloudRepo.deleteExpense(store.id, expenseId, deletedBy = actor, deletedAtMs = nowMs)
                 if (res.isFailure) {
                     _expenses.value = prevExpenses
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar el gasto en Firestore."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo mover el gasto a la papelera."
                 }
             }
         }
@@ -7868,10 +8059,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         if (!user.role.isStoreManager) return null
         val store = resolveActiveStore() ?: return null
         val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen } ?: return null
-        val storeSales = _sales.value.filter { it.storeId == store.id }
-        val storeCollections = _salePayments.value.filter { it.storeId == store.id }
+        val storeSales = _sales.value.filter { it.storeId == store.id && !it.deleted }
+        val deletedSaleIds = _sales.value.filter { it.storeId == store.id && it.deleted }.map { it.id }.toSet()
+        val storeCollections = _salePayments.value.filter { it.storeId == store.id && it.saleId !in deletedSaleIds }
         val storeMovements = _cashMovements.value.filter { it.storeId == store.id && it.sessionId == openSession.id }
-        val storeExpenses = _expenses.value.filter { it.storeId == store.id }
+        val storeExpenses = _expenses.value.filter { it.storeId == store.id && !it.deleted }
         return computeCashRegisterBreakdown(
             openingCash = openSession.openingCash,
             sales = storeSales,
@@ -8202,17 +8394,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val storeMembers = _members.value.filter { it.storeId == store.id }
-        val storeProducts = _products.value.filter { it.storeId == store.id }
-        val storePromotions = _promotions.value.filter { it.storeId == store.id }
-        val watermarkEnabled = _socialPostPrefs.value.watermarkEnabled
+        val storeProducts = _products.value.filter { it.storeId == store.id && !it.deleted }
+        val storePromotions = _promotions.value.filter { it.storeId == store.id && !it.deleted }
+        val activeBranding = effectiveBrandingForStore(store)
+        val watermarkEnabled = activeBranding.applyToWebCatalog && activeBranding.mode != BrandingMode.NONE
 
         if (!user.isCloudAuthenticated) {
             val nowMs = System.currentTimeMillis()
             val activePromos = storePromotions
-                .filter { it.isCurrentlyValid(nowMs) }
+                .filter { !it.deleted && it.isCurrentlyValid(nowMs) }
                 .sortedBy { it.createdAtMs }
                 .take(MAX_PUBLIC_CATALOG_PROMOTIONS)
-            val visibleProducts = storeProducts.filter { it.active && it.visible }
+            val visibleProducts = storeProducts.filter { it.active && it.visible && !it.deleted }
             val visibleById = visibleProducts.associateBy { it.id }
             val comboItems = activePromos
                 .filter { it.type == PromotionType.COMBO && it.comboItems.isNotEmpty() }
@@ -8287,6 +8480,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 items = localItems,
                 promotions = activePromos,
                 watermarkEnabled = watermarkEnabled,
+                watermark = activeBranding.toWebWatermarkMap(),
                 updatedAtMs = nowMs
             )
             markCatalogPublishedLocalAction(store.id)
@@ -8310,7 +8504,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     context = getApplication<Application>(),
                     existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id },
                     reducedQuality = reducedQuality,
-                    watermarkEnabled = watermarkEnabled
+                    watermarkEnabled = watermarkEnabled,
+                    brandingConfig = activeBranding
                 )
                 if (res.isSuccess) {
                     val publishResult = res.getOrNull()
@@ -8405,7 +8600,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     context = getApplication<Application>(),
                     existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id },
                     reducedQuality = reducedQuality,
-                    watermarkEnabled = _socialPostPrefs.value.watermarkEnabled,
+                    watermarkEnabled = effectiveBrandingForStore(store).let { it.applyToWebCatalog && it.mode != BrandingMode.NONE },
+                    brandingConfig = effectiveBrandingForStore(store),
                     forceReencodeAll = reducedQuality && !resume,
                     batchLimit = if (localCount > 0) batchSize else null,
                     resumeStartIndex = startIndex,
@@ -8520,7 +8716,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         context = context,
                         snapshot = snapshotToExport,
                         seller = seller,
-                        kazitaBrandHidden = store.kazitaBrandHidden
+                        kazitaBrandHidden = store.kazitaBrandHidden,
+                        brandingConfig = effectiveBrandingForStore(store),
+                        storeLogoUri = store.customLogoUri,
+                        storePrimaryColor = store.primaryColorHex.toInt(),
+                        storeAccentColor = store.accentColorHex.toInt()
                     )
                 }
                 val shareMsg = buildCatalogShareText(store, seller)
@@ -8836,30 +9036,42 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteClient(clientId: String): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
-        val existing = _clients.value.firstOrNull { it.id == clientId && it.storeId == store.id } ?: return false
-        val ownsClient = existing.createdBy == user.uid ||
-            (existing.createdBy.isBlank() && (existing.vendedorId == user.uid || existing.sellerEmail.equals(user.email, ignoreCase = true)))
-        if (!user.role.isStoreManager && !ownsClient) {
-            _actionFeedback.value = "Solo puedes eliminar tus propios clientes."
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o administrador pueden eliminar clientes."
+            return false
+        }
+        val existing = _clients.value.firstOrNull { it.id == clientId && it.storeId == store.id && !it.deleted } ?: return false
+        val activeSalesPending = _sales.value
+            .filter { it.storeId == store.id && !it.deleted && it.clientId == clientId && it.resolvedBalancePending() > 0.01 }
+            .sumOf { it.resolvedBalancePending() }
+        val effectivePending = maxOf(existing.creditBalance.coerceAtLeast(0.0), activeSalesPending)
+        if (effectivePending > 0.01) {
+            _actionFeedback.value = "No podés eliminar a '${existing.name}' porque tiene un saldo pendiente de ${formatCurrency(effectivePending)}. Resolvé el cobro primero."
             return false
         }
         val previousClients = _clients.value
-        _clients.value = previousClients.filterNot { it.id == clientId }
+        val nowMs = System.currentTimeMillis()
+        val actor = user.email.trim().lowercase()
+        _clients.value = previousClients.map { cli ->
+            if (cli.id == clientId && cli.storeId == store.id) {
+                cli.copy(deleted = true, deletedAtMs = nowMs, deletedBy = actor, updatedAtMs = nowMs)
+            } else cli
+        }
         emitStoreAudit(
             store.id,
-            "CLIENT_DELETED",
+            "CLIENT_MOVED_TO_TRASH",
             clientId,
-            "Cliente '${existing.name}' eliminado por ${user.email}."
+            "Cliente '${existing.name}' movido a la papelera por $actor."
         )
         persistLocal()
-        _actionFeedback.value = "Cliente '${existing.name}' eliminado."
+        _actionFeedback.value = "Cliente '${existing.name}' movido a la papelera (30 días)."
         if (user.isCloudAuthenticated) {
             viewModelScope.launch {
-                val res = cloudRepo.deleteClient(store.id, clientId)
+                val res = cloudRepo.deleteClient(store.id, clientId, deletedBy = actor, deletedAtMs = nowMs)
                 if (res.isFailure) {
                     _clients.value = previousClients
                     persistLocal()
-                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al eliminar cliente en la nube."
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al mover cliente a la papelera."
                 }
             }
         }
@@ -9889,10 +10101,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val targetOfflineSet = failedOfflineSaleIds.toSet()
 
         val targetPreOrders = _preOrders.value.filter {
-            it.storeId == store.id && it.id in targetPoSet && it.status != PreOrderStatus.ENTREGADO
+            it.storeId == store.id && !it.deleted && it.id in targetPoSet && it.status != PreOrderStatus.ENTREGADO
         }
         val targetSales = _sales.value.filter {
-            it.storeId == store.id && it.id in targetSaleSet
+            it.storeId == store.id && !it.deleted && it.id in targetSaleSet
         }
         val targetOfflineSales = _failedOfflineSales.value.filter {
             it.storeId == store.id && it.localId in targetOfflineSet
@@ -9920,13 +10132,61 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             restoredQty: Map<String, Int>,
             clientDeltas: Map<String, Triple<Double, Int, Double>>
         ) -> Unit = { poIds, saleIds, restoredQty, clientDeltas ->
+            val trashNow = System.currentTimeMillis()
+            val trashActor = user.email.trim().lowercase()
             if (poIds.isNotEmpty()) {
-                _preOrders.value = _preOrders.value.filterNot { it.id in poIds }
+                _preOrders.value = _preOrders.value.map { po ->
+                    if (po.storeId == store.id && po.id in poIds) {
+                        val depAmt = po.depositAmount.coerceAtLeast(0.0)
+                        val eff = if (depAmt > 0.01) {
+                            TrashEffectsReverted(
+                                depositDisposition = depositDisposition.name,
+                                depositAmount = depAmt
+                            ).let { it.copy(summary = buildTrashEffectsSummary(it)) }
+                        } else {
+                            TrashEffectsReverted(summary = "Encargo movido a la papelera")
+                        }
+                        po.copy(
+                            deleted = true,
+                            deletedAtMs = trashNow,
+                            deletedBy = trashActor,
+                            effectsReverted = eff,
+                            effectsSummary = eff.summary,
+                            updatedAtMs = trashNow
+                        )
+                    } else po
+                }
             }
             if (saleIds.isNotEmpty()) {
-                _sales.value = _sales.value.filterNot { it.id in saleIds }
+                _sales.value = _sales.value.map { sale ->
+                    if (sale.storeId == store.id && sale.id in saleIds) {
+                        val saleStock = linkedMapOf<String, Int>()
+                        if (returnStockToInventory) {
+                            sale.resolvedLineItems().forEach { line ->
+                                if (line.productId.isNotBlank() && line.quantity > 0 && restoredQty.containsKey(line.productId)) {
+                                    saleStock[line.productId] = (saleStock[line.productId] ?: 0) + line.quantity
+                                }
+                            }
+                        }
+                        val hasClientApplied = sale.clientId.isNotBlank() && clientDeltas.containsKey(sale.clientId)
+                        val eff = TrashEffectsReverted(
+                            stockRestored = saleStock,
+                            clientId = if (hasClientApplied) sale.clientId else "",
+                            clientCreditSubtracted = if (hasClientApplied) sale.resolvedBalancePending().coerceAtLeast(0.0) else 0.0,
+                            clientPurchaseCountSubtracted = if (hasClientApplied) 1 else 0,
+                            clientTotalSpentSubtracted = if (hasClientApplied) sale.totalAmount.coerceAtLeast(0.0) else 0.0
+                        ).let { it.copy(summary = buildTrashEffectsSummary(it)) }
+                        sale.copy(
+                            deleted = true,
+                            deletedAtMs = trashNow,
+                            deletedBy = trashActor,
+                            effectsReverted = if (eff.hasAnyEffect()) eff else null,
+                            effectsSummary = eff.summary,
+                            updatedAtMs = trashNow
+                        )
+                    } else sale
+                }
                 _closingRangeSales.value = _closingRangeSales.value.filterNot { it.id in saleIds }
-                _salePayments.value = _salePayments.value.filterNot { it.saleId in saleIds }
             }
             if (restoredQty.isNotEmpty()) {
                 val now = System.currentTimeMillis()
@@ -10085,6 +10345,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 preOrders = targetPreOrders,
                 sales = targetSales,
                 returnStockToInventory = returnStockToInventory,
+                depositDisposition = depositDisposition,
+                deletedBy = user.email.trim().lowercase(),
                 onProgress = { processed, total, batchIdx, totalBatches ->
                     lastBatchIndex = batchIdx
                     lastTotalBatches = totalBatches
@@ -10753,17 +11015,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
+                val trashActor = user.email.trim().lowercase()
+                val trashNow = System.currentTimeMillis()
                 if (user.isCloudAuthenticated) {
-                    val delRes = cloudRepo.deleteProductsBatchInChunks(store.id, deletableIds)
+                    val delRes = cloudRepo.deleteProductsBatchInChunks(store.id, deletableIds, deletedBy = trashActor, deletedAtMs = trashNow)
                     if (delRes.isFailure) {
                         _actionFeedback.value = delRes.exceptionOrNull()?.message
-                            ?: "Falló al eliminar productos importados en Firestore."
+                            ?: "Falló al mover productos importados a la papelera."
                         return@launch
                     }
                 }
 
                 val deletableSet = deletableIds.toSet()
-                _products.value = _products.value.filterNot { it.storeId == store.id && it.id in deletableSet }
+                _products.value = _products.value.map { prod ->
+                    if (prod.storeId == store.id && prod.id in deletableSet) {
+                        prod.copy(deleted = true, deletedAtMs = trashNow, deletedBy = trashActor, updatedAtMs = trashNow)
+                    } else prod
+                }
                 persistLocal()
                 localStore.clearProductImportUndoRecord(store.id)
                 _importUndoRefreshTick.value += 1
@@ -10776,13 +11044,13 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     store.id,
                     "PRODUCTS_IMPORT_UNDONE",
                     undoRecord.importId,
-                    "Importación deshecha (${undoRecord.importId}): ${deletableIds.size} eliminados, $protectedCount conservados por ventas/encargos."
+                    "Importación deshecha (${undoRecord.importId}): ${deletableIds.size} movidos a la papelera, $protectedCount conservados por ventas/encargos."
                 )
 
                 _actionFeedback.value = if (protectedCount > 0) {
-                    "Se eliminaron ${deletableIds.size} productos creados. $protectedCount se conservaron porque ya tenían ventas o encargos."
+                    "Se movieron ${deletableIds.size} productos a la papelera. $protectedCount se conservaron porque ya tenían ventas o encargos."
                 } else {
-                    "Importación deshecha: se eliminaron ${deletableIds.size} productos creados."
+                    "Importación deshecha: ${deletableIds.size} productos movidos a la papelera."
                 }
             } finally {
                 _isUndoingProductImport.value = false
@@ -11561,6 +11829,462 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             solicitudAutoApproved = solicitudApproved,
             warningMessage = warnings.joinToString("\n").takeIf { it.isNotBlank() }
         )
+    }
+
+    // ==================== PAPELERA DE RECUPERACIÓN (30 DÍAS) ====================
+
+    private val _lastAutoCleanupAttemptByStore = mutableSetOf<String>()
+
+    fun maybeRunDailyTrashCleanup(storeId: String, nowMs: Long = System.currentTimeMillis()) {
+        val user = _sessionUser.value ?: return
+        if (!user.role.isStoreManager || storeId.isBlank()) return
+        if (!user.isCloudAuthenticated && !localStore.loadLastTrashCleanupMs(storeId).let { nowMs - it >= TRASH_AUTO_CLEANUP_INTERVAL_MS }) {
+            return
+        }
+        val lastRunMs = localStore.loadLastTrashCleanupMs(storeId)
+        if (lastRunMs > 0L && nowMs - lastRunMs < TRASH_AUTO_CLEANUP_INTERVAL_MS) return
+        if (!_lastAutoCleanupAttemptByStore.add("$storeId|${nowMs / TRASH_AUTO_CLEANUP_INTERVAL_MS}")) return
+
+        val cutoffMs = nowMs - TRASH_RETENTION_MS
+        if (!user.isCloudAuthenticated) {
+            purgeExpiredTrashLocally(storeId, cutoffMs)
+            localStore.saveLastTrashCleanupMs(storeId, nowMs)
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudRepo.cleanupExpiredTrash(storeId, cutoffMs)
+            if (res.isSuccess) {
+                purgeExpiredTrashLocally(storeId, cutoffMs)
+                localStore.saveLastTrashCleanupMs(storeId, nowMs)
+                val removed = res.getOrNull() ?: 0
+                if (removed > 0) {
+                    emitStoreAudit(storeId, "TRASH_AUTO_CLEANUP", storeId, "Limpieza automática de papelera: $removed elemento(s) vencido(s).")
+                }
+            }
+        }
+    }
+
+    private fun purgeExpiredTrashLocally(storeId: String, cutoffMs: Long) {
+        val expiredSaleIds = _sales.value
+            .filter { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+            .map { it.id }
+            .toSet()
+        _products.value = _products.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        _clients.value = _clients.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        _preOrders.value = _preOrders.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        _sales.value = _sales.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        if (expiredSaleIds.isNotEmpty()) {
+            _salePayments.value = _salePayments.value.filterNot { it.storeId == storeId && it.saleId in expiredSaleIds }
+        }
+        _promotions.value = _promotions.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        _discountCodes.value = _discountCodes.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        _expenses.value = _expenses.value.filterNot { it.storeId == storeId && it.deleted && it.deletedAtMs in 1..cutoffMs }
+        persistLocal()
+    }
+
+    fun restoreTrashItem(
+        type: TrashItemType,
+        id: String,
+        skipStockEffects: Boolean = false,
+        skipClientEffects: Boolean = false
+    ): TrashRestoreOutcome {
+        val user = _sessionUser.value ?: return TrashRestoreOutcome.Blocked(type, id, id, "Iniciá sesión para restaurar.")
+        val store = resolveActiveUnblockedStore() ?: return TrashRestoreOutcome.Blocked(type, id, id, "No hay una tienda activa.")
+        if (!user.role.isStoreManager) {
+            return TrashRestoreOutcome.Blocked(type, id, id, "Solo dueños o administradores pueden restaurar desde la papelera.")
+        }
+        val nowMs = System.currentTimeMillis()
+        return when (type) {
+            TrashItemType.PRODUCT -> {
+                val prev = _products.value
+                val target = prev.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Producto", "El producto ya no está en la papelera.")
+                _products.value = prev.map { p ->
+                    if (p.storeId == store.id && p.id == id) {
+                        p.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else p
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Producto '${target.name}' restaurado desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Producto '${target.name}' restaurado."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, id)
+                        if (res.isFailure) {
+                            _products.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar el producto."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Producto '${target.name}' restaurado.")
+            }
+            TrashItemType.CLIENT -> {
+                val prev = _clients.value
+                val target = prev.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Cliente", "El cliente ya no está en la papelera.")
+                _clients.value = prev.map { c ->
+                    if (c.storeId == store.id && c.id == id) {
+                        c.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else c
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Cliente '${target.name}' restaurado desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Cliente '${target.name}' restaurado."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, id)
+                        if (res.isFailure) {
+                            _clients.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar el cliente."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Cliente '${target.name}' restaurado.")
+            }
+            TrashItemType.PRE_ORDER -> {
+                val prev = _preOrders.value
+                val target = prev.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Encargo", "El encargo ya no está en la papelera.")
+                val eff = target.effectsReverted
+                _preOrders.value = prev.map { po ->
+                    if (po.storeId == store.id && po.id == id) {
+                        po.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else po
+                }
+                if (eff != null && eff.depositAmount > 0.01) {
+                    val openSession = _cashSessions.value.firstOrNull { it.storeId == store.id && it.isOpen }
+                    if (openSession != null) {
+                        if (eff.depositDisposition == PreOrderDepositDisposition.KEEP_AS_INCOME.name) {
+                            addCashMovement(CashMovementType.RETIRO, eff.depositAmount, "Reversión de seña conservada al restaurar encargo")
+                        } else {
+                            addCashMovement(CashMovementType.INGRESO, eff.depositAmount, "Seña reintegrada al restaurar encargo")
+                        }
+                    }
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Encargo '${target.productName}' restaurado desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Encargo '${target.productName}' restaurado."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, id)
+                        if (res.isFailure) {
+                            _preOrders.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar el encargo."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Encargo '${target.productName}' restaurado.")
+            }
+            TrashItemType.SALE -> {
+                val prevSales = _sales.value
+                val prevProducts = _products.value
+                val prevClients = _clients.value
+                val target = prevSales.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Venta", "La venta ya no está en la papelera.")
+                val saleTitle = target.itemsSummary.ifBlank { target.shortReceiptCode() }
+                val eff = target.effectsReverted
+                val stockToSubtract = if (!skipStockEffects && eff != null) {
+                    eff.stockRestored.filterValues { it > 0 }
+                } else emptyMap()
+                val hasClientEffect = eff != null && eff.clientId.isNotBlank() &&
+                    (eff.clientCreditSubtracted > 0.01 || eff.clientPurchaseCountSubtracted > 0 || eff.clientTotalSpentSubtracted > 0.01)
+
+                var stockProblem: String? = null
+                stockToSubtract.forEach { (pid, qtyNeeded) ->
+                    if (stockProblem != null) return@forEach
+                    val prod = prevProducts.firstOrNull { it.storeId == store.id && it.id == pid }
+                    when {
+                        prod == null || prod.deleted -> {
+                            stockProblem = "Un producto de esta venta ya no existe o está en la papelera."
+                        }
+                        prod.stock < qtyNeeded -> {
+                            stockProblem = "No alcanza el stock de '${prod.name}' (tenés ${prod.stock}, se necesitan $qtyNeeded)."
+                        }
+                    }
+                }
+                val clientProblem: String? = if (!skipClientEffects && hasClientEffect && eff != null) {
+                    val cli = prevClients.firstOrNull { it.storeId == store.id && it.id == eff.clientId }
+                    if (cli == null || cli.deleted) {
+                        "El cliente asociado ya no existe o está en la papelera."
+                    } else null
+                } else null
+
+                if (stockProblem != null || clientProblem != null) {
+                    val combinedReason = listOfNotNull(stockProblem, clientProblem).joinToString(" ")
+                    return TrashRestoreOutcome.Blocked(
+                        type = type,
+                        id = id,
+                        title = saleTitle,
+                        reason = combinedReason,
+                        canRestoreWithoutStock = stockProblem != null || stockToSubtract.isNotEmpty(),
+                        canRestoreWithoutClient = clientProblem != null || hasClientEffect
+                    )
+                }
+
+                val applyClientId = if (!skipClientEffects && hasClientEffect && eff != null) eff.clientId else ""
+                val creditAdd = if (applyClientId.isNotBlank() && eff != null) eff.clientCreditSubtracted else 0.0
+                val countAdd = if (applyClientId.isNotBlank() && eff != null) eff.clientPurchaseCountSubtracted else 0
+                val spentAdd = if (applyClientId.isNotBlank() && eff != null) eff.clientTotalSpentSubtracted else 0.0
+
+                _sales.value = prevSales.map { s ->
+                    if (s.storeId == store.id && s.id == id) {
+                        s.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else s
+                }
+                if (stockToSubtract.isNotEmpty()) {
+                    _products.value = prevProducts.map { p ->
+                        val sub = stockToSubtract[p.id] ?: 0
+                        if (p.storeId == store.id && sub > 0) {
+                            val nextStock = (p.stock - sub).coerceAtLeast(0)
+                            p.copy(stock = nextStock, inStock = nextStock > 0, updatedAtMs = nowMs)
+                        } else p
+                    }
+                }
+                if (applyClientId.isNotBlank()) {
+                    _clients.value = prevClients.map { c ->
+                        if (c.storeId == store.id && c.id == applyClientId) {
+                            c.copy(
+                                creditBalance = (c.creditBalance + creditAdd).coerceAtLeast(0.0),
+                                purchaseCount = (c.purchaseCount + countAdd).coerceAtLeast(0),
+                                totalSpent = (c.totalSpent + spentAdd).coerceAtLeast(0.0),
+                                updatedAtMs = nowMs
+                            )
+                        } else c
+                    }
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Venta '$saleTitle' restaurada desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Venta '$saleTitle' restaurada."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreSaleWithEffects(
+                            storeId = store.id,
+                            saleId = id,
+                            stockToSubtract = stockToSubtract,
+                            clientId = applyClientId,
+                            creditToAdd = creditAdd,
+                            purchaseCountToAdd = countAdd,
+                            totalSpentToAdd = spentAdd
+                        )
+                        if (res.isFailure) {
+                            _sales.value = prevSales
+                            _products.value = prevProducts
+                            _clients.value = prevClients
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar la venta."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Venta '$saleTitle' restaurada.")
+            }
+            TrashItemType.PROMOTION -> {
+                val prev = _promotions.value
+                val target = prev.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Promoción", "La promoción ya no está en la papelera.")
+                _promotions.value = prev.map { pr ->
+                    if (pr.storeId == store.id && pr.id == id) {
+                        pr.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else pr
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Promoción '${target.name}' restaurada desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Promoción '${target.name}' restaurada."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, id)
+                        if (res.isFailure) {
+                            _promotions.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar la promoción."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Promoción '${target.name}' restaurada.")
+            }
+            TrashItemType.DISCOUNT_CODE -> {
+                val prev = _discountCodes.value
+                val cleanCode = normalizeDiscountCode(id)
+                val target = prev.firstOrNull { it.storeId == store.id && normalizeDiscountCode(it.code) == cleanCode && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, cleanCode, "El código ya no está en la papelera.")
+                _discountCodes.value = prev.map { dc ->
+                    if (dc.storeId == store.id && normalizeDiscountCode(dc.code) == cleanCode) {
+                        dc.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else dc
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", cleanCode, "Código '$cleanCode' restaurado desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Código '${target.code}' restaurado."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, cleanCode)
+                        if (res.isFailure) {
+                            _discountCodes.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar el código."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Código '${target.code}' restaurado.")
+            }
+            TrashItemType.EXPENSE -> {
+                val prev = _expenses.value
+                val target = prev.firstOrNull { it.storeId == store.id && it.id == id && it.deleted }
+                    ?: return TrashRestoreOutcome.Blocked(type, id, "Gasto", "El gasto ya no está en la papelera.")
+                _expenses.value = prev.map { ex ->
+                    if (ex.storeId == store.id && ex.id == id) {
+                        ex.copy(deleted = false, deletedAtMs = 0L, deletedBy = "", effectsReverted = null, effectsSummary = "", updatedAtMs = nowMs)
+                    } else ex
+                }
+                emitStoreAudit(store.id, "TRASH_RESTORED", id, "Gasto (${target.category.label}) restaurado desde la papelera.")
+                persistLocal()
+                _actionFeedback.value = "Gasto (${target.category.label}) restaurado."
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        val res = cloudRepo.restoreDocument(store.id, type, id)
+                        if (res.isFailure) {
+                            _expenses.value = prev
+                            persistLocal()
+                            _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo restaurar el gasto."
+                        }
+                    }
+                }
+                TrashRestoreOutcome.Success("Gasto (${target.category.label}) restaurado.")
+            }
+        }
+    }
+
+    fun permanentlyDeleteTrashItem(type: TrashItemType, id: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden eliminar definitivamente."
+            return false
+        }
+        val cleanId = if (type == TrashItemType.DISCOUNT_CODE) normalizeDiscountCode(id) else id.trim()
+        val prevProducts = _products.value
+        val prevClients = _clients.value
+        val prevPreOrders = _preOrders.value
+        val prevSales = _sales.value
+        val prevSalePayments = _salePayments.value
+        val prevPromotions = _promotions.value
+        val prevCodes = _discountCodes.value
+        val prevExpenses = _expenses.value
+
+        when (type) {
+            TrashItemType.PRODUCT -> {
+                if (prevProducts.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _products.value = prevProducts.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+            }
+            TrashItemType.CLIENT -> {
+                if (prevClients.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _clients.value = prevClients.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+            }
+            TrashItemType.PRE_ORDER -> {
+                if (prevPreOrders.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _preOrders.value = prevPreOrders.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+            }
+            TrashItemType.SALE -> {
+                if (prevSales.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _sales.value = prevSales.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+                _salePayments.value = prevSalePayments.filterNot { it.storeId == store.id && it.saleId == cleanId }
+            }
+            TrashItemType.PROMOTION -> {
+                if (prevPromotions.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _promotions.value = prevPromotions.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+            }
+            TrashItemType.DISCOUNT_CODE -> {
+                if (prevCodes.none { it.storeId == store.id && normalizeDiscountCode(it.code) == cleanId && it.deleted }) return false
+                _discountCodes.value = prevCodes.filterNot { it.storeId == store.id && normalizeDiscountCode(it.code) == cleanId && it.deleted }
+            }
+            TrashItemType.EXPENSE -> {
+                if (prevExpenses.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                _expenses.value = prevExpenses.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
+            }
+        }
+        emitStoreAudit(store.id, "TRASH_HARD_DELETED", cleanId, "Elemento (${type.label}) eliminado definitivamente de la papelera.")
+        persistLocal()
+        _actionFeedback.value = "${type.label} eliminado definitivamente."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.permanentlyDeleteTrashItem(store.id, type, cleanId)
+                if (res.isFailure) {
+                    _products.value = prevProducts
+                    _clients.value = prevClients
+                    _preOrders.value = prevPreOrders
+                    _sales.value = prevSales
+                    _salePayments.value = prevSalePayments
+                    _promotions.value = prevPromotions
+                    _discountCodes.value = prevCodes
+                    _expenses.value = prevExpenses
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo eliminar definitivamente en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun emptyTrash(confirmationText: String): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden vaciar la papelera."
+            return false
+        }
+        if (confirmationText.trim() != TRASH_CONFIRM_KEYWORD) {
+            _actionFeedback.value = "Escribí $TRASH_CONFIRM_KEYWORD para confirmar."
+            return false
+        }
+        val targets = activeStoreTrashItems.value.map { it.type to it.id }
+        if (targets.isEmpty()) {
+            _actionFeedback.value = "La papelera ya está vacía."
+            return false
+        }
+        val prevProducts = _products.value
+        val prevClients = _clients.value
+        val prevPreOrders = _preOrders.value
+        val prevSales = _sales.value
+        val prevSalePayments = _salePayments.value
+        val prevPromotions = _promotions.value
+        val prevCodes = _discountCodes.value
+        val prevExpenses = _expenses.value
+
+        val deletedSaleIds = prevSales.filter { it.storeId == store.id && it.deleted }.map { it.id }.toSet()
+        _products.value = prevProducts.filterNot { it.storeId == store.id && it.deleted }
+        _clients.value = prevClients.filterNot { it.storeId == store.id && it.deleted }
+        _preOrders.value = prevPreOrders.filterNot { it.storeId == store.id && it.deleted }
+        _sales.value = prevSales.filterNot { it.storeId == store.id && it.deleted }
+        if (deletedSaleIds.isNotEmpty()) {
+            _salePayments.value = prevSalePayments.filterNot { it.storeId == store.id && it.saleId in deletedSaleIds }
+        }
+        _promotions.value = prevPromotions.filterNot { it.storeId == store.id && it.deleted }
+        _discountCodes.value = prevCodes.filterNot { it.storeId == store.id && it.deleted }
+        _expenses.value = prevExpenses.filterNot { it.storeId == store.id && it.deleted }
+
+        emitStoreAudit(store.id, "TRASH_EMPTIED", store.id, "Papelera vaciada: ${targets.size} elemento(s) eliminados definitivamente.")
+        persistLocal()
+        _actionFeedback.value = "Papelera vaciada (${targets.size} elementos eliminados definitivamente)."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.permanentlyDeleteTrashItemsInChunks(store.id, targets)
+                if (res.isFailure) {
+                    _products.value = prevProducts
+                    _clients.value = prevClients
+                    _preOrders.value = prevPreOrders
+                    _sales.value = prevSales
+                    _salePayments.value = prevSalePayments
+                    _promotions.value = prevPromotions
+                    _discountCodes.value = prevCodes
+                    _expenses.value = prevExpenses
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "No se pudo vaciar la papelera en la nube."
+                }
+            }
+        }
+        return true
     }
 }
 

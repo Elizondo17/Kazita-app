@@ -125,7 +125,8 @@ fun LiveCatalogScreen(
     onOpenSettings: () -> Unit = {},
     onNavigateSocialPost: () -> Unit = {},
     onOpenQrPoster: () -> Unit = {},
-    onOpenStoreCard: () -> Unit = {}
+    onOpenStoreCard: () -> Unit = {},
+    onOpenBranding: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -583,6 +584,23 @@ fun LiveCatalogScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.store_card_open_cta),
+                                color = brand.primaryContent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenBranding,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_branding_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.branding_open_from_other),
                                 color = brand.primaryContent,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp,

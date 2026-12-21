@@ -35,9 +35,14 @@ import com.example.data.model.PublicCatalogSnapshotItem
 import com.example.data.model.QrPosterLayoutMetrics
 import com.example.data.model.QrPosterOrientation
 import com.example.data.model.QrPosterStyle
+import com.example.data.model.BrandingMode
+import com.example.data.model.BrandingPlacementRect
+import com.example.data.model.LogoShape
+import com.example.data.model.StoreBrandingConfig
 import com.example.data.model.StoreMember
 import com.example.data.model.StoreQrPosterSettings
 import com.example.data.model.StoreSummary
+import com.example.data.model.computePlacementRectFromPercent
 import com.example.data.model.buildWhatsappChatQrUrl
 import com.example.data.model.computeQrPosterLayout
 import com.example.data.model.extractAttendantFirstName
@@ -71,7 +76,11 @@ object CatalogPdfGenerator {
         context: Context,
         snapshot: PublicCatalogSnapshot,
         seller: StoreMember? = null,
-        kazitaBrandHidden: Boolean = false
+        kazitaBrandHidden: Boolean = false,
+        brandingConfig: StoreBrandingConfig? = null,
+        storeLogoUri: String = "",
+        storePrimaryColor: Int = Color.parseColor("#064E3B"),
+        storeAccentColor: Int = Color.parseColor("#F59E0B")
     ): File {
         val outDir = File(context.cacheDir, "catalog_pdfs").apply { mkdirs() }
         val safeCode = snapshot.storeCode
@@ -86,6 +95,21 @@ object CatalogPdfGenerator {
             val url = item.photoUrl.trim()
             if (url.isNotBlank() && !thumbCache.containsKey(url)) {
                 thumbCache[url] = loadThumbnailSafely(context, url, 112)
+            }
+        }
+        val activeBranding = brandingConfig?.takeIf { it.applyToPdfCatalog && it.mode != BrandingMode.NONE }
+        var processedLogoBmp: Bitmap? = null
+        var logoAvgLum = 0.5
+        if (activeBranding != null) {
+            val resolvedUri = activeBranding.resolveWatermarkLogoUri(storeLogoUri)
+            val rawPair = if (resolvedUri.isNotBlank()) {
+                LogoBrandingProcessor.loadRawLogoSafely(context, resolvedUri, maxSidePx = 256)
+            } else null
+            if (rawPair != null) {
+                val processed = LogoBrandingProcessor.processLogoBitmap(rawPair.first, rawPair.second, activeBranding)
+                if (processed.bitmap !== rawPair.first && !rawPair.first.isRecycled) runCatching { rawPair.first.recycle() }
+                processedLogoBmp = processed.bitmap
+                logoAvgLum = processed.avgLuminance
             }
         }
 
@@ -257,7 +281,13 @@ object CatalogPdfGenerator {
                                 else -> stockOkPaint
                             },
                             thumbPlaceholderPaint = thumbPlaceholderPaint,
-                            thumbLetterPaint = thumbLetterPaint
+                            thumbLetterPaint = thumbLetterPaint,
+                            brandingConfig = activeBranding,
+                            brandingLogo = processedLogoBmp,
+                            brandingLogoAvgLum = logoAvgLum,
+                            storeName = snapshot.name,
+                            storePrimaryColor = storePrimaryColor,
+                            storeAccentColor = storeAccentColor
                         )
                         cursorY += step
                         itemIndex++
@@ -296,6 +326,9 @@ object CatalogPdfGenerator {
                 if (bmp != null && !bmp.isRecycled) {
                     bmp.recycle()
                 }
+            }
+            if (processedLogoBmp != null && !processedLogoBmp.isRecycled) {
+                runCatching { processedLogoBmp.recycle() }
             }
         }
         return outFile
@@ -341,7 +374,13 @@ object CatalogPdfGenerator {
         pricePaint: Paint,
         stockPaint: Paint,
         thumbPlaceholderPaint: Paint,
-        thumbLetterPaint: Paint
+        thumbLetterPaint: Paint,
+        brandingConfig: StoreBrandingConfig? = null,
+        brandingLogo: Bitmap? = null,
+        brandingLogoAvgLum: Double = 0.5,
+        storeName: String = "",
+        storePrimaryColor: Int = Color.parseColor("#064E3B"),
+        storeAccentColor: Int = Color.parseColor("#F59E0B")
     ) {
         val rightX = MARGIN_H + contentWidth
         val cardRect = RectF(MARGIN_H, topY, rightX, topY + ROW_HEIGHT)
@@ -354,6 +393,33 @@ object CatalogPdfGenerator {
         if (thumbBitmap != null && !thumbBitmap.isRecycled) {
             val src = Rect(0, 0, thumbBitmap.width, thumbBitmap.height)
             canvas.drawBitmap(thumbBitmap, src, thumbRect, null)
+            if (brandingConfig != null) {
+                val wmW = (thumbRect.width() * (brandingConfig.sizePercent / 100f)).coerceIn(10f, thumbRect.width() * 0.45f)
+                val wmH = if (brandingConfig.shape == LogoShape.CIRCLE || brandingConfig.shape == LogoShape.ROUNDED_SQUARE || brandingConfig.shape == LogoShape.HEXAGON) {
+                    wmW
+                } else (wmW * 0.72f).coerceAtLeast(8f)
+                val desired = computePlacementRectFromPercent(
+                    container = BrandingPlacementRect(thumbRect.left, thumbRect.top, thumbRect.right, thumbRect.bottom),
+                    posXPercent = brandingConfig.posXPercent,
+                    posYPercent = brandingConfig.posYPercent,
+                    widthPx = wmW,
+                    heightPx = wmH,
+                    edgePad = 2f
+                )
+                val wmRect = RectF(desired.left, desired.top, desired.right, desired.bottom)
+                val zoneLum = LogoBrandingProcessor.calculateBitmapLuminance(thumbBitmap)
+                LogoBrandingProcessor.drawBrandedMark(
+                    canvas = canvas,
+                    rect = wmRect,
+                    config = brandingConfig,
+                    logoBitmap = brandingLogo,
+                    storeName = storeName,
+                    storePrimaryColor = storePrimaryColor,
+                    storeAccentColor = storeAccentColor,
+                    zoneLuminance = zoneLum,
+                    logoAvgLuminance = brandingLogoAvgLum
+                )
+            }
         } else {
             canvas.drawRoundRect(thumbRect, 8f, 8f, thumbPlaceholderPaint)
             val initial = item.name.trim().firstOrNull()?.uppercase() ?: "K"

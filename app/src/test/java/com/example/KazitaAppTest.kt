@@ -923,10 +923,10 @@ class KazitaAppTest {
         assertEquals("", createdCli.contact)
         assertEquals(viewModel.sessionUser.value?.uid, createdCli.createdBy)
 
-        // Seller deletes own client -> removed
-        assertTrue(viewModel.deleteClient(createdCli.id))
+        // Seller CANNOT delete clients (only OWNER/ADMIN move clients to Papelera)
+        assertFalse(viewModel.deleteClient(createdCli.id))
         ShadowLooper.idleMainLooper()
-        assertFalse(viewModel.activeStoreClients.value.any { it.id == createdCli.id })
+        assertTrue(viewModel.activeStoreClients.value.any { it.id == createdCli.id })
 
         // Seller CANNOT delete products
         assertFalse(viewModel.deleteProduct("prod_mate"))
@@ -2669,7 +2669,19 @@ class KazitaAppTest {
             )
         )
         ShadowLooper.idleMainLooper()
-        assertTrue(viewModel.deleteClient(tempClientId))
+        // Client with pending balance CANNOT be deleted until balance is resolved
+        assertFalse(viewModel.deleteClient(tempClientId))
+        ShadowLooper.idleMainLooper()
+        assertTrue(viewModel.activeStoreClients.value.any { it.id == tempClientId })
+
+        // Simulate a legacy orphan receivable (e.g. historical sale whose client record is missing)
+        val localStore = KazitaLocalSandboxStore(app)
+        val snapWithoutClient = localStore.loadSnapshot()
+        localStore.saveSnapshot(
+            snapWithoutClient.copy(clients = snapWithoutClient.clients.filterNot { it.id == tempClientId })
+        )
+        viewModel = KazitaViewModel(app)
+        viewModel.enterPrototypeRole(KazitaRole.OWNER, modaId)
         ShadowLooper.idleMainLooper()
 
         val orphanRow = viewModel.activeReceivableRows.value.firstOrNull {
@@ -3478,9 +3490,21 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         ).presentation
         assertNotNull(latestOwnerRes)
-        assertTrue(latestOwnerRes!!.entries.any { it.title == "Lista de espera" })
-        assertTrue(latestOwnerRes.entries.any { it.title == "Tarjeta de la tienda" })
+        assertTrue(latestOwnerRes!!.entries.any { it.title == "Tu logo, a tu manera" })
+        assertTrue(latestOwnerRes.entries.any { it.title == "Papelera de recuperación" })
         assertTrue(latestOwnerRes.entries.any { it.title == "Fotos en el catálogo" })
+
+        val latestSellerRes = evaluateWhatsNewPresentation(
+            versions = versions,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            lastSeenReleaseSeq = 5,
+            hasSeenOnboarding = true,
+            role = KazitaRole.SELLER
+        ).presentation
+        assertNotNull(latestSellerRes)
+        assertTrue(latestSellerRes!!.entries.any { it.title == "Lista de espera" })
+        assertFalse(latestSellerRes.entries.any { it.title == "Papelera de recuperación" })
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3698,8 +3722,9 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
-        assertTrue(directPreview!!.entries.any { it.title == "Fotos en el catálogo" })
-        assertTrue(directPreview.entries.any { it.title == "Tarjeta de la tienda" })
+        assertTrue(directPreview!!.entries.any { it.title == "Tu logo, a tu manera" })
+        assertTrue(directPreview.entries.any { it.title == "Papelera de recuperación" })
+        assertTrue(directPreview.entries.any { it.title == "Fotos en el catálogo" })
 
         val legacyPreview = buildWhatsNewPreviewPresentation(
             versions = versions.filter { it.releaseSeq <= 3 },

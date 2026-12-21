@@ -586,6 +586,8 @@ data class PublicCatalogSnapshot(
     val promotions: List<KazitaPromotion> = emptyList(),
     val previousCodes: List<String> = emptyList(),
     val watermarkEnabled: Boolean = false,
+    val publicLogo: String = "",
+    val watermark: Map<String, Any?> = emptyMap(),
     val updatedAtMs: Long = 0L,
     val isFromLegacySubcollection: Boolean = false
 )
@@ -634,7 +636,12 @@ data class KazitaProduct(
         SellerCommission()
     },
     val offer: ProductOffer? = null,
-    val importId: String = ""
+    val importId: String = "",
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
@@ -759,7 +766,12 @@ data class KazitaSale(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromRaw(paymentMethodRaw)
     fun resolvedReturnStatus(): KazitaReturnStatus = KazitaReturnStatus.fromRaw(returnStatusRaw)
@@ -856,7 +868,12 @@ data class KazitaPreOrder(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     val status: PreOrderStatus get() = PreOrderStatus.fromRaw(statusRaw)
     val remainingBalance: Double get() = (totalOrderAmount - depositAmount).coerceAtLeast(0.0)
@@ -890,7 +907,12 @@ data class StoreClient(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 )
 
 @Keep
@@ -1663,12 +1685,14 @@ enum class WhatsNewDestination {
     QR_POSTER,
     WAITLIST,
     STORE_CARD,
+    TRASH,
+    BRANDING,
     SETTINGS,
     SUPERUSER_PANEL;
 
     fun isAllowedFor(role: KazitaRole): Boolean = when (this) {
         NONE -> false
-        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES, STORE_CARD -> role.isStoreManager
+        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES, STORE_CARD, TRASH, BRANDING -> role.isStoreManager
         SUPERUSER_PANEL -> role == KazitaRole.SUPERUSER
         NEW_SALE, STOCK, CATALOG, PRE_ORDERS, CLIENTS, SOCIAL_POST,
         ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, WAITLIST, SETTINGS -> true
@@ -2548,7 +2572,12 @@ data class DiscountCode(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     val type: DiscountCodeType get() = DiscountCodeType.fromRaw(typeRaw)
     val scope: DiscountScopeType get() = DiscountScopeType.fromRaw(scopeRaw)
@@ -2721,7 +2750,12 @@ data class KazitaPromotion(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     val type: PromotionType get() = PromotionType.fromRaw(typeRaw)
     val scope: PromotionScope get() = PromotionScope.fromRaw(scopeRaw)
@@ -3984,7 +4018,7 @@ fun countUnpublishedCatalogChanges(
     snapshot: PublicCatalogSnapshot?,
     nowMs: Long = System.currentTimeMillis()
 ): Int {
-    val visibleActive = products.filter { it.active && it.visible }
+    val visibleActive = products.filter { it.active && it.visible && !it.deleted }
     if (snapshot == null) return visibleActive.size
     val snapshotById = snapshot.items.associateBy { it.id }
     val visibleById = visibleActive.associateBy { it.id }
@@ -4166,7 +4200,12 @@ data class KazitaExpense(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = createdAtMs,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val deleted: Boolean = false,
+    val deletedAtMs: Long = 0L,
+    val deletedBy: String = "",
+    val effectsReverted: TrashEffectsReverted? = null,
+    val effectsSummary: String = ""
 ) {
     val category: ExpenseCategory get() = ExpenseCategory.fromRaw(categoryRaw)
     val paymentMethod: SalePaymentMethod get() = SalePaymentMethod.fromRaw(paymentMethodRaw)
@@ -8463,4 +8502,261 @@ fun evaluateStoreOpenStatus(
     }
     return StoreOpenStatusResult(false, "Cerrado")
 }
+
+// ==================== PAPELERA DE RECUPERACIÓN (30 DÍAS) ====================
+
+const val TRASH_RETENTION_DAYS = 30
+const val TRASH_DAY_MS = 24L * 60L * 60L * 1000L
+const val TRASH_RETENTION_MS = TRASH_RETENTION_DAYS.toLong() * TRASH_DAY_MS
+const val TRASH_AUTO_CLEANUP_INTERVAL_MS = TRASH_DAY_MS
+const val TRASH_DELETE_BATCH_LIMIT = 400
+const val TRASH_CONFIRM_KEYWORD = "ELIMINAR"
+
+enum class TrashItemType(val label: String, val pluralLabel: String) {
+    PRODUCT("Producto", "Productos"),
+    CLIENT("Cliente", "Clientes"),
+    PRE_ORDER("Encargo", "Encargos"),
+    SALE("Venta", "Ventas"),
+    PROMOTION("Promoción", "Promociones"),
+    DISCOUNT_CODE("Código", "Códigos"),
+    EXPENSE("Gasto", "Gastos")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TrashEffectsReverted(
+    val stockRestored: Map<String, Int> = emptyMap(),
+    val clientId: String = "",
+    val clientCreditSubtracted: Double = 0.0,
+    val clientPurchaseCountSubtracted: Int = 0,
+    val clientTotalSpentSubtracted: Double = 0.0,
+    val depositDisposition: String = "",
+    val depositAmount: Double = 0.0,
+    val summary: String = ""
+) {
+    fun hasAnyEffect(): Boolean =
+        stockRestored.values.any { it > 0 } ||
+            clientCreditSubtracted > 0.01 ||
+            clientPurchaseCountSubtracted > 0 ||
+            clientTotalSpentSubtracted > 0.01 ||
+            depositAmount > 0.01
+
+    fun toFirestoreMap(): Map<String, Any> = buildMap {
+        if (stockRestored.isNotEmpty()) {
+            put("stockRestored", stockRestored.filterValues { it > 0 }.toMap())
+        }
+        if (clientId.isNotBlank()) {
+            put("clientId", clientId.trim().take(120))
+        }
+        if (clientCreditSubtracted > 0.0) {
+            put("clientCreditSubtracted", clientCreditSubtracted.coerceAtLeast(0.0))
+        }
+        if (clientPurchaseCountSubtracted > 0) {
+            put("clientPurchaseCountSubtracted", clientPurchaseCountSubtracted.coerceAtLeast(0))
+        }
+        if (clientTotalSpentSubtracted > 0.0) {
+            put("clientTotalSpentSubtracted", clientTotalSpentSubtracted.coerceAtLeast(0.0))
+        }
+        if (depositDisposition.isNotBlank()) {
+            put("depositDisposition", depositDisposition.trim().take(32))
+        }
+        if (depositAmount > 0.0) {
+            put("depositAmount", depositAmount.coerceAtLeast(0.0))
+        }
+        if (summary.isNotBlank()) {
+            put("summary", summary.trim().take(240))
+        }
+    }
+
+    companion object {
+        fun fromFirestoreMap(raw: Map<*, *>?): TrashEffectsReverted? {
+            if (raw == null || raw.isEmpty()) return null
+            val rawStock = (raw["stockRestored"] as? Map<*, *>).orEmpty()
+            val stockMap = linkedMapOf<String, Int>()
+            rawStock.forEach { (k, v) ->
+                val key = k?.toString()?.trim().orEmpty()
+                val qty = (v as? Number)?.toInt() ?: 0
+                if (key.isNotBlank() && qty > 0) stockMap[key] = qty
+            }
+            return TrashEffectsReverted(
+                stockRestored = stockMap,
+                clientId = raw["clientId"]?.toString()?.trim().orEmpty(),
+                clientCreditSubtracted = (raw["clientCreditSubtracted"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
+                clientPurchaseCountSubtracted = (raw["clientPurchaseCountSubtracted"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+                clientTotalSpentSubtracted = (raw["clientTotalSpentSubtracted"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
+                depositDisposition = raw["depositDisposition"]?.toString()?.trim().orEmpty(),
+                depositAmount = (raw["depositAmount"] as? Number)?.toDouble()?.coerceAtLeast(0.0) ?: 0.0,
+                summary = raw["summary"]?.toString()?.trim()?.take(240).orEmpty()
+            )
+        }
+    }
+}
+
+data class TrashEntryItem(
+    val type: TrashItemType,
+    val id: String,
+    val storeId: String,
+    val title: String,
+    val subtitle: String,
+    val deletedAtMs: Long,
+    val deletedBy: String,
+    val effectsSummary: String,
+    val daysRemaining: Int,
+    val searchText: String
+)
+
+sealed class TrashRestoreOutcome {
+    data class Success(val message: String) : TrashRestoreOutcome()
+    data class Blocked(
+        val type: TrashItemType,
+        val id: String,
+        val title: String,
+        val reason: String,
+        val canRestoreWithoutStock: Boolean = false,
+        val canRestoreWithoutClient: Boolean = false
+    ) : TrashRestoreOutcome()
+}
+
+fun trashDaysRemaining(deletedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+    if (deletedAtMs <= 0L) return TRASH_RETENTION_DAYS
+    val expiresAtMs = deletedAtMs + TRASH_RETENTION_MS
+    val remainingMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
+    if (remainingMs == 0L) return 0
+    return ((remainingMs + TRASH_DAY_MS - 1L) / TRASH_DAY_MS).toInt().coerceIn(1, TRASH_RETENTION_DAYS)
+}
+
+fun buildTrashEffectsSummary(effects: TrashEffectsReverted?): String {
+    if (effects == null) return ""
+    if (effects.summary.isNotBlank()) return effects.summary.trim().take(240)
+    val parts = mutableListOf<String>()
+    val totalStock = effects.stockRestored.values.sum()
+    if (totalStock > 0) {
+        parts += "Stock devuelto (+$totalStock u.)"
+    }
+    if (effects.clientCreditSubtracted > 0.01) {
+        parts += "Saldo cliente (-${formatCurrency(effects.clientCreditSubtracted)})"
+    }
+    if (effects.depositAmount > 0.01) {
+        parts += if (effects.depositDisposition == "KEEP_AS_INCOME") {
+            "Seña conservada (${formatCurrency(effects.depositAmount)})"
+        } else {
+            "Seña devuelta (${formatCurrency(effects.depositAmount)})"
+        }
+    }
+    return parts.joinToString(" · ").take(240)
+}
+
+fun buildTrashEntryItems(
+    storeId: String,
+    products: List<KazitaProduct>,
+    clients: List<StoreClient>,
+    preOrders: List<KazitaPreOrder>,
+    sales: List<KazitaSale>,
+    promotions: List<KazitaPromotion>,
+    discountCodes: List<DiscountCode>,
+    expenses: List<KazitaExpense>,
+    nowMs: Long = System.currentTimeMillis()
+): List<TrashEntryItem> {
+    val result = mutableListOf<TrashEntryItem>()
+    products.filter { it.storeId == storeId && it.deleted }.forEach { p ->
+        result += TrashEntryItem(
+            type = TrashItemType.PRODUCT,
+            id = p.id,
+            storeId = storeId,
+            title = p.name.ifBlank { "Producto" },
+            subtitle = "${p.category.ifBlank { "General" }} · ${formatCurrency(p.salePrice)} · Stock: ${p.stock}",
+            deletedAtMs = p.deletedAtMs,
+            deletedBy = p.deletedBy,
+            effectsSummary = p.effectsSummary.ifBlank { buildTrashEffectsSummary(p.effectsReverted) },
+            daysRemaining = trashDaysRemaining(p.deletedAtMs, nowMs),
+            searchText = "${p.name} ${p.category} ${p.deletedBy}".lowercase()
+        )
+    }
+    clients.filter { it.storeId == storeId && it.deleted }.forEach { c ->
+        result += TrashEntryItem(
+            type = TrashItemType.CLIENT,
+            id = c.id,
+            storeId = storeId,
+            title = c.name.ifBlank { "Cliente" },
+            subtitle = c.contact.ifBlank { "Sin contacto" },
+            deletedAtMs = c.deletedAtMs,
+            deletedBy = c.deletedBy,
+            effectsSummary = c.effectsSummary.ifBlank { buildTrashEffectsSummary(c.effectsReverted) },
+            daysRemaining = trashDaysRemaining(c.deletedAtMs, nowMs),
+            searchText = "${c.name} ${c.contact} ${c.deletedBy}".lowercase()
+        )
+    }
+    preOrders.filter { it.storeId == storeId && it.deleted }.forEach { po ->
+        result += TrashEntryItem(
+            type = TrashItemType.PRE_ORDER,
+            id = po.id,
+            storeId = storeId,
+            title = "${po.quantity}x ${po.productName.ifBlank { "Encargo" }}",
+            subtitle = "${po.customerName.ifBlank { "Sin cliente" }} · ${formatCurrency(po.totalOrderAmount)}",
+            deletedAtMs = po.deletedAtMs,
+            deletedBy = po.deletedBy,
+            effectsSummary = po.effectsSummary.ifBlank { buildTrashEffectsSummary(po.effectsReverted) },
+            daysRemaining = trashDaysRemaining(po.deletedAtMs, nowMs),
+            searchText = "${po.productName} ${po.customerName} ${po.customerPhone} ${po.deletedBy}".lowercase()
+        )
+    }
+    sales.filter { it.storeId == storeId && it.deleted }.forEach { s ->
+        result += TrashEntryItem(
+            type = TrashItemType.SALE,
+            id = s.id,
+            storeId = storeId,
+            title = s.itemsSummary.ifBlank { s.shortReceiptCode() },
+            subtitle = "${formatCurrency(s.totalAmount)} · ${s.clientName.ifBlank { s.sellerName }}",
+            deletedAtMs = s.deletedAtMs,
+            deletedBy = s.deletedBy,
+            effectsSummary = s.effectsSummary.ifBlank { buildTrashEffectsSummary(s.effectsReverted) },
+            daysRemaining = trashDaysRemaining(s.deletedAtMs, nowMs),
+            searchText = "${s.itemsSummary} ${s.clientName} ${s.sellerName} ${s.deletedBy} ${s.shortReceiptCode()}".lowercase()
+        )
+    }
+    promotions.filter { it.storeId == storeId && it.deleted }.forEach { pr ->
+        result += TrashEntryItem(
+            type = TrashItemType.PROMOTION,
+            id = pr.id,
+            storeId = storeId,
+            title = pr.name.ifBlank { "Promoción" },
+            subtitle = pr.shortBadgeLabel(),
+            deletedAtMs = pr.deletedAtMs,
+            deletedBy = pr.deletedBy,
+            effectsSummary = pr.effectsSummary.ifBlank { buildTrashEffectsSummary(pr.effectsReverted) },
+            daysRemaining = trashDaysRemaining(pr.deletedAtMs, nowMs),
+            searchText = "${pr.name} ${pr.category} ${pr.deletedBy}".lowercase()
+        )
+    }
+    discountCodes.filter { it.storeId == storeId && it.deleted }.forEach { dc ->
+        result += TrashEntryItem(
+            type = TrashItemType.DISCOUNT_CODE,
+            id = dc.code,
+            storeId = storeId,
+            title = dc.code,
+            subtitle = dc.valueSummary(),
+            deletedAtMs = dc.deletedAtMs,
+            deletedBy = dc.deletedBy,
+            effectsSummary = dc.effectsSummary.ifBlank { buildTrashEffectsSummary(dc.effectsReverted) },
+            daysRemaining = trashDaysRemaining(dc.deletedAtMs, nowMs),
+            searchText = "${dc.code} ${dc.deletedBy}".lowercase()
+        )
+    }
+    expenses.filter { it.storeId == storeId && it.deleted }.forEach { ex ->
+        result += TrashEntryItem(
+            type = TrashItemType.EXPENSE,
+            id = ex.id,
+            storeId = storeId,
+            title = "${ex.category.label} · ${formatCurrency(ex.amount)}",
+            subtitle = ex.note.ifBlank { ex.paymentMethod.label },
+            deletedAtMs = ex.deletedAtMs,
+            deletedBy = ex.deletedBy,
+            effectsSummary = ex.effectsSummary.ifBlank { buildTrashEffectsSummary(ex.effectsReverted) },
+            daysRemaining = trashDaysRemaining(ex.deletedAtMs, nowMs),
+            searchText = "${ex.category.label} ${ex.note} ${ex.deletedBy}".lowercase()
+        )
+    }
+    return result.sortedByDescending { it.deletedAtMs }
+}
+
 
