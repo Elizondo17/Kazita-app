@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
@@ -140,6 +141,7 @@ fun StockManagementScreen(
     val widthClass = LocalKazitaWindowWidthClass.current
     val focusManager = LocalFocusManager.current
     val session by viewModel.sessionUser.collectAsState()
+    val activeStore by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val clients by viewModel.activeStoreClients.collectAsState()
     val waitlistCounts by viewModel.activeWaitlistCountByProduct.collectAsState()
@@ -170,6 +172,7 @@ fun StockManagementScreen(
     var productPendingDelete by remember { mutableStateOf<KazitaProduct?>(null) }
     var waitlistTargetProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var showBatchPhotoDialog by remember { mutableStateOf(false) }
     var selectedPostIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
 
     val importFileLauncher = rememberLauncherForActivityResult(
@@ -342,6 +345,24 @@ fun StockManagementScreen(
                                     Text(
                                         text = stringResource(R.string.stock_bulk_offer),
                                         color = brand.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showBatchPhotoDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stock_bulk_edit_photos_button")
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.stock_bulk_edit_photos),
+                                        color = brand.primaryContent,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 12.5.sp,
                                         maxLines = 1,
@@ -870,8 +891,9 @@ fun StockManagementScreen(
         ProductEditorDialog(
             initial = editingProduct,
             callerIsOwner = callerIsOwner,
+            storeId = activeStore?.id.orEmpty(),
             onDismiss = { showProductDialog = false },
-            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer, description ->
+            onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer, description, photoVersion, galleryPhotos ->
                 val ok = viewModel.saveProduct(
                     existingId = editingProduct?.id,
                     name = name,
@@ -888,9 +910,30 @@ fun StockManagementScreen(
                     preOrderDepositAmount = preOrderDepositAmount,
                     commission = commission,
                     offer = offer,
-                    description = description
+                    description = description,
+                    photoVersion = photoVersion,
+                    galleryPhotos = galleryPhotos
                 )
                 if (ok) showProductDialog = false
+            }
+        )
+    }
+
+    if (showBatchPhotoDialog) {
+        val batchTargets = remember(products, selectedPostIds) {
+            products.filter { it.id in selectedPostIds }
+        }
+        BatchPhotoEditorDialog(
+            storeId = activeStore?.id.orEmpty(),
+            products = batchTargets,
+            onDismiss = { showBatchPhotoDialog = false },
+            onCompleted = { result ->
+                if (result.updatedPhotosByProductId.isNotEmpty()) {
+                    viewModel.applyProductPhotoBatchUpdate(result.updatedPhotosByProductId)
+                }
+            },
+            onRevertProductPhoto = { productId, restoredUrl, restoredVersion ->
+                viewModel.applySingleProductPhotoRevert(productId, restoredUrl, restoredVersion)
             }
         )
     }

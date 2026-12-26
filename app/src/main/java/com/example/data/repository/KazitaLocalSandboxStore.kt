@@ -628,6 +628,28 @@ class KazitaLocalSandboxStore(context: Context) {
                     put("createdAtMs", sa.createdAtMs)
                     put("updatedAtMs", sa.updatedAtMs)
                     writeTrashFields(this, sa.deleted, sa.deletedAtMs, sa.deletedBy, sa.effectsReverted, sa.effectsSummary)
+                    if (sa.giftCardCode.isNotBlank()) put("giftCardCode", sa.giftCardCode)
+                    if (sa.giftCardAppliedAmount > 0.0) put("giftCardAppliedAmount", sa.giftCardAppliedAmount)
+                    sa.installmentPlan?.let { plan ->
+                        put("installmentPlan", JSONObject().apply {
+                            put("count", plan.count)
+                            put("frequencyRaw", plan.frequency.name)
+                            put("downPayment", plan.downPayment)
+                            put("surchargeAmount", plan.surchargeAmount)
+                            put("firstDueAtMs", plan.firstDueAtMs)
+                            put("createdAtMs", plan.createdAtMs)
+                            put("createdBy", plan.createdBy)
+                            put("items", JSONArray().apply {
+                                plan.items.forEach { itItem ->
+                                    put(JSONObject().apply {
+                                        put("number", itItem.number)
+                                        put("dueAtMs", itItem.dueAtMs)
+                                        put("amount", itItem.amount)
+                                    })
+                                }
+                            })
+                        })
+                    }
                 })
             }
         })
@@ -1200,7 +1222,30 @@ class KazitaLocalSandboxStore(context: Context) {
                 deletedAtMs = o.optLong("deletedAtMs", 0L),
                 deletedBy = o.optString("deletedBy", ""),
                 effectsReverted = readEffectsReverted(o.optJSONObject("effectsReverted")),
-                effectsSummary = o.optString("effectsSummary", "")
+                effectsSummary = o.optString("effectsSummary", ""),
+                installmentPlan = o.optJSONObject("installmentPlan")?.let { po ->
+                    val arr = po.optJSONArray("items") ?: JSONArray()
+                    val items = (0 until arr.length()).mapNotNull { idx ->
+                        val io = arr.optJSONObject(idx) ?: return@mapNotNull null
+                        com.example.data.model.InstallmentItem(
+                            number = io.optInt("number", idx + 1),
+                            dueAtMs = io.optLong("dueAtMs", 0L),
+                            amount = io.optDouble("amount", 0.0)
+                        )
+                    }
+                    if (items.isEmpty()) null else com.example.data.model.InstallmentPlan(
+                        count = po.optInt("count", items.size),
+                        frequencyRaw = po.optString("frequencyRaw", com.example.data.model.InstallmentFrequency.MONTHLY.name),
+                        downPayment = po.optDouble("downPayment", 0.0),
+                        surchargeAmount = po.optDouble("surchargeAmount", 0.0),
+                        firstDueAtMs = po.optLong("firstDueAtMs", items.first().dueAtMs),
+                        items = items,
+                        createdAtMs = po.optLong("createdAtMs", 0L),
+                        createdBy = po.optString("createdBy", "")
+                    )
+                },
+                giftCardCode = o.optString("giftCardCode", ""),
+                giftCardAppliedAmount = o.optDouble("giftCardAppliedAmount", 0.0)
             )
         }
 
@@ -2304,6 +2349,103 @@ class KazitaUserPreferencesDataStore(context: Context) {
         map.forEach { (k, v) -> json.put(k, v) }
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[brandingSettingsKey(storeId)] = json.toString()
+        }
+    }
+
+    private fun paymentInfoKey(storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("store_payment_info_${sanitizeKeyPart(storeId)}")
+
+    suspend fun loadStorePaymentInfo(storeId: String): com.example.data.model.StorePaymentInfo? {
+        if (storeId.isBlank()) return null
+        val raw = appContext.kazitaUserPrefsDataStore.data.first()[paymentInfoKey(storeId)]
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val o = JSONObject(raw)
+            com.example.data.model.StorePaymentInfo(
+                storeId = o.optString("storeId", storeId),
+                alias = o.optString("alias", ""),
+                holderName = o.optString("holderName", ""),
+                bankName = o.optString("bankName", ""),
+                cbuCvu = o.optString("cbuCvu", ""),
+                mercadoPagoLink = o.optString("mercadoPagoLink", ""),
+                qrImageUri = o.optString("qrImageUri", ""),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrNull()
+    }
+
+    suspend fun saveStorePaymentInfo(storeId: String, info: com.example.data.model.StorePaymentInfo) {
+        if (storeId.isBlank()) return
+        val json = JSONObject().apply {
+            info.toFirestoreMap(storeId).forEach { (k, v) -> put(k, v) }
+        }
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[paymentInfoKey(storeId)] = json.toString()
+        }
+    }
+
+    private fun giftCardsKey(storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("store_gift_cards_${sanitizeKeyPart(storeId)}")
+
+    suspend fun loadGiftCards(storeId: String): List<com.example.data.model.GiftCardRecord> {
+        if (storeId.isBlank()) return emptyList()
+        val raw = appContext.kazitaUserPrefsDataStore.data.first()[giftCardsKey(storeId)]
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val code = o.optString("code", "").trim().uppercase()
+                if (code.isBlank()) return@mapNotNull null
+                com.example.data.model.GiftCardRecord(
+                    code = code,
+                    storeId = o.optString("storeId", storeId),
+                    amount = o.optDouble("amount", 0.0),
+                    balance = o.optDouble("balance", 0.0),
+                    expiresAtMs = o.optLong("expiresAtMs", 0L),
+                    statusRaw = o.optString("statusRaw", com.example.data.model.GiftCardStatus.ACTIVE.name),
+                    originSaleId = o.optString("originSaleId", ""),
+                    buyerName = o.optString("buyerName", ""),
+                    recipientName = o.optString("recipientName", ""),
+                    createdByUid = o.optString("createdByUid", ""),
+                    createdByEmail = o.optString("createdByEmail", ""),
+                    createdByName = o.optString("createdByName", ""),
+                    createdAtMs = o.optLong("createdAtMs", 0L),
+                    updatedAtMs = o.optLong("updatedAtMs", 0L),
+                    voidedAtMs = o.optLong("voidedAtMs", 0L),
+                    voidedBy = o.optString("voidedBy", ""),
+                    voidReason = o.optString("voidReason", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveGiftCards(storeId: String, cards: List<com.example.data.model.GiftCardRecord>) {
+        if (storeId.isBlank()) return
+        val arr = JSONArray()
+        cards.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("code", c.code)
+                put("storeId", c.storeId.ifBlank { storeId })
+                put("amount", c.amount)
+                put("balance", c.balance)
+                put("expiresAtMs", c.expiresAtMs)
+                put("statusRaw", c.statusRaw)
+                put("originSaleId", c.originSaleId)
+                put("buyerName", c.buyerName)
+                put("recipientName", c.recipientName)
+                put("createdByUid", c.createdByUid)
+                put("createdByEmail", c.createdByEmail)
+                put("createdByName", c.createdByName)
+                put("createdAtMs", c.createdAtMs)
+                put("updatedAtMs", c.updatedAtMs)
+                put("voidedAtMs", c.voidedAtMs)
+                put("voidedBy", c.voidedBy)
+                put("voidReason", c.voidReason)
+            })
+        }
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[giftCardsKey(storeId)] = arr.toString()
         }
     }
 

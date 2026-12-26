@@ -82,6 +82,10 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.openSafeExternalUrl
 import com.example.ui.components.rememberImeSafeListBottomPadding
 import com.example.ui.components.rememberPhoneContactPickerLauncher
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.QrCode2
+import com.example.data.model.InstallmentFilter
+import com.example.data.model.nextUnpaidInstallment
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.ui.theme.WhatsAppGreen
@@ -91,6 +95,7 @@ import com.example.ui.viewmodel.KazitaViewModel
 @Composable
 fun AccountsReceivableScreen(
     viewModel: KazitaViewModel,
+    initialShowInstallments: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -102,13 +107,19 @@ fun AccountsReceivableScreen(
     val members by viewModel.activeStoreMembers.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
+    val paymentInfo by viewModel.activeStorePaymentInfo.collectAsState()
 
     val isManager = session?.role?.isStoreManager == true
+    var showInstallmentsTab by rememberSaveable(initialShowInstallments) { mutableStateOf(initialShowInstallments) }
+    var installmentFilterName by rememberSaveable { mutableStateOf(InstallmentFilter.TODAY.name) }
+    val installmentFilter = runCatching { InstallmentFilter.valueOf(installmentFilterName) }.getOrDefault(InstallmentFilter.TODAY)
     var sortOrderName by rememberSaveable { mutableStateOf(ReceivableSortOrder.HIGHEST_BALANCE.name) }
     val sortOrder = runCatching { ReceivableSortOrder.valueOf(sortOrderName) }.getOrDefault(ReceivableSortOrder.HIGHEST_BALANCE)
     var sellerFilterId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var installmentPlanTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
+    var quickPayState by remember { mutableStateOf<Triple<KazitaSale, Double, String>?>(null) }
     var paymentsHistorySale by remember { mutableStateOf<KazitaSale?>(null) }
     var assignClientTargetRow by remember { mutableStateOf<ReceivableClientRow?>(null) }
     var createClientTargetRow by remember { mutableStateOf<ReceivableClientRow?>(null) }
@@ -157,6 +168,56 @@ fun AccountsReceivableScreen(
                 fontSize = 12.5.sp
             )
         }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !showInstallmentsTab,
+                    onClick = { showInstallmentsTab = false },
+                    label = { Text("Saldos", fontWeight = FontWeight.Bold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("receivables_tab_balances")
+                )
+                FilterChip(
+                    selected = showInstallmentsTab,
+                    onClick = { showInstallmentsTab = true },
+                    label = { Text(stringResource(R.string.installments_tab_label), fontWeight = FontWeight.Bold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = brand.primary,
+                        selectedLabelColor = brand.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("receivables_tab_installments")
+                )
+            }
+        }
+
+        if (showInstallmentsTab) {
+            item {
+                InstallmentsSectionContent(
+                    sales = sales,
+                    allPayments = salePayments,
+                    storeName = store?.name.orEmpty(),
+                    filter = installmentFilter,
+                    onFilterChange = { installmentFilterName = it.name },
+                    onCollectSale = { collectionTargetSale = it },
+                    onShowQuickPay = { sale, amount, refLabel ->
+                        quickPayState = Triple(sale, amount, refLabel)
+                    }
+                )
+            }
+        } else {
 
         item {
             Row(
@@ -369,6 +430,47 @@ fun AccountsReceivableScreen(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Cobros", color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
                                 }
+                                val canEditPlan = isManager || (
+                                    targetSale.sellerEmail.equals(session?.email.orEmpty(), ignoreCase = true) &&
+                                        targetSale.installmentPlan == null
+                                )
+                                if (canEditPlan) {
+                                    OutlinedButton(
+                                        onClick = { installmentPlanTargetSale = targetSale },
+                                        border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("receivable_installments_${cli.id}")
+                                    ) {
+                                        Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (targetSale.installmentPlan == null) stringResource(R.string.installments_convert_button) else "Editar cuotas",
+                                            color = brand.primaryContent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val suggested = nextUnpaidInstallment(targetSale, salePayments)?.remainingAmount
+                                            ?: row.totalPendingBalance
+                                        quickPayState = Triple(targetSale, suggested, "Saldo ${targetSale.shortReceiptCode()}")
+                                    },
+                                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("receivable_quick_pay_${cli.id}")
+                                ) {
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.quick_pay_show_button_short), color = brand.primaryContent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
                             }
                             if (isUnassignedRow && row.unpaidSales.isNotEmpty()) {
                                 OutlinedButton(
@@ -456,18 +558,64 @@ fun AccountsReceivableScreen(
                 }
             }
         }
+        }
     }
     }
 
     val targetForCollection = collectionTargetSale
     if (targetForCollection != null) {
+        val suggested = nextUnpaidInstallment(targetForCollection, salePayments)?.remainingAmount
         RecordSalePaymentDialog(
             sale = targetForCollection,
+            suggestedAmount = suggested,
+            onShowQuickPay = {
+                val amt = suggested ?: targetForCollection.resolvedBalancePending()
+                collectionTargetSale = null
+                quickPayState = Triple(targetForCollection, amt, "Pago ${targetForCollection.shortReceiptCode()}")
+            },
             onDismiss = { collectionTargetSale = null },
             onConfirm = { amount, method, note ->
                 if (viewModel.recordSaleCollection(targetForCollection.id, amount, method, note)) {
                     collectionTargetSale = null
                 }
+            }
+        )
+    }
+
+    val targetForInstallments = installmentPlanTargetSale
+    if (targetForInstallments != null) {
+        InstallmentPlanDialog(
+            sale = targetForInstallments,
+            onDismiss = { installmentPlanTargetSale = null },
+            onConfirm = { count, firstDueAtMs, frequency, downPayment, surchargeAmount ->
+                if (viewModel.saveSaleInstallmentPlan(
+                        saleId = targetForInstallments.id,
+                        count = count,
+                        firstDueAtMs = firstDueAtMs,
+                        frequency = frequency,
+                        downPayment = downPayment,
+                        surchargeAmount = surchargeAmount
+                    )
+                ) {
+                    installmentPlanTargetSale = null
+                }
+            }
+        )
+    }
+
+    val qp = quickPayState
+    if (qp != null) {
+        QuickPayFullscreenDialog(
+            paymentInfo = paymentInfo,
+            storeName = store?.name.orEmpty(),
+            amount = qp.second,
+            referenceLabel = qp.third,
+            clientPhone = qp.first.clientPhone,
+            onDismiss = { quickPayState = null },
+            onMarkPaid = {
+                val saleToCollect = qp.first
+                quickPayState = null
+                collectionTargetSale = saleToCollect
             }
         )
     }

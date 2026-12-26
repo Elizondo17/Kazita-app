@@ -49,8 +49,10 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -130,6 +132,8 @@ import com.example.ui.theme.KazitaWindowWidthClass
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.LocalKazitaWindowWidthClass
 import com.example.ui.theme.WhatsAppGreen
+import com.example.data.model.computeInstallmentDashboardAlert
+import com.example.data.model.isGiftCardSale
 import com.example.ui.viewmodel.KazitaViewModel
 import com.example.util.SaleReceiptGenerator
 import java.text.SimpleDateFormat
@@ -147,6 +151,7 @@ fun StoreDashboardScreen(
     onNavigateSettings: () -> Unit = {},
     onNavigateAddSeller: () -> Unit = onNavigateSettings,
     onNavigateAccountsReceivable: () -> Unit = {},
+    onNavigateInstallments: () -> Unit = onNavigateAccountsReceivable,
     onNavigateSocialPost: () -> Unit = {},
     onNavigateWaitlist: () -> Unit = onNavigatePreOrders
 ) {
@@ -175,6 +180,9 @@ fun StoreDashboardScreen(
     val failedOfflineSales by viewModel.failedOfflineSales.collectAsState()
     val receivableRows by viewModel.activeReceivableRows.collectAsState()
     val salePayments by viewModel.salePayments.collectAsState()
+    val installmentAlert = remember(sales, salePayments) {
+        computeInstallmentDashboardAlert(sales, salePayments)
+    }
     val closingRangeSales by viewModel.closingRangeSales.collectAsState()
     val publishedCatalogSnapshot by viewModel.publishedCatalogSnapshot.collectAsState()
 
@@ -1027,6 +1035,31 @@ fun StoreDashboardScreen(
                 }
             }
 
+            if (installmentAlert.overdueCount > 0) {
+                item {
+                    CompactAlertNavCard(
+                        icon = Icons.Default.Warning,
+                        title = "${stringResource(R.string.installments_alert_overdue)} (${installmentAlert.overdueCount})",
+                        subtitle = "Total atrasado: ${formatCurrency(installmentAlert.overdueAmount)}",
+                        tintColor = brand.errorRed,
+                        onClick = onNavigateInstallments,
+                        modifier = Modifier.testTag("dashboard_alert_installments_overdue")
+                    )
+                }
+            }
+            if (installmentAlert.dueTodayCount > 0) {
+                item {
+                    CompactAlertNavCard(
+                        icon = Icons.Default.CalendarMonth,
+                        title = "${stringResource(R.string.installments_alert_due_today)} (${installmentAlert.dueTodayCount})",
+                        subtitle = "A cobrar hoy: ${formatCurrency(installmentAlert.dueTodayAmount)}",
+                        tintColor = warningColor,
+                        onClick = onNavigateInstallments,
+                        modifier = Modifier.testTag("dashboard_alert_installments_today")
+                    )
+                }
+            }
+
             if (activePreOrders.isNotEmpty()) {
                 val readyCount = readyToNotifyPreOrders.size
                 val preOrderSubtitle = buildString {
@@ -1701,12 +1734,16 @@ internal fun SaleReturnOrExchangeDialog(
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
             )
+            val paidWithGiftCard = sale.giftCardAppliedAmount > 0.01 ||
+                sale.resolvedPaymentMethod() == SalePaymentMethod.VALE ||
+                isGiftCardSale(sale)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 KazitaReturnResolution.entries.forEach { res ->
-                    val enabled = res != KazitaReturnResolution.SALDO_A_FAVOR || hasClientForCredit
+                    val enabled = (res != KazitaReturnResolution.SALDO_A_FAVOR || hasClientForCredit) &&
+                        !(paidWithGiftCard && res == KazitaReturnResolution.REEMBOLSO)
                     FilterChip(
                         selected = selectedResolution == res,
                         onClick = { if (enabled) selectedResolution = res },
@@ -1721,6 +1758,13 @@ internal fun SaleReturnOrExchangeDialog(
                             .testTag("return_resolution_${res.name.lowercase()}")
                     )
                 }
+            }
+            if (paidWithGiftCard) {
+                Text(
+                    text = stringResource(R.string.gift_cards_return_no_cash_hint),
+                    color = brand.warningAmber,
+                    fontSize = 11.5.sp
+                )
             }
             if (!hasClientForCredit) {
                 Text(

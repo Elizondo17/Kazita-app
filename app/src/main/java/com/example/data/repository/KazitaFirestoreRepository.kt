@@ -760,6 +760,12 @@ class KazitaFirestoreRepository(context: Context) {
             category = doc.getString("category") ?: "General",
             description = doc.getString("description")?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
             photoUrl = doc.getString("photoUrl") ?: "",
+            photoVersion = doc.getString("photoVersion")?.trim()?.take(24).orEmpty(),
+            galleryPhotos = ((doc.get("galleryPhotos") as? List<*>)
+                ?.mapNotNull { it?.toString()?.trim()?.take(600)?.takeIf { s -> s.isNotEmpty() } }
+                ?.distinct()
+                ?.take(3)
+                .orEmpty()),
             detectedColors = colors,
             stock = resolvedStock,
             minStock = (doc.getLong("minStock") ?: 3L).toInt(),
@@ -3173,6 +3179,10 @@ class KazitaFirestoreRepository(context: Context) {
         if (cleanDesc.isNotEmpty()) {
             m["description"] = cleanDesc
         }
+        val cleanPhotoVer = item.photoVersion.trim().take(24)
+        if (cleanPhotoVer.isNotEmpty()) {
+            m["photoVersion"] = cleanPhotoVer
+        }
         val ref = item.photoRef
         if (ref != null && ref.isValid) {
             m["photoRef"] = mapOf(
@@ -3403,6 +3413,7 @@ class KazitaFirestoreRepository(context: Context) {
                     category = product.category.trim().take(40),
                     description = product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
                     photoUrl = publicHttps,
+                    photoVersion = product.photoVersion.trim().take(24),
                     photoRef = ref,
                     lqip = lqip,
                     salePrice = resolvedPrice.effectivePrice.coerceAtLeast(0.0),
@@ -3571,7 +3582,7 @@ class KazitaFirestoreRepository(context: Context) {
                 var processed = resumeStartIndex.coerceAtLeast(0)
                 withContext(Dispatchers.IO) {
                     for (prod in slice) {
-                        val srcHash = CatalogPhotoPlanner.computeSourceVersion(prod.photoUrl)
+                        val srcHash = CatalogPhotoPlanner.computeSourceVersion("${prod.photoUrl}|${prod.photoVersion}")
                         val cachedMeta = CatalogPhotoProcessor.readCachedMeta(context, store.id, prod.id)
                         val existingEntry = existingPackEntryByProdId[prod.id]
                         val alreadyUpToDate = !forceReencodeAll &&
@@ -3839,6 +3850,7 @@ class KazitaFirestoreRepository(context: Context) {
                         category = m["category"]?.toString()?.ifBlank { "General" } ?: "General",
                         description = m["description"]?.toString()?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
                         photoUrl = m["photoUrl"]?.toString().orEmpty(),
+                        photoVersion = m["photoVersion"]?.toString()?.trim()?.take(24).orEmpty(),
                         photoRef = parsedPhotoRef,
                         lqip = m["lqip"]?.toString().orEmpty(),
                         salePrice = priceVal.coerceAtLeast(0.0),
@@ -3873,6 +3885,7 @@ class KazitaFirestoreRepository(context: Context) {
                         category = doc.getString("category")?.ifBlank { "General" } ?: "General",
                         description = doc.getString("description")?.trim()?.take(MAX_PRODUCT_DESCRIPTION_CHARS).orEmpty(),
                         photoUrl = doc.getString("photoUrl").orEmpty(),
+                        photoVersion = doc.getString("photoVersion")?.trim()?.take(24).orEmpty(),
                         salePrice = (doc.getDouble("salePrice") ?: 0.0).coerceAtLeast(0.0),
                         stock = stockVal,
                         availabilityStatus = doc.getString("availabilityStatus")
@@ -5041,13 +5054,20 @@ class KazitaFirestoreRepository(context: Context) {
                 "value" to resolvedCommission.value,
                 "enabled" to resolvedCommission.enabled
             )
+            val cleanPhotoUrl = product.photoUrl.trim().take(600)
+            val cleanPhotoVersion = product.photoVersion.trim().take(24)
+            val cleanGallery = product.galleryPhotos
+                .map { it.trim().take(600) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(3)
             if (isNew) {
                 val payload = linkedMapOf<String, Any>(
                     "storeId" to storeId,
                     "name" to product.name.trim().take(80),
                     "category" to product.category.trim().take(40),
                     "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
-                    "photoUrl" to product.photoUrl.trim().take(600),
+                    "photoUrl" to cleanPhotoUrl,
                     "detectedColors" to cleanColors,
                     "stock" to cleanStock,
                     "inStock" to inStock,
@@ -5064,6 +5084,12 @@ class KazitaFirestoreRepository(context: Context) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (cleanPhotoVersion.isNotEmpty()) {
+                    payload["photoVersion"] = cleanPhotoVersion
+                }
+                if (cleanGallery.isNotEmpty()) {
+                    payload["galleryPhotos"] = cleanGallery
+                }
                 if (offerMap != null) {
                     payload["offer"] = offerMap
                 }
@@ -5079,7 +5105,9 @@ class KazitaFirestoreRepository(context: Context) {
                         "name" to product.name.trim().take(80),
                         "category" to product.category.trim().take(40),
                         "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
-                        "photoUrl" to product.photoUrl.trim().take(600),
+                        "photoUrl" to cleanPhotoUrl,
+                        "photoVersion" to cleanPhotoVersion,
+                        "galleryPhotos" to cleanGallery,
                         "detectedColors" to cleanColors,
                         "stock" to cleanStock,
                         "inStock" to inStock,
@@ -5846,6 +5874,15 @@ class KazitaFirestoreRepository(context: Context) {
             }
             if (sale.sourceRef.isNotBlank()) {
                 salePayload["sourceRef"] = sale.sourceRef.trim().take(120)
+            }
+            if (sale.giftCardCode.isNotBlank()) {
+                salePayload["giftCardCode"] = sale.giftCardCode.trim().uppercase().take(12)
+            }
+            if (sale.giftCardAppliedAmount > 0.0) {
+                salePayload["giftCardAppliedAmount"] = sale.giftCardAppliedAmount.coerceAtLeast(0.0)
+            }
+            sale.installmentPlan?.let { plan ->
+                salePayload["installmentPlan"] = plan.toFirestoreMap()
             }
             if (sale.hasCommissionSnapshot) {
                 salePayload["hasCommissionSnapshot"] = true
@@ -8924,6 +8961,7 @@ class KazitaFirestoreRepository(context: Context) {
                 "returnToStock" to returnRecord.returnToStock,
                 "commissionReversed" to returnRecord.commissionReversed.coerceAtLeast(0.0),
                 "exceededReturnWindow" to returnRecord.exceededReturnWindow,
+                "giftCardRefundCode" to returnRecord.giftCardRefundCode.trim().take(20),
                 "recordedByUid" to uid,
                 "recordedByEmail" to email.take(120),
                 "recordedByName" to returnRecord.recordedByName.trim().take(60),
@@ -9281,6 +9319,335 @@ class KazitaFirestoreRepository(context: Context) {
             trySend(parsed)
         }
         awaitClose { reg.remove() }
+    }
+
+    suspend fun saveSaleInstallmentPlan(
+        storeId: String,
+        saleId: String,
+        plan: com.example.data.model.InstallmentPlan
+    ): Result<Unit> {
+        val docPath = "stores/$storeId/sales/$saleId"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            db.document(docPath).update(
+                mapOf(
+                    "installmentPlan" to plan.toFirestoreMap(),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveStorePaymentInfo(
+        storeId: String,
+        info: com.example.data.model.StorePaymentInfo
+    ): Result<com.example.data.model.StorePaymentInfo> {
+        val docPath = "stores/$storeId/settings/${com.example.data.model.STORE_PAYMENT_INFO_DOC_ID}"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = info.normalized().copy(storeId = storeId, updatedAtMs = nowMs)
+            val payload = clean.toFirestoreMap(storeId).toMutableMap().apply {
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(docPath).set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStorePaymentInfo(storeId: String): Flow<com.example.data.model.StorePaymentInfo?> = callbackFlow {
+        val uid = currentFirebaseUser()?.uid
+        if (uid.isNullOrBlank() || storeId.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val docPath = "stores/$storeId/settings/${com.example.data.model.STORE_PAYMENT_INFO_DOC_ID}"
+        val reg = db.document(docPath).addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.GET, docPath)
+                trySend(null)
+                return@addSnapshotListener
+            }
+            val parsed = if (snap != null && snap.exists()) {
+                com.example.data.model.StorePaymentInfo.fromFirestoreMap(storeId, snap.data)
+            } else {
+                null
+            }
+            trySend(parsed)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeGiftCards(storeId: String): Flow<List<com.example.data.model.GiftCardRecord>> = callbackFlow {
+        val uid = currentFirebaseUser()?.uid
+        if (uid.isNullOrBlank() || storeId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val colPath = "stores/$storeId/gift_cards"
+        val reg = db.collection(colPath).addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.LIST, colPath)
+                trySend(emptyList())
+                return@addSnapshotListener
+            }
+            val list = snap?.documents?.mapNotNull { doc ->
+                runCatching {
+                    doc.toObject(
+                        com.example.data.model.GiftCardRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.getOrNull()
+            }?.sortedByDescending { it.createdAtMs }.orEmpty()
+            trySend(list)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun createGiftCardWithSaleBatch(
+        storeId: String,
+        card: com.example.data.model.GiftCardRecord,
+        originSale: KazitaSale
+    ): Result<Unit> {
+        val cardRef = db.collection("stores").document(storeId).collection("gift_cards").document(card.code)
+        val saleRef = db.collection("stores").document(storeId).collection("sales").document(originSale.id)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val cardPayload = mapOf(
+                "storeId" to storeId,
+                "amount" to com.example.data.model.roundMoney(card.amount),
+                "balance" to com.example.data.model.roundMoney(card.balance),
+                "expiresAtMs" to card.expiresAtMs,
+                "statusRaw" to com.example.data.model.GiftCardStatus.ACTIVE.name,
+                "originSaleId" to originSale.id,
+                "buyerName" to card.buyerName.trim().take(80),
+                "recipientName" to card.recipientName.trim().take(80),
+                "createdByUid" to card.createdByUid,
+                "createdByEmail" to card.createdByEmail.trim().lowercase().take(120),
+                "createdByName" to card.createdByName.trim().take(60),
+                "createdAtMs" to nowMs,
+                "updatedAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val salePayload = mapOf(
+                "storeId" to storeId,
+                "sellerId" to originSale.sellerId,
+                "sellerEmail" to originSale.sellerEmail.trim().lowercase().take(120),
+                "sellerName" to originSale.sellerName.trim().take(60),
+                "itemsSummary" to originSale.itemsSummary.trim().take(240),
+                "lineItems" to emptyList<Map<String, Any>>(),
+                "totalAmount" to com.example.data.model.roundMoney(originSale.totalAmount),
+                "paymentMethodRaw" to originSale.resolvedPaymentMethod().name,
+                "paymentStatusRaw" to SalePaymentStatus.PAGADA.name,
+                "amountPaid" to com.example.data.model.roundMoney(originSale.totalAmount),
+                "balancePending" to 0.0,
+                "clientId" to originSale.clientId.take(120),
+                "clientName" to originSale.clientName.trim().take(80),
+                "clientPhone" to originSale.clientPhone.trim().take(40),
+                "sellerProfitEarned" to 0.0,
+                "source" to com.example.data.model.GIFT_CARD_SALE_SOURCE,
+                "sourceRef" to card.code,
+                "giftCardCode" to card.code,
+                "createdAtMs" to nowMs,
+                "updatedAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.runBatch { batch ->
+                batch.set(saleRef, salePayload)
+                batch.set(cardRef, cardPayload)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, cardRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGiftCardForReturn(
+        storeId: String,
+        card: com.example.data.model.GiftCardRecord
+    ): Result<Unit> {
+        val cardRef = db.collection("stores").document(storeId).collection("gift_cards").document(card.code)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val payload = mapOf(
+                "storeId" to storeId,
+                "amount" to com.example.data.model.roundMoney(card.amount),
+                "balance" to com.example.data.model.roundMoney(card.balance),
+                "expiresAtMs" to card.expiresAtMs,
+                "statusRaw" to com.example.data.model.GiftCardStatus.ACTIVE.name,
+                "originSaleId" to card.originSaleId,
+                "buyerName" to card.buyerName.trim().take(80),
+                "recipientName" to card.recipientName.trim().take(80),
+                "createdByUid" to card.createdByUid,
+                "createdByEmail" to card.createdByEmail.trim().lowercase().take(120),
+                "createdByName" to card.createdByName.trim().take(60),
+                "createdAtMs" to nowMs,
+                "updatedAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            cardRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, cardRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchGiftCardOnline(
+        storeId: String,
+        rawCode: String
+    ): Result<com.example.data.model.GiftCardRecord?> {
+        val code = com.example.data.model.normalizeGiftCardCode(rawCode)
+        val docPath = "stores/$storeId/gift_cards/$code"
+        if (code.length != com.example.data.model.GIFT_CARD_CODE_LENGTH) {
+            return Result.success(null)
+        }
+        return try {
+            requireUserId()
+            val snap = db.document(docPath).get(com.google.firebase.firestore.Source.SERVER).await()
+            val card = if (snap.exists()) {
+                snap.toObject(com.example.data.model.GiftCardRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+            Result.success(card)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun redeemGiftCardAtomically(
+        storeId: String,
+        code: String,
+        saleId: String,
+        amount: Double,
+        redemptionId: String,
+        userUid: String,
+        userEmail: String,
+        userName: String
+    ): Result<com.example.data.model.GiftCardRecord> {
+        val cleanCode = com.example.data.model.normalizeGiftCardCode(code)
+        val cardRef = db.collection("stores").document(storeId).collection("gift_cards").document(cleanCode)
+        val redRef = cardRef.collection("redemptions").document(redemptionId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val updated = db.runTransaction { tx ->
+                val snap = tx.get(cardRef)
+                if (!snap.exists()) throw IllegalStateException("No encontramos ningún vale con ese código.")
+                val current = snap.toObject(
+                    com.example.data.model.GiftCardRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("El vale no tiene un formato válido.")
+                val check = com.example.data.model.validateGiftCardRedemption(
+                    card = current,
+                    saleTotal = amount,
+                    nowMs = nowMs,
+                    isOnline = true
+                )
+                if (check is com.example.data.model.GiftCardRedemptionCheck.Invalid) {
+                    throw IllegalStateException(check.reason)
+                }
+                val valid = check as com.example.data.model.GiftCardRedemptionCheck.Valid
+                if (valid.appliedAmount < amount - 0.01) {
+                    throw IllegalStateException("El saldo actual del vale ya no alcanza para este importe.")
+                }
+                val nextStatus = valid.nextStatus.name
+                val newBalance = valid.remainingBalance
+                tx.update(
+                    cardRef,
+                    mapOf(
+                        "balance" to newBalance,
+                        "statusRaw" to nextStatus,
+                        "lastRedemptionId" to redemptionId,
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    redRef,
+                    mapOf(
+                        "storeId" to storeId,
+                        "code" to cleanCode,
+                        "saleId" to saleId,
+                        "amount" to valid.appliedAmount,
+                        "balanceAfter" to newBalance,
+                        "redeemedByUid" to userUid,
+                        "redeemedByEmail" to userEmail.trim().lowercase().take(120),
+                        "redeemedByName" to userName.trim().take(60),
+                        "createdAtMs" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                current.copy(
+                    balance = newBalance,
+                    statusRaw = nextStatus,
+                    updatedAtMs = nowMs
+                )
+            }.await()
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, cardRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voidGiftCard(
+        storeId: String,
+        code: String,
+        voidedBy: String,
+        reason: String = ""
+    ): Result<Unit> {
+        val cleanCode = com.example.data.model.normalizeGiftCardCode(code)
+        val cardRef = db.collection("stores").document(storeId).collection("gift_cards").document(cleanCode)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            cardRef.update(
+                mapOf(
+                    "statusRaw" to com.example.data.model.GiftCardStatus.VOIDED.name,
+                    "voidedAtMs" to nowMs,
+                    "voidedBy" to voidedBy.trim().take(120),
+                    "voidReason" to reason.trim().take(160),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, cardRef.path)
+            Result.failure(e)
+        }
     }
 
     /**

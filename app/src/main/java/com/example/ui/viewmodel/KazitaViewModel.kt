@@ -363,6 +363,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     val activeStoreBranding: StateFlow<StoreBrandingConfig> = _activeStoreBranding.asStateFlow()
     private val _hasSavedBrandingForActiveStore = MutableStateFlow(false)
 
+    private val _activeStorePaymentInfo = MutableStateFlow(com.example.data.model.StorePaymentInfo())
+    val activeStorePaymentInfo: StateFlow<com.example.data.model.StorePaymentInfo> = _activeStorePaymentInfo.asStateFlow()
+
+    private val _giftCards = MutableStateFlow<List<com.example.data.model.GiftCardRecord>>(emptyList())
+    val activeStoreGiftCards: StateFlow<List<com.example.data.model.GiftCardRecord>> = _giftCards.asStateFlow()
+
+    private val _validatedGiftCardCheck = MutableStateFlow<com.example.data.model.GiftCardRedemptionCheck?>(null)
+    val validatedGiftCardCheck: StateFlow<com.example.data.model.GiftCardRedemptionCheck?> = _validatedGiftCardCheck.asStateFlow()
+
+    private val _isValidatingGiftCard = MutableStateFlow(false)
+    val isValidatingGiftCard: StateFlow<Boolean> = _isValidatingGiftCard.asStateFlow()
+
     private val _waitlistEntries = MutableStateFlow<List<WaitlistEntry>>(emptyList())
     private val _restockWaitlistAlert = MutableStateFlow<RestockWaitlistAlert?>(null)
     val restockWaitlistAlert: StateFlow<RestockWaitlistAlert?> = _restockWaitlistAlert.asStateFlow()
@@ -2762,6 +2774,31 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
             launch {
+                val localPay = runCatching { userPrefsStore.loadStorePaymentInfo(storeId) }.getOrNull()
+                if (localPay != null) _activeStorePaymentInfo.value = localPay
+                cloudRepo.observeStorePaymentInfo(storeId)
+                    .catch { }
+                    .collect { info ->
+                        if (info != null) {
+                            val clean = info.copy(storeId = storeId).normalized()
+                            _activeStorePaymentInfo.value = clean
+                            runCatching { userPrefsStore.saveStorePaymentInfo(storeId, clean) }
+                        }
+                    }
+            }
+            launch {
+                val localCards = runCatching { userPrefsStore.loadGiftCards(storeId) }.getOrDefault(emptyList())
+                if (localCards.isNotEmpty()) {
+                    _giftCards.value = _giftCards.value.filterNot { it.storeId == storeId } + localCards
+                }
+                cloudRepo.observeGiftCards(storeId)
+                    .catch { }
+                    .collect { list ->
+                        _giftCards.value = _giftCards.value.filterNot { it.storeId == storeId } + list
+                        runCatching { userPrefsStore.saveGiftCards(storeId, list) }
+                    }
+            }
+            launch {
                 cloudRepo.observeWaitlist(storeId, isSellerOnly, email)
                     .catch { }
                     .collect { items ->
@@ -4802,6 +4839,298 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    // ==================== A. PLAN DE CUOTAS ====================
+
+    fun saveSaleInstallmentPlan(
+        saleId: String,
+        count: Int,
+        firstDueAtMs: Long,
+        frequency: com.example.data.model.InstallmentFrequency,
+        downPayment: Double = 0.0,
+        surchargeAmount: Double = 0.0
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        val sale = _sales.value.firstOrNull { it.id == saleId && it.storeId == store.id } ?: run {
+            _actionFeedback.value = "No encontramos esa venta."
+            return false
+        }
+        val isOwnSale = sale.sellerEmail.equals(user.email, ignoreCase = true)
+        if (!user.role.isStoreManager && !isOwnSale) {
+            _actionFeedback.value = "Solo podés armar cuotas en tus propias ventas."
+            return false
+        }
+        if (!user.role.isStoreManager) {
+            val hasPriorPayments = _salePayments.value.any { it.saleId == sale.id && !it.isVoidEntry }
+            if (sale.installmentPlan != null || hasPriorPayments) {
+                _actionFeedback.value = "Solo dueño o admin pueden modificar un plan ya creado o con cobros."
+                return false
+            }
+        }
+        val balance = sale.resolvedBalancePending()
+        if (balance <= 0.01) {
+            _actionFeedback.value = "Esta venta no tiene saldo pendiente para pasar a cuotas."
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val plan = com.example.data.model.buildInstallmentPlan(
+            saleBalance = balance,
+            count = count,
+            firstDueAtMs = firstDueAtMs,
+            frequency = frequency,
+            downPayment = downPayment.coerceIn(0.0, balance),
+            surchargeAmount = surchargeAmount.coerceAtLeast(0.0),
+            createdBy = user.email.trim().lowercase(),
+            createdAtMs = nowMs
+        )
+        val expectedBalance = (balance - plan.downPayment).coerceAtLeast(0.0)
+        val validationError = com.example.data.model.validateInstallmentPlan(plan, expectedBalance)
+        if (validationError != null) {
+            _actionFeedback.value = validationError
+            return false
+        }
+
+        val prevSales = _sales.value
+        _sales.value = prevSales.map { s ->
+            if (s.id == sale.id) s.copy(installmentPlan = plan, updatedAtMs = nowMs) else s
+        }
+        persistLocal()
+        _actionFeedback.value = "Plan de ${plan.count} cuotas guardado (${plan.frequency.label})."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveSaleInstallmentPlan(store.id, sale.id, plan)
+                if (res.isFailure) {
+                    _sales.value = prevSales
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo guardar el plan de cuotas."
+                }
+            }
+        }
+        return true
+    }
+
+    // ==================== B. COBRO RÁPIDO ====================
+
+    fun saveStorePaymentInfo(info: com.example.data.model.StorePaymentInfo): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden editar los datos de cobro."
+            return false
+        }
+        val validationError = com.example.data.model.validateStorePaymentInfo(info)
+        if (validationError != null) {
+            _actionFeedback.value = validationError
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val clean = info.normalized().copy(storeId = store.id, updatedAtMs = nowMs)
+        val prev = _activeStorePaymentInfo.value
+        _activeStorePaymentInfo.value = clean
+        viewModelScope.launch {
+            runCatching { userPrefsStore.saveStorePaymentInfo(store.id, clean) }
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveStorePaymentInfo(store.id, clean)
+                if (res.isFailure) {
+                    _activeStorePaymentInfo.value = prev
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudieron guardar los datos de cobro."
+                } else {
+                    _actionFeedback.value = "Datos de cobro guardados para todo el equipo."
+                }
+            }
+        } else {
+            _actionFeedback.value = "Datos de cobro guardados en este dispositivo."
+        }
+        return true
+    }
+
+    // ==================== C. VALES DE REGALO ====================
+
+    fun clearValidatedGiftCard() {
+        _validatedGiftCardCheck.value = null
+    }
+
+    fun validateGiftCardForSale(rawCode: String, saleTotal: Double) {
+        val user = _sessionUser.value ?: return
+        val store = resolveActiveUnblockedStore() ?: return
+        val code = com.example.data.model.normalizeGiftCardCode(rawCode)
+        if (code.length != com.example.data.model.GIFT_CARD_CODE_LENGTH) {
+            _validatedGiftCardCheck.value = com.example.data.model.GiftCardRedemptionCheck.Invalid(
+                "El código del vale tiene que tener 10 caracteres."
+            )
+            return
+        }
+        if (_isOffline.value && user.isCloudAuthenticated) {
+            _validatedGiftCardCheck.value = com.example.data.model.validateGiftCardRedemption(
+                card = null,
+                saleTotal = saleTotal,
+                isOnline = false
+            )
+            return
+        }
+        if (!user.isCloudAuthenticated) {
+            val localCard = _giftCards.value.firstOrNull {
+                it.storeId == store.id && it.code.equals(code, ignoreCase = true)
+            }
+            _validatedGiftCardCheck.value = com.example.data.model.validateGiftCardRedemption(
+                card = localCard,
+                saleTotal = saleTotal,
+                isOnline = !_isOffline.value
+            )
+            return
+        }
+        _isValidatingGiftCard.value = true
+        viewModelScope.launch {
+            val res = cloudRepo.fetchGiftCardOnline(store.id, code)
+            _isValidatingGiftCard.value = false
+            if (res.isFailure) {
+                _validatedGiftCardCheck.value = com.example.data.model.GiftCardRedemptionCheck.Invalid(
+                    res.exceptionOrNull()?.message ?: "Necesitás conexión para verificar el vale."
+                )
+            } else {
+                _validatedGiftCardCheck.value = com.example.data.model.validateGiftCardRedemption(
+                    card = res.getOrNull(),
+                    saleTotal = saleTotal,
+                    isOnline = true
+                )
+            }
+        }
+    }
+
+    fun sellGiftCard(
+        amount: Double,
+        expiresAtMs: Long,
+        buyerName: String,
+        recipientName: String,
+        paymentMethod: SalePaymentMethod
+    ): com.example.data.model.GiftCardRecord? {
+        val user = _sessionUser.value ?: return null
+        val store = resolveActiveUnblockedStore() ?: return null
+        val cleanAmount = com.example.data.model.roundMoney(amount)
+        if (cleanAmount <= 0.01) {
+            _actionFeedback.value = "El monto del vale tiene que ser mayor a $0."
+            return null
+        }
+        val seller = resolveActiveSellerMember(store.id) ?: return null
+        val nowMs = System.currentTimeMillis()
+        val existingCodes = _giftCards.value.map { it.code }.toSet()
+        var code = com.example.data.model.generateGiftCardCode()
+        var guard = 0
+        while (code in existingCodes && guard < 10) {
+            code = com.example.data.model.generateGiftCardCode()
+            guard++
+        }
+        val originSaleId = "sale_gc_${UUID.randomUUID().toString().take(8)}"
+        val safeExpiry = if (expiresAtMs > nowMs) expiresAtMs else com.example.data.model.defaultGiftCardExpiryMs(nowMs)
+        val card = com.example.data.model.GiftCardRecord(
+            code = code,
+            storeId = store.id,
+            amount = cleanAmount,
+            balance = cleanAmount,
+            expiresAtMs = safeExpiry,
+            statusRaw = com.example.data.model.GiftCardStatus.ACTIVE.name,
+            originSaleId = originSaleId,
+            buyerName = buyerName.trim().take(80),
+            recipientName = recipientName.trim().take(80),
+            createdByUid = user.uid,
+            createdByEmail = user.email.trim().lowercase(),
+            createdByName = user.displayName.trim().take(60),
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        )
+        val originSale = KazitaSale(
+            id = originSaleId,
+            storeId = store.id,
+            sellerId = seller.id,
+            sellerEmail = seller.email.ifBlank { user.email }.trim().lowercase(),
+            sellerName = sanitizeMemberDisplayName(seller.name, fallback = "Equipo"),
+            itemsSummary = "Vale de regalo $code",
+            lineItems = emptyList(),
+            totalAmount = cleanAmount,
+            paymentMethodRaw = if (paymentMethod == SalePaymentMethod.VALE) SalePaymentMethod.EFECTIVO.name else paymentMethod.name,
+            paymentStatusRaw = SalePaymentStatus.PAGADA.name,
+            amountPaid = cleanAmount,
+            balancePending = 0.0,
+            clientName = buyerName.trim().take(80),
+            sellerProfitEarned = 0.0,
+            source = com.example.data.model.GIFT_CARD_SALE_SOURCE,
+            sourceRef = code,
+            giftCardCode = code,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        )
+
+        val prevCards = _giftCards.value
+        val prevSales = _sales.value
+        _giftCards.value = listOf(card) + prevCards
+        _sales.value = listOf(originSale) + prevSales
+        persistLocal()
+        viewModelScope.launch {
+            runCatching { userPrefsStore.saveGiftCards(store.id, _giftCards.value.filter { it.storeId == store.id }) }
+        }
+        _actionFeedback.value = "Vale $code creado por ${formatCurrency(cleanAmount)}."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.createGiftCardWithSaleBatch(store.id, card, originSale)
+                if (res.isFailure) {
+                    _giftCards.value = prevCards
+                    _sales.value = prevSales
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo guardar el vale de regalo."
+                }
+            }
+        }
+        return card
+    }
+
+    fun voidGiftCard(code: String, reason: String = ""): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueño o admin pueden anular un vale."
+            return false
+        }
+        val cleanCode = com.example.data.model.normalizeGiftCardCode(code)
+        val prev = _giftCards.value
+        val target = prev.firstOrNull { it.storeId == store.id && it.code == cleanCode } ?: return false
+        if (target.rawStatus == com.example.data.model.GiftCardStatus.VOIDED) return false
+        val nowMs = System.currentTimeMillis()
+        val updatedList = prev.map { c ->
+            if (c.storeId == store.id && c.code == cleanCode) {
+                c.copy(
+                    statusRaw = com.example.data.model.GiftCardStatus.VOIDED.name,
+                    voidedAtMs = nowMs,
+                    voidedBy = user.email.trim().lowercase(),
+                    voidReason = reason.trim().take(160),
+                    updatedAtMs = nowMs
+                )
+            } else c
+        }
+        _giftCards.value = updatedList
+        viewModelScope.launch {
+            runCatching { userPrefsStore.saveGiftCards(store.id, updatedList.filter { it.storeId == store.id }) }
+        }
+        _actionFeedback.value = "Vale $cleanCode anulado."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.voidGiftCard(store.id, cleanCode, user.email, reason)
+                if (res.isFailure) {
+                    _giftCards.value = prev
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudo anular el vale."
+                }
+            }
+        }
+        return true
+    }
+
     fun changeStoreCodeBySuperuser(storeId: String, newCodeRaw: String): Boolean {
         val user = _sessionUser.value ?: return false
         if (user.role != KazitaRole.SUPERUSER) {
@@ -6242,7 +6571,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         preOrderDepositAmount: Double = 0.0,
         commission: SellerCommission? = null,
         offer: ProductOffer? = null,
-        description: String = ""
+        description: String = "",
+        photoVersion: String = "",
+        galleryPhotos: List<String> = emptyList()
     ): Boolean {
         val user = _sessionUser.value ?: return false
         val store = resolveActiveUnblockedStore() ?: return false
@@ -6281,13 +6612,34 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             val check = KazitaProduct(salePrice = salePrice, offer = cand).resolveEffectivePrice()
             if (check.hasActiveOffer) cand else null
         }
+        val cleanGallery = galleryPhotos
+            .map { it.trim().take(600) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(3)
+        val cleanPhotoUrl = cleanGallery.firstOrNull() ?: photoUrl.trim().take(600)
+        val resolvedGallery = if (cleanGallery.isNotEmpty()) {
+            cleanGallery
+        } else if (cleanPhotoUrl.isNotEmpty()) {
+            listOf(cleanPhotoUrl)
+        } else {
+            emptyList()
+        }
+        val cleanPhotoVersion = when {
+            photoVersion.isNotBlank() -> photoVersion.trim().take(24)
+            existingProd != null && existingProd.photoUrl == cleanPhotoUrl -> existingProd.photoVersion.trim().take(24)
+            cleanPhotoUrl.isNotBlank() -> com.example.data.model.PhotoEditorMath.computePhotoVersion("$cleanPhotoUrl|${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8))
+            else -> ""
+        }
         val updatedProd = KazitaProduct(
             id = prodId,
             storeId = store.id,
             name = cleanName,
             category = category.trim().ifBlank { "General" },
             description = description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
-            photoUrl = photoUrl.trim().take(600),
+            photoUrl = cleanPhotoUrl,
+            photoVersion = cleanPhotoVersion,
+            galleryPhotos = resolvedGallery,
             detectedColors = cleanColors,
             stock = safeStock,
             minStock = safeMinStock,
@@ -6661,6 +7013,95 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "La oferta no pudo aplicarse porque superaría el precio normal de los productos elegidos."
         }
         return updatedCount
+    }
+
+    fun applyProductPhotoBatchUpdate(updates: Map<String, Pair<String, String>>): Int {
+        val user = _sessionUser.value ?: return 0
+        val store = resolveActiveUnblockedStore() ?: return 0
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden editar fotos de productos."
+            return 0
+        }
+        if (updates.isEmpty()) return 0
+        val nowMs = System.currentTimeMillis()
+        val updatedProducts = mutableListOf<KazitaProduct>()
+        _products.value = _products.value.map { prod ->
+            val edit = updates[prod.id]
+            if (edit != null && prod.storeId == store.id && !prod.deleted) {
+                val newCover = edit.first.trim().take(600)
+                val newVersion = edit.second.trim().take(24)
+                val prevGallery = com.example.data.model.PhotoEditorMath.resolveGalleryList(prod.photoUrl, prod.galleryPhotos)
+                val nextGallery = if (prevGallery.isEmpty()) {
+                    listOf(newCover)
+                } else {
+                    (listOf(newCover) + prevGallery.drop(1)).distinct().take(3)
+                }
+                val updated = prod.copy(
+                    photoUrl = newCover,
+                    photoVersion = newVersion,
+                    galleryPhotos = nextGallery,
+                    updatedAtMs = nowMs
+                )
+                updatedProducts.add(updated)
+                updated
+            } else {
+                prod
+            }
+        }
+        if (updatedProducts.isEmpty()) return 0
+        persistLocal()
+        _actionFeedback.value = getApplication<Application>().getString(R.string.batch_photo_done_count, updatedProducts.size)
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                updatedProducts.forEach { upd ->
+                    cloudRepo.saveProduct(store.id, upd, isNew = false)
+                }
+            }
+        }
+        return updatedProducts.size
+    }
+
+    fun applySingleProductPhotoRevert(
+        productId: String,
+        restoredUrl: String,
+        restoredVersion: String
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) return false
+        val cleanUrl = restoredUrl.trim().take(600)
+        val cleanVersion = restoredVersion.trim().take(24)
+        val nowMs = System.currentTimeMillis()
+        var targetUpdated: KazitaProduct? = null
+        _products.value = _products.value.map { prod ->
+            if (prod.id == productId && prod.storeId == store.id && !prod.deleted) {
+                val prevGallery = com.example.data.model.PhotoEditorMath.resolveGalleryList(prod.photoUrl, prod.galleryPhotos)
+                val nextGallery = if (prevGallery.isEmpty()) {
+                    listOf(cleanUrl)
+                } else {
+                    (listOf(cleanUrl) + prevGallery.drop(1)).distinct().take(3)
+                }
+                val updated = prod.copy(
+                    photoUrl = cleanUrl,
+                    photoVersion = cleanVersion,
+                    galleryPhotos = nextGallery,
+                    updatedAtMs = nowMs
+                )
+                targetUpdated = updated
+                updated
+            } else {
+                prod
+            }
+        }
+        val upd = targetUpdated ?: return false
+        persistLocal()
+        _actionFeedback.value = getApplication<Application>().getString(R.string.photo_editor_restored_original)
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                cloudRepo.saveProduct(store.id, upd, isNew = false)
+            }
+        }
+        return true
     }
 
     fun bulkDeleteProducts(productIds: List<String>): Int {
@@ -7347,10 +7788,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         clientId: String? = null,
         discountCodeInput: String = "",
         source: String = "",
-        sourceRef: String = ""
+        sourceRef: String = "",
+        giftCardCode: String = "",
+        giftCardAppliedAmount: Double = 0.0
     ): Boolean {
         val store = resolveActiveUnblockedStore() ?: return false
         val user = _sessionUser.value ?: return false
+        val cleanGiftCode = com.example.data.model.normalizeGiftCardCode(giftCardCode)
+        val cleanGiftAmt = if (cleanGiftCode.isNotBlank()) com.example.data.model.roundMoney(giftCardAppliedAmount.coerceAtLeast(0.0)) else 0.0
+        if (cleanGiftCode.isNotBlank() && cleanGiftAmt > 0.01 && _isOffline.value && user.isCloudAuthenticated) {
+            _actionFeedback.value = "Necesitás conexión a internet para canjear un vale de regalo."
+            return false
+        }
         if (cartLines.isEmpty()) {
             _actionFeedback.value = "Agrega al menos un producto para confirmar la venta."
             return false
@@ -7458,8 +7907,40 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             commissionTotal = sellerProfit,
             hasCommissionSnapshot = true,
             createdAtMs = now,
-            updatedAtMs = now
+            updatedAtMs = now,
+            giftCardCode = cleanGiftCode,
+            giftCardAppliedAmount = cleanGiftAmt
         )
+        if (cleanGiftCode.isNotBlank() && cleanGiftAmt > 0.01) {
+            val redemptionId = "red_${UUID.randomUUID().toString().take(8)}"
+            _giftCards.value = _giftCards.value.map { c ->
+                if (c.storeId == store.id && c.code == cleanGiftCode) {
+                    val rem = com.example.data.model.roundMoney((c.balance - cleanGiftAmt).coerceAtLeast(0.0))
+                    c.copy(
+                        balance = rem,
+                        statusRaw = if (rem <= 0.01) com.example.data.model.GiftCardStatus.USED.name else com.example.data.model.GiftCardStatus.ACTIVE.name,
+                        updatedAtMs = now
+                    )
+                } else c
+            }
+            if (user.isCloudAuthenticated) {
+                viewModelScope.launch {
+                    cloudRepo.redeemGiftCardAtomically(
+                        storeId = store.id,
+                        code = cleanGiftCode,
+                        saleId = sale.id,
+                        amount = cleanGiftAmt,
+                        redemptionId = redemptionId,
+                        userUid = user.uid,
+                        userEmail = user.email,
+                        userName = user.displayName
+                    ).onFailure { err ->
+                        _actionFeedback.value = err.message ?: "No se pudo descontar el saldo del vale."
+                    }
+                }
+            }
+            _validatedGiftCardCheck.value = null
+        }
 
         _products.value = updatedProducts
         updatedProducts.forEach { upd ->
@@ -9769,6 +10250,32 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             recordedByUid = user.uid,
             recordedByEmail = user.email,
             recordedByName = user.displayName.trim().take(60),
+            giftCardRefundCode = if (calc.giftCardRefundAmount > 0.01) {
+                val gcCode = com.example.data.model.generateGiftCardCode()
+                val refundCard = com.example.data.model.GiftCardRecord(
+                    code = gcCode,
+                    storeId = store.id,
+                    amount = com.example.data.model.roundMoney(calc.giftCardRefundAmount),
+                    balance = com.example.data.model.roundMoney(calc.giftCardRefundAmount),
+                    expiresAtMs = com.example.data.model.defaultGiftCardExpiryMs(nowMs),
+                    statusRaw = com.example.data.model.GiftCardStatus.ACTIVE.name,
+                    originSaleId = sale.id,
+                    buyerName = sale.clientName.trim().take(80),
+                    recipientName = sale.clientName.trim().take(80),
+                    createdByUid = user.uid,
+                    createdByEmail = user.email.trim().lowercase(),
+                    createdByName = user.displayName.trim().take(60),
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs
+                )
+                _giftCards.value = listOf(refundCard) + _giftCards.value
+                if (user.isCloudAuthenticated) {
+                    viewModelScope.launch {
+                        cloudRepo.createGiftCardForReturn(store.id, refundCard)
+                    }
+                }
+                gcCode
+            } else "",
             createdAtMs = nowMs
         )
 

@@ -3490,9 +3490,9 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         ).presentation
         assertNotNull(latestOwnerRes)
-        assertTrue(latestOwnerRes!!.entries.any { it.title == "Tu logo, a tu manera" })
-        assertTrue(latestOwnerRes.entries.any { it.title == "Papelera de recuperación" })
-        assertTrue(latestOwnerRes.entries.any { it.title == "Fotos en el catálogo" })
+        assertTrue(latestOwnerRes!!.entries.any { it.title == "Editor de fotos" })
+        assertTrue(latestOwnerRes.entries.any { it.title == "Vales de regalo" })
+        assertTrue(latestOwnerRes.entries.any { it.title == "Cobro rápido" })
 
         val latestSellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3503,8 +3503,10 @@ class KazitaAppTest {
             role = KazitaRole.SELLER
         ).presentation
         assertNotNull(latestSellerRes)
-        assertTrue(latestSellerRes!!.entries.any { it.title == "Lista de espera" })
-        assertFalse(latestSellerRes.entries.any { it.title == "Papelera de recuperación" })
+        assertFalse(latestSellerRes!!.entries.any { it.title == "Editor de fotos" })
+        assertTrue(latestSellerRes.entries.any { it.title == "Vales de regalo" })
+        assertTrue(latestSellerRes.entries.any { it.title == "Cuotas" })
+        assertFalse(latestSellerRes.entries.any { it.title == "Cobro rápido" })
 
         val sellerRes = evaluateWhatsNewPresentation(
             versions = versions,
@@ -3515,10 +3517,11 @@ class KazitaAppTest {
             role = KazitaRole.SELLER
         ).presentation
         assertNotNull(sellerRes)
-        assertEquals(listOf("Lista de espera", "Publicaciones en collage"), sellerRes!!.entries.map { it.title })
+        assertEquals(listOf("Vales de regalo", "Cuotas", "Lista de espera"), sellerRes!!.entries.map { it.title })
 
+        val release4Versions = versions.filter { it.releaseSeq <= 4 }
         val superuserRes = evaluateWhatsNewPresentation(
-            versions = versions,
+            versions = release4Versions,
             installedVersionCode = BuildConfig.VERSION_CODE,
             installedVersionName = BuildConfig.VERSION_NAME,
             lastSeenReleaseSeq = 3,
@@ -3722,9 +3725,9 @@ class KazitaAppTest {
             role = KazitaRole.OWNER
         )
         assertNotNull(directPreview)
-        assertTrue(directPreview!!.entries.any { it.title == "Tu logo, a tu manera" })
-        assertTrue(directPreview.entries.any { it.title == "Papelera de recuperación" })
-        assertTrue(directPreview.entries.any { it.title == "Fotos en el catálogo" })
+        assertTrue(directPreview!!.entries.any { it.title == "Editor de fotos" })
+        assertTrue(directPreview.entries.any { it.title == "Vales de regalo" })
+        assertTrue(directPreview.entries.any { it.title == "Cobro rápido" })
 
         val legacyPreview = buildWhatsNewPreviewPresentation(
             versions = versions.filter { it.releaseSeq <= 3 },

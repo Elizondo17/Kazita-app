@@ -28,18 +28,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -94,6 +99,7 @@ import com.example.data.model.ImportRowAction
 import com.example.data.model.ImportRowSeverity
 import com.example.data.model.KazitaProduct
 import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
+import com.example.data.model.PhotoEditorMath
 import com.example.data.model.ProductImportField
 import com.example.data.model.ProductImportMode
 import com.example.data.model.ProductImportRowPreview
@@ -113,15 +119,18 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.LocalKazitaBrand
 import com.example.ui.theme.StockAmber
 import com.example.util.ProductColorDetector
+import com.example.util.ProductPhotoEngine
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProductEditorDialog(
     initial: KazitaProduct?,
     callerIsOwner: Boolean,
+    storeId: String = "",
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -138,7 +147,9 @@ fun ProductEditorDialog(
         preOrderDepositAmount: Double,
         commission: SellerCommission,
         offer: ProductOffer?,
-        description: String
+        description: String,
+        photoVersion: String,
+        galleryPhotos: List<String>
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -169,7 +180,21 @@ fun ProductEditorDialog(
             if (raw <= 0.0) "" else if (raw % 1.0 == 0.0) raw.toInt().toString() else raw.toString()
         )
     }
-    var photoUrl by rememberSaveable(initial?.id) { mutableStateOf(initial?.photoUrl ?: "") }
+    val tempDraftId = rememberSaveable(initial?.id) { initial?.id ?: "draft_${UUID.randomUUID().toString().take(8)}" }
+    val resolvedStoreId = storeId.ifBlank { initial?.storeId.orEmpty() }
+    var galleryPhotos by rememberSaveable(initial?.id) {
+        mutableStateOf(PhotoEditorMath.resolveGalleryList(initial?.photoUrl.orEmpty(), initial?.galleryPhotos.orEmpty()))
+    }
+    var photoUrl by rememberSaveable(initial?.id) {
+        mutableStateOf(galleryPhotos.firstOrNull() ?: initial?.photoUrl.orEmpty())
+    }
+    var photoVersion by rememberSaveable(initial?.id) { mutableStateOf(initial?.photoVersion.orEmpty()) }
+    var showPhotoTipsDialog by remember { mutableStateOf(false) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf("") }
+    var editorTargetUri by remember { mutableStateOf<String?>(null) }
+    var editorTargetSlot by remember { mutableIntStateOf(0) }
+    var editorFromNewPick by remember { mutableStateOf(false) }
+    var lowSpaceWarning by remember { mutableStateOf(false) }
     var detectedColors by rememberSaveable(initial?.id) { mutableStateOf(initial?.detectedColors ?: emptyList()) }
     var customColorInput by rememberSaveable(initial?.id) { mutableStateOf("") }
     var visible by rememberSaveable(initial?.id) { mutableStateOf(initial?.visible ?: true) }
@@ -189,6 +214,39 @@ fun ProductEditorDialog(
         mutableStateOf<Int?>(if ((initial?.offer?.endsAtMs ?: 0L) == 0L) 0 else null)
     }
 
+    fun photoKeyForSlot(slot: Int): String = if (slot == 0) tempDraftId else "${tempDraftId}_g$slot"
+
+    fun applyPhotoToSlot(slot: Int, newUri: String, newVersion: String? = null) {
+        val clean = newUri.trim()
+        if (clean.isEmpty()) return
+        val nextGallery = if (galleryPhotos.isEmpty()) {
+            listOf(clean)
+        } else if (slot in galleryPhotos.indices) {
+            galleryPhotos.toMutableList().also { it[slot] = clean }.distinct().take(3)
+        } else if (galleryPhotos.size < 3) {
+            (galleryPhotos + clean).distinct().take(3)
+        } else {
+            galleryPhotos.toMutableList().also { it[2] = clean }.distinct().take(3)
+        }
+        galleryPhotos = nextGallery
+        photoUrl = nextGallery.firstOrNull().orEmpty()
+        if (slot == 0 || nextGallery.size == 1) {
+            photoVersion = newVersion?.takeIf { it.isNotBlank() }
+                ?: PhotoEditorMath.computePhotoVersion("$photoUrl|${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8))
+            val auto = ProductColorDetector.detectFromUriSync(context, photoUrl)
+            if (auto.isNotEmpty()) {
+                detectedColors = auto
+            }
+        }
+    }
+
+    fun openEditorForNewPhoto(uriString: String) {
+        val slot = if (galleryPhotos.size < 3) galleryPhotos.size else 2
+        editorTargetSlot = slot
+        editorTargetUri = uriString
+        editorFromNewPick = true
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -199,12 +257,24 @@ fun ProductEditorDialog(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            val picked = uri.toString()
-            photoUrl = picked
-            val auto = ProductColorDetector.detectFromUriSync(context, picked)
-            if (auto.isNotEmpty()) {
-                detectedColors = auto
-            }
+            openEditorForNewPhoto(uri.toString())
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val captured = pendingCameraUriString
+        if (success && captured.isNotBlank()) {
+            openEditorForNewPhoto(captured)
+        }
+    }
+
+    fun launchCameraCapture() {
+        val uri = ProductPhotoEngine.createCameraCaptureUri(context)
+        if (uri != null) {
+            pendingCameraUriString = uri.toString()
+            cameraLauncher.launch(uri)
         }
     }
 
@@ -250,6 +320,8 @@ fun ProductEditorDialog(
                     } else {
                         builtCommission.value.coerceAtLeast(0.0)
                     }
+                    val finalGallery = PhotoEditorMath.resolveGalleryList(photoUrl, galleryPhotos)
+                    val finalCover = finalGallery.firstOrNull() ?: photoUrl.trim()
                     onSave(
                         name,
                         category,
@@ -258,14 +330,16 @@ fun ProductEditorDialog(
                         currentSalePrice,
                         safeUnitCost,
                         resolvedFixedProfit,
-                        photoUrl,
+                        finalCover,
                         detectedColors,
                         visible,
                         allowPreOrder,
                         preOrderDepositText.toDoubleOrNull() ?: 0.0,
                         builtCommission,
                         if (offerEnabled) builtOfferCandidate else null,
-                        description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS)
+                        description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
+                        photoVersion,
+                        finalGallery
                     )
                 },
                 enabled = isOfferValidOrDisabled,
@@ -282,13 +356,24 @@ fun ProductEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ProductThumbnailBox(
-                        photoUrl = photoUrl,
-                        productName = name.ifBlank { "Producto" },
-                        category = category,
-                        size = 64.dp,
-                        dimmed = liveStock <= 0
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = photoUrl.isNotBlank()) {
+                                editorTargetSlot = 0
+                                editorTargetUri = photoUrl
+                                editorFromNewPick = false
+                            }
+                            .testTag("product_cover_photo_preview")
+                    ) {
+                        ProductThumbnailBox(
+                            photoUrl = photoUrl,
+                            productName = name.ifBlank { "Producto" },
+                            category = category,
+                            size = 76.dp,
+                            dimmed = liveStock <= 0
+                        )
+                    }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (initial != null || liveStock <= liveMinStock) {
                             StockBadgeChip(
@@ -298,59 +383,296 @@ fun ProductEditorDialog(
                                 allowPreOrderWithoutStock = allowPreOrder
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("product_pick_photo_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Elegir Foto", color = brand.primaryContent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        if (photoUrl.isNotBlank()) {
                             OutlinedButton(
                                 onClick = {
-                                    detectingColors = true
-                                    scope.launch {
-                                        val colors = ProductColorDetector.detectColorsFromUrlOrUri(context, photoUrl)
-                                        if (colors.isNotEmpty()) {
-                                            detectedColors = colors
-                                        }
-                                        detectingColors = false
+                                    if (ProductPhotoEngine.shouldShowPhotoTips(context)) {
+                                        showPhotoTipsDialog = true
+                                    } else {
+                                        launchCameraCapture()
                                     }
                                 },
-                                enabled = !detectingColors,
-                                border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.6f)),
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 44.dp)
-                                    .testTag("product_detect_colors_button")
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("product_take_photo_button")
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.accent, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = if (detectingColors) "Analizando..." else "Detectar colores",
-                                    color = brand.accent,
+                                    text = stringResource(R.string.photo_editor_take_photo_button),
+                                    color = brand.primaryContent,
                                     fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("product_pick_photo_button")
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.photo_editor_pick_photo_button),
+                                    color = brand.primaryContent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (photoUrl.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editorTargetSlot = 0
+                                        editorTargetUri = photoUrl
+                                        editorFromNewPick = false
+                                    },
+                                    border = BorderStroke(1.dp, brand.accent.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("product_edit_photo_button")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = brand.accent, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.photo_editor_edit_button),
+                                        color = brand.accent,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        detectingColors = true
+                                        scope.launch {
+                                            val colors = ProductColorDetector.detectColorsFromUrlOrUri(context, photoUrl)
+                                            if (colors.isNotEmpty()) {
+                                                detectedColors = colors
+                                            }
+                                            detectingColors = false
+                                        }
+                                    },
+                                    enabled = !detectingColors,
+                                    border = BorderStroke(1.dp, brand.border),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("product_detect_colors_button")
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (detectingColors) "Analizando..." else "Colores",
+                                        color = brand.primaryContent,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (lowSpaceWarning) {
+                    Surface(
+                        color = StockAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StockAmber.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = StockAmber, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.photo_editor_low_space_warning),
+                                color = brand.textPrimary,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (galleryPhotos.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.photo_editor_gallery_label, galleryPhotos.size),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            galleryPhotos.forEachIndexed { idx, uri ->
+                                Surface(
+                                    color = brand.surfaceVariant,
+                                    border = BorderStroke(
+                                        width = if (idx == 0) 2.dp else 1.dp,
+                                        color = if (idx == 0) brand.accent else brand.border
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    editorTargetSlot = idx
+                                                    editorTargetUri = uri
+                                                    editorFromNewPick = false
+                                                }
+                                        ) {
+                                            ProductThumbnailBox(
+                                                photoUrl = uri,
+                                                productName = name.ifBlank { "Foto ${idx + 1}" },
+                                                category = category,
+                                                size = 56.dp
+                                            )
+                                        }
+                                        if (idx == 0) {
+                                            Text(
+                                                text = stringResource(R.string.photo_editor_gallery_cover),
+                                                color = brand.accent,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        } else {
+                                            TextButton(
+                                                onClick = {
+                                                    val next = PhotoEditorMath.setCoverPhoto(galleryPhotos, idx)
+                                                    galleryPhotos = next
+                                                    photoUrl = next.firstOrNull().orEmpty()
+                                                    photoVersion = PhotoEditorMath.computePhotoVersion("$photoUrl|${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8))
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Icon(Icons.Default.Star, contentDescription = stringResource(R.string.photo_editor_gallery_make_cover), tint = brand.primaryContent, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceEvenly
+                                        ) {
+                                            if (idx > 0) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val next = PhotoEditorMath.reorderGallery(galleryPhotos, idx, idx - 1)
+                                                        galleryPhotos = next
+                                                        photoUrl = next.firstOrNull().orEmpty()
+                                                    },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                                        contentDescription = stringResource(R.string.photo_editor_gallery_move_left),
+                                                        tint = brand.textSecondary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (idx < galleryPhotos.lastIndex) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val next = PhotoEditorMath.reorderGallery(galleryPhotos, idx, idx + 1)
+                                                        galleryPhotos = next
+                                                        photoUrl = next.firstOrNull().orEmpty()
+                                                    },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.ArrowForward,
+                                                        contentDescription = stringResource(R.string.photo_editor_gallery_move_right),
+                                                        tint = brand.textSecondary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    val next = galleryPhotos.filterIndexed { i, _ -> i != idx }
+                                                    galleryPhotos = next
+                                                    photoUrl = next.firstOrNull().orEmpty()
+                                                    photoVersion = if (photoUrl.isNotBlank()) {
+                                                        PhotoEditorMath.computePhotoVersion("$photoUrl|${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8))
+                                                    } else ""
+                                                },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.DeleteOutline,
+                                                    contentDescription = stringResource(R.string.photo_editor_gallery_delete),
+                                                    tint = brand.errorRed,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (galleryPhotos.size < 3) {
+                            Text(
+                                text = stringResource(R.string.photo_editor_gallery_add_hint),
+                                color = brand.textMuted,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                 }
 
                 OutlinedTextField(
                     value = photoUrl,
-                    onValueChange = { photoUrl = it },
+                    onValueChange = { typed ->
+                        photoUrl = typed
+                        val trimmed = typed.trim()
+                        galleryPhotos = if (trimmed.isEmpty()) {
+                            galleryPhotos.drop(1)
+                        } else if (galleryPhotos.isEmpty()) {
+                            listOf(trimmed)
+                        } else {
+                            (listOf(trimmed) + galleryPhotos.drop(1)).distinct().take(3)
+                        }
+                    },
                     label = { Text("URL o foto del producto (opcional)") },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
@@ -873,6 +1195,47 @@ fun ProductEditorDialog(
                         }
                     }
                 }
+    }
+
+    if (showPhotoTipsDialog) {
+        ProductPhotoTipsDialog(
+            onDismiss = { showPhotoTipsDialog = false },
+            onTakePhoto = {
+                showPhotoTipsDialog = false
+                launchCameraCapture()
+            },
+            onPickGallery = {
+                showPhotoTipsDialog = false
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+        )
+    }
+
+    val currentEditorUri = editorTargetUri
+    if (currentEditorUri != null) {
+        ProductPhotoEditorDialog(
+            storeId = resolvedStoreId,
+            photoKey = photoKeyForSlot(editorTargetSlot),
+            sourceUri = currentEditorUri,
+            openedFromNewPick = editorFromNewPick,
+            storeBrandColor = brand.accent,
+            onDismiss = { editorTargetUri = null },
+            onUseAsIs = if (editorFromNewPick) {
+                {
+                    applyPhotoToSlot(editorTargetSlot, currentEditorUri)
+                    editorTargetUri = null
+                }
+            } else null,
+            onSaved = { outcome ->
+                applyPhotoToSlot(editorTargetSlot, outcome.savedUri, outcome.photoVersion)
+                if (outcome.lowSpaceWarning) {
+                    lowSpaceWarning = true
+                }
+                editorTargetUri = null
+            }
+        )
     }
 }
 

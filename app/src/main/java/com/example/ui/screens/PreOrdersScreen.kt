@@ -1329,6 +1329,33 @@ fun PreOrdersScreen(
                     fontSize = 11.5.sp
                 )
             }
+            val clientInstallmentSales = remember(receivableRow) {
+                receivableRow?.unpaidSales?.filter { it.installmentPlan != null }.orEmpty()
+            }
+            if (clientInstallmentSales.isNotEmpty()) {
+                Surface(
+                    color = brand.primary.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Plan de cuotas activo",
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                        clientInstallmentSales.forEach { s ->
+                            val plan = s.installmentPlan!!
+                            Text(
+                                text = "${s.shortReceiptCode()} • ${plan.count} cuotas (${plan.frequency.label}) • Falta ${formatCurrency(s.resolvedBalancePending())}",
+                                color = brand.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
             HorizontalDivider(color = brand.border)
             if (pendingBalance > 0.01 && firstUnpaidSale != null) {
                 FlowRow(

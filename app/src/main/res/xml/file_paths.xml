@@ -24,4 +24,10 @@
     <cache-path
         name="product_imports"
         path="product_imports/" />
+    <cache-path
+        name="camera_captures"
+        path="camera_captures/" />
+    <files-path
+        name="product_photos"
+        path="product_photos/" />
 </paths>

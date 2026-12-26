@@ -941,4 +941,134 @@
     <string name="branding_open_from_other">Logo y marca de agua</string>
     <string name="branding_open_from_other_desc">Personalizá forma, tamaño, posición y limpieza del logo.</string>
     <string name="branding_displaced_notice">Nota: la marca se corrió un poquito para no tapar una etiqueta.</string>
+
+    <!-- A. Plan de cuotas -->
+    <string name="installments_tab_label">Cuotas</string>
+    <string name="installments_convert_button">Pasar a cuotas</string>
+    <string name="installments_dialog_title">Pasar venta a cuotas</string>
+    <string name="installments_dialog_edit_title">Editar plan de cuotas</string>
+    <string name="installments_save_button">Guardar plan</string>
+    <string name="installments_count_label">Cantidad de cuotas</string>
+    <string name="installments_frequency_label">Frecuencia</string>
+    <string name="installments_down_payment_label">Anticipo (opc.)</string>
+    <string name="installments_surcharge_label">Recargo único (opc.)</string>
+    <string name="installments_no_interest_hint">Sin intereses por defecto. La suma de las cuotas siempre coincide con el saldo.</string>
+    <string name="installments_empty_title">Sin cuotas para este filtro</string>
+    <string name="installments_empty_body">Cuando pases una venta a cuotas vas a ver sus vencimientos acá.</string>
+    <string name="installments_remind_whatsapp_short">Recordar</string>
+    <string name="installments_alert_due_today">Cuotas que vencen hoy</string>
+    <string name="installments_alert_overdue">Cuotas atrasadas</string>
+
+    <!-- B. Cobro rápido -->
+    <string name="quick_pay_settings_title">Datos de cobro</string>
+    <string name="quick_pay_settings_subtitle">Alias, CBU/CVU, link de Mercado Pago y QR para mostrar al cliente.</string>
+    <string name="quick_pay_readonly_notice">Solo dueño o admin pueden editar los datos de cobro. Vos podés usarlos al cobrar.</string>
+    <string name="quick_pay_alias_label">Alias</string>
+    <string name="quick_pay_holder_label">Titular</string>
+    <string name="quick_pay_bank_label">Banco o billetera</string>
+    <string name="quick_pay_cbu_label">CBU o CVU</string>
+    <string name="quick_pay_mp_link_label">Enlace de Mercado Pago fijo</string>
+    <string name="quick_pay_qr_image_label">Imagen de QR de cobro</string>
+    <string name="quick_pay_qr_content_desc">Código QR para cobrar</string>
+    <string name="quick_pay_no_keys_hint">No guardamos claves ni tokens de pago. Todo se guarda en tu tienda y también funciona sin conexión con los últimos datos.</string>
+    <string name="quick_pay_show_button">Mostrar para pagar</string>
+    <string name="quick_pay_show_button_short">QR / Alias</string>
+    <string name="quick_pay_mark_paid_button">Ya me pagó</string>
+    <string name="quick_pay_share_whatsapp_button">Compartir por WhatsApp</string>
+    <string name="quick_pay_missing_data_hint">Todavía no cargaste datos de cobro. Configuralos en Ajustes → Datos de cobro.</string>
+
+    <!-- C. Vales de regalo -->
+    <string name="gift_cards_drawer_label">Vales de regalo</string>
+    <string name="gift_cards_screen_title">Vales de regalo</string>
+    <string name="gift_cards_screen_subtitle">Vendé, compartí y controlá el saldo de cada vale.</string>
+    <string name="gift_cards_sell_button">Vender vale de regalo</string>
+    <string name="gift_cards_sell_dialog_title">Nuevo vale de regalo</string>
+    <string name="gift_cards_amount_label">Monto del vale *</string>
+    <string name="gift_cards_code_label">Código del vale</string>
+    <string name="gift_cards_online_required_hint">Requiere conexión a internet para validar y evitar usos duplicados.</string>
+    <string name="gift_cards_empty_title">Todavía no emitiste vales</string>
+    <string name="gift_cards_empty_body">Creá un vale y compartilo en PNG, PDF o por WhatsApp.</string>
+    <string name="gift_cards_closing_note">En el cierre diario los vales vendidos figuran aparte y no se suman como venta de productos.</string>
+    <string name="gift_cards_return_no_cash_hint">Las compras pagadas con vale se devuelven como nuevo vale o saldo a favor, nunca en efectivo.</string>
+    <string name="closing_kpi_gift_cards_sold">Vales vendidos</string>
+
+    <!-- Editor de fotos de productos -->
+    <string name="photo_editor_edit_button">Editar foto</string>
+    <string name="photo_editor_take_photo_button">Sacar foto</string>
+    <string name="photo_editor_pick_photo_button">Elegir foto</string>
+    <string name="photo_editor_gallery_label">Fotos del producto (%1$d/3)</string>
+    <string name="photo_editor_gallery_cover">Portada</string>
+    <string name="photo_editor_gallery_make_cover">Usar como portada</string>
+    <string name="photo_editor_gallery_move_left">Mover a la izquierda</string>
+    <string name="photo_editor_gallery_move_right">Mover a la derecha</string>
+    <string name="photo_editor_gallery_delete">Quitar foto</string>
+    <string name="photo_editor_gallery_add_hint">Podés cargar hasta 3 fotos por producto y elegir cuál va de portada.</string>
+    <string name="photo_editor_save">Guardar</string>
+    <string name="photo_editor_use_as_is">Usar así</string>
+    <string name="photo_editor_close_cd">Cerrar editor</string>
+    <string name="photo_editor_undo_cd">Deshacer</string>
+    <string name="photo_editor_redo_cd">Rehacer</string>
+    <string name="photo_editor_preview_cd">Vista previa de la foto editada</string>
+    <string name="photo_editor_tab_crop">Recortar</string>
+    <string name="photo_editor_tab_color">Color</string>
+    <string name="photo_editor_tab_bg">Fondo</string>
+    <string name="photo_editor_rotate_left">Izq. 90°</string>
+    <string name="photo_editor_rotate_right">Der. 90°</string>
+    <string name="photo_editor_flip_h">Espejo H</string>
+    <string name="photo_editor_flip_v">Espejo V</string>
+    <string name="photo_editor_straighten">Enderezar</string>
+    <string name="photo_editor_enhance">Mejorar</string>
+    <string name="photo_editor_reset_adjustments">Restablecer ajustes</string>
+    <string name="photo_editor_brightness">Brillo</string>
+    <string name="photo_editor_contrast">Contraste</string>
+    <string name="photo_editor_saturation">Saturación</string>
+    <string name="photo_editor_warmth">Calidez</string>
+    <string name="photo_editor_sharpness">Nitidez</string>
+    <string name="photo_editor_compare">Comparar</string>
+    <string name="photo_editor_original_badge">Original</string>
+    <string name="photo_editor_restore_original">Restaurar original</string>
+    <string name="photo_editor_bg_hint">Quitá el fondo sin conexión y elegí un fondo liso para destacar tu producto.</string>
+    <string name="photo_editor_bg_processing">Quitando fondo…</string>
+    <string name="photo_editor_bg_error">No se pudo quitar el fondo en esta foto.</string>
+    <string name="photo_editor_load_error">No se pudo cargar la foto.</string>
+    <string name="photo_editor_save_error">No se pudo guardar la foto editada.</string>
+    <string name="photo_editor_restore_error">No se pudo restaurar la foto original.</string>
+    <string name="photo_editor_low_space_warning">Poco espacio: se guardó solo la foto editada sin copia original.</string>
+    <string name="photo_editor_discard_title">¿Salir sin guardar?</string>
+    <string name="photo_editor_discard_body">Tenés cambios en la foto que todavía no guardaste.</string>
+    <string name="photo_editor_discard_confirm">Descartar</string>
+    <string name="photo_editor_keep_editing">Seguir editando</string>
+
+    <!-- Consejos al sacar foto -->
+    <string name="photo_tips_title">Consejos para mejores fotos</string>
+    <string name="photo_tips_square_guide">Encuadrá el producto dentro del cuadro</string>
+    <string name="photo_tips_bg_title">Fondo liso</string>
+    <string name="photo_tips_bg_body">Usá una pared clara, mesa limpia o tela lisa para que resalte el producto.</string>
+    <string name="photo_tips_light_title">Luz natural</string>
+    <string name="photo_tips_light_body">Sacala cerca de una ventana de día para mostrar los colores reales.</string>
+    <string name="photo_tips_center_title">Producto centrado</string>
+    <string name="photo_tips_center_body">Dejá un poquito de margen alrededor así queda bien al recortar en 1:1 o 4:5.</string>
+    <string name="photo_tips_shadow_title">Sin sombras duras</string>
+    <string name="photo_tips_shadow_body">Evitá el flash directo y las sombras de tu mano sobre la prenda u objeto.</string>
+    <string name="photo_tips_dont_show">No volver a mostrar estos consejos</string>
+    <string name="photo_tips_take_photo">Sacar foto</string>
+    <string name="photo_tips_pick_gallery">Galería</string>
+
+    <!-- Edición en lote en Stock -->
+    <string name="stock_bulk_edit_photos">Editar fotos</string>
+    <string name="batch_photo_title">Editar fotos (%1$d)</string>
+    <string name="batch_photo_empty">Ninguno de los productos seleccionados tiene foto local o cargada.</string>
+    <string name="batch_photo_crop_label">Recorte centrado</string>
+    <string name="batch_photo_enhance_title">Mejorar automáticamente</string>
+    <string name="batch_photo_enhance_desc">Aplica ajuste suave de luz y contraste sin sobreprocesar.</string>
+    <string name="batch_photo_preview_label">Vista previa de ejemplos</string>
+    <string name="batch_photo_progress">Procesando %1$d de %2$d fotos…</string>
+    <string name="batch_photo_done">Listo: %1$d actualizadas (%2$d con error). Volvé a publicar el catálogo para reflejarlas.</string>
+    <string name="batch_photo_revert_section">Revertir a la original</string>
+    <string name="batch_photo_revert_one">Revertir</string>
+    <string name="batch_photo_apply">Aplicar a todas</string>
+    <string name="batch_photo_cancel">Cancelar</string>
+    <string name="batch_photo_close">Cerrar</string>
+    <string name="batch_photo_done_count">%1$d foto(s) actualizadas. Volvé a publicar el catálogo para reflejar los cambios.</string>
+    <string name="photo_editor_restored_original">Foto original restaurada.</string>
 </resources>

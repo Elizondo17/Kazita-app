@@ -528,6 +528,7 @@ data class PublicCatalogSnapshotItem(
     val category: String = "General",
     val description: String = "",
     val photoUrl: String = "",
+    val photoVersion: String = "",
     val photoRef: PublicPhotoRef? = null,
     val lqip: String = "",
     val salePrice: Double = 0.0,
@@ -615,6 +616,8 @@ data class KazitaProduct(
     val category: String = "General",
     val description: String = "",
     val photoUrl: String = "",
+    val photoVersion: String = "",
+    val galleryPhotos: List<String> = emptyList(),
     val detectedColors: List<String> = emptyList(),
     val stock: Int = 0,
     val minStock: Int = 3,
@@ -697,7 +700,8 @@ enum class SalePaymentMethod(val label: String) {
     EFECTIVO("Efectivo"),
     TRANSFERENCIA("Transferencia"),
     TARJETA("Tarjeta"),
-    OTRO("Otro");
+    OTRO("Otro"),
+    VALE("Vale");
 
     companion object {
         fun fromRaw(raw: String?): SalePaymentMethod =
@@ -771,7 +775,10 @@ data class KazitaSale(
     val deletedAtMs: Long = 0L,
     val deletedBy: String = "",
     val effectsReverted: TrashEffectsReverted? = null,
-    val effectsSummary: String = ""
+    val effectsSummary: String = "",
+    val installmentPlan: InstallmentPlan? = null,
+    val giftCardCode: String = "",
+    val giftCardAppliedAmount: Double = 0.0
 ) {
     fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromRaw(paymentMethodRaw)
     fun resolvedReturnStatus(): KazitaReturnStatus = KazitaReturnStatus.fromRaw(returnStatusRaw)
@@ -1687,15 +1694,18 @@ enum class WhatsNewDestination {
     STORE_CARD,
     TRASH,
     BRANDING,
+    INSTALLMENTS,
+    PAYMENT_INFO,
+    GIFT_CARDS,
     SETTINGS,
     SUPERUSER_PANEL;
 
     fun isAllowedFor(role: KazitaRole): Boolean = when (this) {
         NONE -> false
-        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES, STORE_CARD, TRASH, BRANDING -> role.isStoreManager
+        DASHBOARD, DAILY_CLOSING, EXPENSES_CASH, DISCOUNT_CODES, STORE_CARD, TRASH, BRANDING, PAYMENT_INFO -> role.isStoreManager
         SUPERUSER_PANEL -> role == KazitaRole.SUPERUSER
         NEW_SALE, STOCK, CATALOG, PRE_ORDERS, CLIENTS, SOCIAL_POST,
-        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, WAITLIST, SETTINGS -> true
+        ACCOUNTS_RECEIVABLE, CLIENT_REACTIVATION, QR_POSTER, WAITLIST, INSTALLMENTS, GIFT_CARDS, SETTINGS -> true
     }
 
     companion object {
@@ -2102,6 +2112,20 @@ fun buildSaleReceiptWhatsappText(
         sb.append("Pagado: ").append(formatCurrency(paid))
             .append(" • Saldo pendiente: *").append(formatCurrency(pending)).append("*\n")
     }
+    sale.installmentPlan?.let { plan ->
+        val nextItem = evaluateSaleInstallments(sale, emptyList()).firstOrNull { it.status != InstallmentStatus.PAID }
+        sb.append("Plan de cuotas: ").append(plan.count).append(" cuotas (").append(plan.frequency.label).append(")")
+        if (nextItem != null) {
+            sb.append(" • Próxima: #").append(nextItem.item.number)
+                .append(" vence ").append(formatShortDate(nextItem.item.dueAtMs))
+                .append(" (").append(formatCurrency(nextItem.remainingAmount)).append(")")
+        }
+        sb.append("\n")
+    }
+    if (sale.giftCardCode.isNotBlank() && sale.giftCardAppliedAmount > 0.01) {
+        sb.append("Vale ").append(sale.giftCardCode).append(": -")
+            .append(formatCurrency(sale.giftCardAppliedAmount)).append("\n")
+    }
     sb.append("Te atendió: ").append(firstName)
     return sb.toString().trim()
 }
@@ -2257,7 +2281,9 @@ data class DailyClosingSummary(
     val noRotationProducts: List<KazitaProduct>,
     val returnsCount: Int = 0,
     val totalReturns: Double = 0.0,
-    val netSales: Double = totalSold
+    val netSales: Double = totalSold,
+    val giftCardsSoldCount: Int = 0,
+    val giftCardsSoldTotal: Double = 0.0
 )
 
 fun computeDailyClosingSummary(
@@ -2311,16 +2337,36 @@ fun computeDailyClosingSummary(
     )
     val sellerMap = linkedMapOf<String, SellerAccum>()
 
+    var productSalesCount = 0
+    var giftCardsSoldCount = 0
+    var giftCardsSoldTotal = 0.0
+
     periodSales.forEach { sale ->
         val soldAmt = sale.totalAmount.coerceAtLeast(0.0)
         val paidAmt = sale.resolvedAmountPaid()
         val pendingAmt = sale.resolvedBalancePending()
         val method = sale.resolvedPaymentMethod()
+        if (isGiftCardSale(sale)) {
+            giftCardsSoldCount += 1
+            giftCardsSoldTotal += soldAmt
+            if (paidAmt > 0.0) {
+                methodTotals[method] = (methodTotals[method] ?: 0.0) + paidAmt
+            }
+            return@forEach
+        }
+        productSalesCount += 1
         totalSold += soldAmt
         totalCollected += paidAmt
         totalOnCredit += pendingAmt
         totalSellerCommissions += sale.sellerProfitEarned.coerceAtLeast(0.0)
-        if (paidAmt > 0.0) {
+        if (sale.giftCardAppliedAmount > 0.01) {
+            val valePart = minOf(paidAmt, sale.giftCardAppliedAmount)
+            val otherPart = (paidAmt - valePart).coerceAtLeast(0.0)
+            methodTotals[SalePaymentMethod.VALE] = (methodTotals[SalePaymentMethod.VALE] ?: 0.0) + valePart
+            if (otherPart > 0.01) {
+                methodTotals[method] = (methodTotals[method] ?: 0.0) + otherPart
+            }
+        } else if (paidAmt > 0.0) {
             methodTotals[method] = (methodTotals[method] ?: 0.0) + paidAmt
         }
 
@@ -2433,7 +2479,7 @@ fun computeDailyClosingSummary(
         period = period,
         startMs = startMs,
         endMs = endMs,
-        salesCount = periodSales.size,
+        salesCount = productSalesCount,
         totalSold = totalSold,
         totalCollected = totalCollected,
         totalOnCredit = totalOnCredit,
@@ -2469,7 +2515,9 @@ fun computeDailyClosingSummary(
         noRotationProducts = noRotation,
         returnsCount = periodReturns.size,
         totalReturns = totalReturns,
-        netSales = netSales
+        netSales = netSales,
+        giftCardsSoldCount = giftCardsSoldCount,
+        giftCardsSoldTotal = giftCardsSoldTotal
     )
 }
 
@@ -4033,6 +4081,7 @@ fun countUnpublishedCatalogChanges(
                 prod.stock.coerceAtLeast(0) != snapItem.stock ||
                 prod.name.trim().take(80) != snapItem.name.trim() ||
                 prod.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS) != snapItem.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS) ||
+                (prod.photoVersion.isNotBlank() && prod.photoVersion != snapItem.photoVersion) ||
                 prod.allowPreOrderWithoutStock != snapItem.allowPreOrderWithoutStock
         }
     }
@@ -7263,7 +7312,8 @@ enum class KazitaReturnReason(val label: String) {
 enum class KazitaReturnResolution(val label: String) {
     REEMBOLSO("Reembolso"),
     SALDO_A_FAVOR("Saldo a favor"),
-    CAMBIO("Cambio por otro producto");
+    CAMBIO("Cambio por otro producto"),
+    VALE("Nuevo vale de regalo");
 
     companion object {
         fun fromRaw(raw: String?): KazitaReturnResolution =
@@ -7339,6 +7389,7 @@ data class KazitaReturn(
     val recordedByUid: String = "",
     val recordedByEmail: String = "",
     val recordedByName: String = "",
+    val giftCardRefundCode: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
@@ -7455,7 +7506,8 @@ data class SaleReturnOrExchangeCalculation(
     val nextSaleBalancePending: Double,
     val nextSalePaymentStatus: SalePaymentStatus,
     val daysSinceSale: Int,
-    val exceededReturnWindow: Boolean
+    val exceededReturnWindow: Boolean,
+    val giftCardRefundAmount: Double = 0.0
 )
 
 fun computeSaleReturnOrExchange(
@@ -7536,19 +7588,32 @@ fun computeSaleReturnOrExchange(
     } else 0.0
 
     val pendingSaleDebt = sale.resolvedBalancePending().coerceAtLeast(0.0)
+    val paidWithGiftCard = sale.resolvedPaymentMethod() == SalePaymentMethod.VALE ||
+        sale.giftCardAppliedAmount > 0.01
     var receivableReduction = 0.0
     var cashRefund = 0.0
     var storeCredit = 0.0
+    var giftCardRefund = 0.0
     var customerCharge = 0.0
 
     when (resolution) {
         KazitaReturnResolution.REEMBOLSO -> {
             receivableReduction = minOf(pendingSaleDebt, totalReturnedAmount)
-            cashRefund = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
+            val refundPart = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
+            if (paidWithGiftCard) {
+                // Ventas pagadas con vale NO devuelven efectivo: se emite un nuevo vale
+                giftCardRefund = refundPart
+            } else {
+                cashRefund = refundPart
+            }
         }
         KazitaReturnResolution.SALDO_A_FAVOR -> {
             receivableReduction = minOf(pendingSaleDebt, totalReturnedAmount)
             storeCredit = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
+        }
+        KazitaReturnResolution.VALE -> {
+            receivableReduction = minOf(pendingSaleDebt, totalReturnedAmount)
+            giftCardRefund = (totalReturnedAmount - receivableReduction).coerceAtLeast(0.0)
         }
         KazitaReturnResolution.CAMBIO -> {
             val diff = exchangeTotal - totalReturnedAmount
@@ -7557,7 +7622,12 @@ fun computeSaleReturnOrExchange(
             } else {
                 val netCredit = -diff
                 receivableReduction = minOf(pendingSaleDebt, netCredit)
-                cashRefund = (netCredit - receivableReduction).coerceAtLeast(0.0)
+                val refundPart = (netCredit - receivableReduction).coerceAtLeast(0.0)
+                if (paidWithGiftCard) {
+                    giftCardRefund = refundPart
+                } else {
+                    cashRefund = refundPart
+                }
             }
         }
     }
@@ -7598,7 +7668,8 @@ fun computeSaleReturnOrExchange(
         nextSaleBalancePending = nextPending,
         nextSalePaymentStatus = nextPayStatus,
         daysSinceSale = daysSince,
-        exceededReturnWindow = daysSince > safeWindow
+        exceededReturnWindow = daysSince > safeWindow,
+        giftCardRefundAmount = giftCardRefund
     )
 }
 

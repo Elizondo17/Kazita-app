@@ -112,6 +112,10 @@ import com.example.ui.components.KazitaFormDialog
 import com.example.ui.components.PartialPaymentAllocationBanner
 import com.example.ui.components.ProductThumbnailBox
 import com.example.ui.components.ShareReceiptDialog
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.QrCode2
+import com.example.data.model.GiftCardRedemptionCheck
+import com.example.data.model.normalizeGiftCardCode
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.readClipboardOrderText
 import com.example.ui.components.rememberImeSafeListBottomPadding
@@ -205,7 +209,13 @@ fun NewSaleScreen(
     var appliedDiscountCodeStr by rememberSaveable { mutableStateOf("") }
     var discountFeedbackError by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val paymentInfo by viewModel.activeStorePaymentInfo.collectAsState()
+    val validatedGiftCardCheck by viewModel.validatedGiftCardCheck.collectAsState()
+    val isValidatingGiftCard by viewModel.isValidatingGiftCard.collectAsState()
+
     var showCheckoutSheet by rememberSaveable { mutableStateOf(false) }
+    var showQuickPayDialog by remember { mutableStateOf(false) }
+    var giftCardInputText by rememberSaveable { mutableStateOf("") }
     var showClientPickerDialog by remember { mutableStateOf(false) }
     var showInlineClientEditor by remember { mutableStateOf(false) }
     var qtyDialogProduct by remember { mutableStateOf<KazitaProduct?>(null) }
@@ -324,6 +334,13 @@ fun NewSaleScreen(
             partialAmountText.toDoubleOrNull() ?: 0.0
         } else null
         val codeToApply = (appliedDiscountEval as? DiscountEvaluationResult.Applied)?.discountCode?.code.orEmpty()
+        val validGift = validatedGiftCardCheck as? GiftCardRedemptionCheck.Valid
+        val giftCodeToApply = if (selectedPaymentMethod == SalePaymentMethod.VALE && validGift != null) {
+            validGift.card.code
+        } else ""
+        val giftAmtToApply = if (selectedPaymentMethod == SalePaymentMethod.VALE && validGift != null) {
+            minOf(validGift.card.balance, totalAmount)
+        } else 0.0
         if (viewModel.completeSale(
                 cartLines = cartLines,
                 sellerId = selectedSellerId,
@@ -333,7 +350,9 @@ fun NewSaleScreen(
                 clientId = selectedClient?.id,
                 discountCodeInput = codeToApply,
                 source = pendingSaleSource,
-                sourceRef = pendingSaleSourceRef
+                sourceRef = pendingSaleSourceRef,
+                giftCardCode = giftCodeToApply,
+                giftCardAppliedAmount = giftAmtToApply
             )
         ) {
             clearCart()
@@ -344,6 +363,8 @@ fun NewSaleScreen(
             discountInputText = ""
             appliedDiscountCodeStr = ""
             discountFeedbackError = null
+            giftCardInputText = ""
+            viewModel.clearValidatedGiftCard()
             showCheckoutSheet = false
         }
     }
@@ -1223,7 +1244,12 @@ fun NewSaleScreen(
                     SalePaymentMethod.entries.forEach { method ->
                         FilterChip(
                             selected = selectedPaymentMethod == method,
-                            onClick = { selectedPaymentMethod = method },
+                            onClick = {
+                                selectedPaymentMethod = method
+                                if (method != SalePaymentMethod.VALE) {
+                                    viewModel.clearValidatedGiftCard()
+                                }
+                            },
                             label = { Text(method.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
@@ -1232,6 +1258,94 @@ fun NewSaleScreen(
                             modifier = Modifier.testTag("sale_payment_method_${method.name.lowercase()}")
                         )
                     }
+                }
+
+                if (selectedPaymentMethod == SalePaymentMethod.VALE) {
+                    Surface(
+                        color = brand.primary.copy(alpha = 0.07f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = giftCardInputText,
+                                    onValueChange = {
+                                        giftCardInputText = normalizeGiftCardCode(it)
+                                        viewModel.clearValidatedGiftCard()
+                                    },
+                                    label = { Text(stringResource(R.string.gift_cards_code_label)) },
+                                    placeholder = { Text("Ej: 9K4M2P7X8R") },
+                                    leadingIcon = { Icon(Icons.Default.CardGiftcard, contentDescription = null) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bringIntoViewOnFocus()
+                                        .testTag("sale_gift_card_code_input")
+                                )
+                                Button(
+                                    onClick = { viewModel.validateGiftCardForSale(giftCardInputText, totalAmount) },
+                                    enabled = !isValidatingGiftCard && giftCardInputText.length == 10,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("sale_validate_gift_card_button")
+                                ) {
+                                    Text(if (isValidatingGiftCard) "..." else "Validar", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            when (val check = validatedGiftCardCheck) {
+                                is GiftCardRedemptionCheck.Valid -> {
+                                    val applied = minOf(check.card.balance, totalAmount)
+                                    val rest = (check.card.balance - applied).coerceAtLeast(0.0)
+                                    Text(
+                                        text = "✓ Vale válido • Se aplican ${formatCurrency(applied)} • Saldo restante: ${formatCurrency(rest)}",
+                                        color = brand.positiveGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.testTag("sale_gift_card_valid_text")
+                                    )
+                                }
+                                is GiftCardRedemptionCheck.Invalid -> {
+                                    Text(
+                                        text = check.reason,
+                                        color = brand.errorRed,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.testTag("sale_gift_card_error_text")
+                                    )
+                                }
+                                null -> {
+                                    Text(
+                                        text = stringResource(R.string.gift_cards_online_required_hint),
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showQuickPayDialog = true },
+                    border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("sale_show_quick_pay_button")
+                ) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = brand.primaryContent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.quick_pay_show_button),
+                        color = brand.primaryContent,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Text(
@@ -1824,6 +1938,22 @@ fun NewSaleScreen(
                 if (viewModel.addWaitlistEntry(prodId, prodName, custName, custPhone, qty, cliId, note)) {
                     waitlistTargetProduct = null
                 }
+            }
+        )
+    }
+
+    if (showQuickPayDialog) {
+        QuickPayFullscreenDialog(
+            paymentInfo = paymentInfo,
+            storeName = store?.name.orEmpty(),
+            amount = totalAmount,
+            referenceLabel = "Venta (${cartTotalUnits} u.)",
+            clientPhone = selectedClient?.contact.orEmpty(),
+            onDismiss = { showQuickPayDialog = false },
+            onMarkPaid = {
+                selectedPaymentMethod = SalePaymentMethod.TRANSFERENCIA
+                viewModel.clearValidatedGiftCard()
+                showQuickPayDialog = false
             }
         )
     }

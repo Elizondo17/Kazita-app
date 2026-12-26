@@ -2,6 +2,26 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    function hasExactKeys(d, ks) {
+      return d.keys().hasAll(ks) && d.keys().hasOnly(ks);
+    }
+
+    function hasKeysOpt(d, req, opt) {
+      return d.keys().hasAll(req) && d.keys().hasOnly(req.concat(opt));
+    }
+
+    function isNni(v) {
+      return v is int && v >= 0;
+    }
+
+    function isNnn(v) {
+      return v is number && v >= 0;
+    }
+
+    function isPastTs(v) {
+      return v is timestamp && v <= request.time;
+    }
+
     function isSignedIn() {
       return request.auth != null &&
              request.auth.token.email != null &&
@@ -44,29 +64,7 @@ service cloud.firestore {
     }
 
     function isValidStoreSummary(data) {
-      return data.keys().hasAll([
-               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
-               'maxOwners', 'maxAdmins', 'maxSellers',
-               'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
-               'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
-               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
-               'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active',
-               'publicCatalogEnabled',
-               'maxOwners', 'maxAdmins', 'maxSellers',
-               'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount',
-               'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails',
-               'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs',
-               'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount',
-               'logoPresetId', 'customLogoUri', 'paletteId',
-               'primaryColorHex', 'accentColorHex', 'useLogoColors', 'kazitaBrandHidden',
-               'sellersCanRegisterReturns', 'returnWindowDays',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['name', 'storeCode', 'ownerEmail', 'ownerName', 'ownerUid', 'active', 'maxOwners', 'maxAdmins', 'maxSellers', 'currentOwnersCount', 'currentAdminsCount', 'currentSellersCount', 'ownerEmails', 'adminEmails', 'sellerEmails', 'memberEmails', 'expiresAtMs', 'expiryNotice5dSentForMs', 'expiryNotice3dSentForMs', 'logoPresetId', 'customLogoUri', 'paletteId', 'primaryColorHex', 'accentColorHex', 'useLogoColors', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['publicCatalogEnabled', 'blockedReason', 'blockedAtMs', 'blockMessage', 'lastPaymentAtMs', 'lastPaymentAmount', 'kazitaBrandHidden', 'sellersCanRegisterReturns', 'returnWindowDays']) &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
              isValidStoreCode(data.storeCode) &&
              data.ownerEmail is string && data.ownerEmail.size() >= 5 && data.ownerEmail.size() <= 120 &&
@@ -75,24 +73,24 @@ service cloud.firestore {
              data.active is bool &&
              (!('publicCatalogEnabled' in data) || data.publicCatalogEnabled is bool) &&
              data.maxOwners is int && data.maxOwners >= 1 && data.maxOwners <= 20 &&
-             data.maxAdmins is int && data.maxAdmins >= 0 && data.maxAdmins <= 50 &&
-             data.maxSellers is int && data.maxSellers >= 0 && data.maxSellers <= 150 &&
+             isNni(data.maxAdmins) && data.maxAdmins <= 50 &&
+             isNni(data.maxSellers) && data.maxSellers <= 150 &&
              data.currentOwnersCount is int && data.currentOwnersCount >= 1 && data.currentOwnersCount <= data.maxOwners &&
-             data.currentAdminsCount is int && data.currentAdminsCount >= 0 && data.currentAdminsCount <= data.maxAdmins &&
-             data.currentSellersCount is int && data.currentSellersCount >= 0 && data.currentSellersCount <= data.maxSellers &&
+             isNni(data.currentAdminsCount) && data.currentAdminsCount <= data.maxAdmins &&
+             isNni(data.currentSellersCount) && data.currentSellersCount <= data.maxSellers &&
              data.ownerEmails is list && data.ownerEmails.size() >= 1 && data.ownerEmails.size() <= data.maxOwners && data.ownerEmails.size() == data.currentOwnersCount &&
              data.adminEmails is list && data.adminEmails.size() <= data.maxAdmins && data.adminEmails.size() == data.currentAdminsCount &&
              data.sellerEmails is list && data.sellerEmails.size() <= data.maxSellers && data.sellerEmails.size() == data.currentSellersCount &&
              data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 220 &&
              (data.ownerEmail in data.ownerEmails || data.ownerEmail.lower() in data.ownerEmails) &&
-             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
-             data.expiryNotice5dSentForMs is int && data.expiryNotice5dSentForMs >= 0 &&
-             data.expiryNotice3dSentForMs is int && data.expiryNotice3dSentForMs >= 0 &&
+             isNni(data.expiresAtMs) &&
+             isNni(data.expiryNotice5dSentForMs) &&
+             isNni(data.expiryNotice3dSentForMs) &&
              (!('blockedReason' in data) || (data.blockedReason is string && data.blockedReason.size() <= 40)) &&
-             (!('blockedAtMs' in data) || (data.blockedAtMs is int && data.blockedAtMs >= 0)) &&
+             (!('blockedAtMs' in data) || (isNni(data.blockedAtMs))) &&
              (!('blockMessage' in data) || (data.blockMessage is string && data.blockMessage.size() <= 300)) &&
-             (!('lastPaymentAtMs' in data) || (data.lastPaymentAtMs is int && data.lastPaymentAtMs >= 0)) &&
-             (!('lastPaymentAmount' in data) || (data.lastPaymentAmount is number && data.lastPaymentAmount >= 0)) &&
+             (!('lastPaymentAtMs' in data) || (isNni(data.lastPaymentAtMs))) &&
+             (!('lastPaymentAmount' in data) || (isNnn(data.lastPaymentAmount))) &&
              data.logoPresetId is string && data.logoPresetId.size() <= 40 &&
              data.customLogoUri is string && data.customLogoUri.size() <= 500 &&
              data.paletteId is string && data.paletteId.size() <= 40 &&
@@ -102,29 +100,19 @@ service cloud.firestore {
              (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
              (!('sellersCanRegisterReturns' in data) || data.sellersCanRegisterReturns is bool) &&
              (!('returnWindowDays' in data) || (data.returnWindowDays is int && data.returnWindowDays >= 1 && data.returnWindowDays <= 365)) &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidStorePaymentDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'amount', 'paidAtMs', 'days', 'newExpiresAtMs',
-               'note', 'recordedByUid', 'recordedByEmail', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'amount', 'paidAtMs', 'days', 'newExpiresAtMs',
-               'note', 'recordedByUid', 'recordedByEmail', 'createdAt',
-               'receiptNumber', 'storeName', 'ownerName', 'concept',
-               'periodStartMs', 'periodEndMs', 'paymentMethod',
-               'issuerName', 'issuerContact', 'kazitaBrandHidden'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'amount', 'paidAtMs', 'days', 'newExpiresAtMs', 'note', 'recordedByUid', 'recordedByEmail', 'createdAt'], ['receiptNumber', 'storeName', 'ownerName', 'concept', 'periodStartMs', 'periodEndMs', 'paymentMethod', 'issuerName', 'issuerContact', 'kazitaBrandHidden']) &&
              data.storeId is string && data.storeId == storeId &&
-             data.amount is number && data.amount >= 0 &&
-             data.paidAtMs is int && data.paidAtMs >= 0 &&
+             isNnn(data.amount) &&
+             isNni(data.paidAtMs) &&
              data.days is int && data.days >= 1 && data.days <= 3650 &&
-             data.newExpiresAtMs is int && data.newExpiresAtMs >= 0 &&
+             isNni(data.newExpiresAtMs) &&
              data.note is string && data.note.size() <= 300 &&
              data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
              data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
@@ -132,21 +120,20 @@ service cloud.firestore {
              (!('storeName' in data) || isStrMax(data.storeName, 120)) &&
              (!('ownerName' in data) || isStrMax(data.ownerName, 120)) &&
              (!('concept' in data) || isStrMax(data.concept, 120)) &&
-             (!('periodStartMs' in data) || (data.periodStartMs is int && data.periodStartMs >= 0)) &&
-             (!('periodEndMs' in data) || (data.periodEndMs is int && data.periodEndMs >= 0)) &&
+             (!('periodStartMs' in data) || (isNni(data.periodStartMs))) &&
+             (!('periodEndMs' in data) || (isNni(data.periodEndMs))) &&
              (!('paymentMethod' in data) || isStrMax(data.paymentMethod, 60)) &&
              (!('issuerName' in data) || isStrMax(data.issuerName, 120)) &&
              (!('issuerContact' in data) || isStrMax(data.issuerContact, 200)) &&
              (!('kazitaBrandHidden' in data) || data.kazitaBrandHidden is bool) &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isPastTs(data.createdAt);
     }
 
     function isValidStorePrivateDoc(data) {
-      return data.keys().hasAll(['pinCode', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['pinCode', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['pinCode', 'updatedAtMs', 'updatedAt']) &&
              data.pinCode is string && data.pinCode.size() == 4 && data.pinCode.matches('^[0-9]{4}$') &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function storeDoc(storeId) {
@@ -306,10 +293,9 @@ service cloud.firestore {
     }
 
     function validStoreUpdateTimestampWithChanged(changed) {
-      return request.resource.data.updatedAt is timestamp &&
-             request.resource.data.updatedAt <= request.time &&
+      return isPastTs(request.resource.data.updatedAt) &&
              (!('updatedAtMs' in changed) ||
-              (request.resource.data.updatedAtMs is int && request.resource.data.updatedAtMs >= 0));
+              (isNni(request.resource.data.updatedAtMs)));
     }
 
     function isStoreManagerOrSuperOnDoc(prev) {
@@ -458,8 +444,8 @@ service cloud.firestore {
       let maxO = ('maxOwners' in next && next.maxOwners is int) ? next.maxOwners : 20;
       return (!('active' in changed) || next.active is bool) &&
              (!('maxOwners' in changed) || (next.maxOwners is int && next.maxOwners >= 1 && next.maxOwners <= 20)) &&
-             (!('maxAdmins' in changed) || (next.maxAdmins is int && next.maxAdmins >= 0 && next.maxAdmins <= 50)) &&
-             (!('maxSellers' in changed) || (next.maxSellers is int && next.maxSellers >= 0 && next.maxSellers <= 150)) &&
+             (!('maxAdmins' in changed) || (isNni(next.maxAdmins) && next.maxAdmins <= 50)) &&
+             (!('maxSellers' in changed) || (isNni(next.maxSellers) && next.maxSellers <= 150)) &&
              (!('ownerEmail' in changed) || (next.ownerEmail is string && next.ownerEmail.size() >= 5 && next.ownerEmail.size() <= 120 &&
                                               ('ownerEmails' in next) && next.ownerEmails is list &&
                                               emailExactInList(next, 'ownerEmails', next.ownerEmail.lower(), next.ownerEmail))) &&
@@ -468,14 +454,14 @@ service cloud.firestore {
              (!('ownerEmails' in changed) || (next.ownerEmails is list && next.ownerEmails.size() >= 1 && next.ownerEmails.size() <= maxO)) &&
              (!('currentOwnersCount' in changed) || (next.currentOwnersCount is int && next.currentOwnersCount >= 1 && next.currentOwnersCount == next.ownerEmails.size())) &&
              (!('memberEmails' in changed) || (next.memberEmails is list && next.memberEmails.size() >= 1 && next.memberEmails.size() <= 220)) &&
-             (!('expiresAtMs' in changed) || (next.expiresAtMs is int && next.expiresAtMs >= 0)) &&
-             (!('expiryNotice5dSentForMs' in changed) || (next.expiryNotice5dSentForMs is int && next.expiryNotice5dSentForMs >= 0)) &&
-             (!('expiryNotice3dSentForMs' in changed) || (next.expiryNotice3dSentForMs is int && next.expiryNotice3dSentForMs >= 0)) &&
+             (!('expiresAtMs' in changed) || (isNni(next.expiresAtMs))) &&
+             (!('expiryNotice5dSentForMs' in changed) || (isNni(next.expiryNotice5dSentForMs))) &&
+             (!('expiryNotice3dSentForMs' in changed) || (isNni(next.expiryNotice3dSentForMs))) &&
              (!('blockedReason' in changed) || (next.blockedReason is string && next.blockedReason.size() <= 40)) &&
-             (!('blockedAtMs' in changed) || (next.blockedAtMs is int && next.blockedAtMs >= 0)) &&
+             (!('blockedAtMs' in changed) || (isNni(next.blockedAtMs))) &&
              (!('blockMessage' in changed) || (next.blockMessage is string && next.blockMessage.size() <= 300)) &&
-             (!('lastPaymentAtMs' in changed) || (next.lastPaymentAtMs is int && next.lastPaymentAtMs >= 0)) &&
-             (!('lastPaymentAmount' in changed) || (next.lastPaymentAmount is number && next.lastPaymentAmount >= 0)) &&
+             (!('lastPaymentAtMs' in changed) || (isNni(next.lastPaymentAtMs))) &&
+             (!('lastPaymentAmount' in changed) || (isNnn(next.lastPaymentAmount))) &&
              (!('storeCode' in changed) || isValidStoreCode(next.storeCode)) &&
              (!('kazitaBrandHidden' in changed) || next.kazitaBrandHidden is bool);
     }
@@ -514,12 +500,7 @@ service cloud.firestore {
     }
 
     function isValidUserAccessDoc(data, uid) {
-      return data.keys().hasAll(['uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly([
-               'uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active',
-               'lastReadAnnouncementId', 'lastReadAnnouncementAtMs',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['uid', 'email', 'storeId', 'roleRaw', 'memberId', 'active', 'updatedAtMs', 'updatedAt'], ['lastReadAnnouncementId', 'lastReadAnnouncementAtMs']) &&
              data.uid is string && data.uid == uid &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              data.storeId is string && data.storeId.size() <= 100 &&
@@ -527,45 +508,31 @@ service cloud.firestore {
              data.memberId is string && data.memberId.size() <= 100 &&
              data.active is bool &&
              (!('lastReadAnnouncementId' in data) || (data.lastReadAnnouncementId is string && data.lastReadAnnouncementId.size() <= 160)) &&
-             (!('lastReadAnnouncementAtMs' in data) || (data.lastReadAnnouncementAtMs is int && data.lastReadAnnouncementAtMs >= 0)) &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             (!('lastReadAnnouncementAtMs' in data) || (isNni(data.lastReadAnnouncementAtMs))) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidOwnerClaim(data) {
-      return data.keys().hasAll(['email', 'storeId', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['email', 'storeId', 'createdAt', 'updatedAt']) &&
+      return hasExactKeys(data, ['email', 'storeId', 'createdAt', 'updatedAt']) &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              data.storeId is string && isValidId(data.storeId) &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidStoreCodeLookup(data, code) {
-      return data.keys().hasAll(['storeCode', 'storeId', 'storeName', 'ownerEmails', 'active', 'updatedAt']) &&
-             data.keys().hasOnly(['storeCode', 'storeId', 'storeName', 'ownerEmails', 'active', 'updatedAt']) &&
+      return hasExactKeys(data, ['storeCode', 'storeId', 'storeName', 'ownerEmails', 'active', 'updatedAt']) &&
              data.storeCode is string && data.storeCode == code && isValidStoreCode(code) &&
              data.storeId is string && isValidId(data.storeId) &&
              data.storeName is string && data.storeName.size() >= 2 && data.storeName.size() <= 60 &&
              data.ownerEmails is list && data.ownerEmails.size() >= 1 && data.ownerEmails.size() <= 20 &&
              data.active is bool &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isPastTs(data.updatedAt);
     }
 
     function isValidStoreMemberDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
-               'sellerCode', 'catalogCode', 'active', 'enabled',
-               'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone',
-               'showContactInCatalog', 'hideProfitInUi',
-               'sellerCode', 'catalogCode', 'active', 'enabled',
-               'todaySalesTotal', 'todayFixedProfitTotal',
-               'termsAcceptedVersion', 'termsAcceptedAtMs',
-               'createdAt', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'uid', 'name', 'email', 'roleRaw', 'whatsappPhone', 'sellerCode', 'catalogCode', 'active', 'enabled', 'todaySalesTotal', 'todayFixedProfitTotal', 'createdAt', 'updatedAt'], ['showContactInCatalog', 'hideProfitInUi', 'termsAcceptedVersion', 'termsAcceptedAtMs']) &&
              data.storeId is string && data.storeId == storeId &&
              data.uid is string && data.uid.size() <= 128 &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
@@ -574,16 +541,16 @@ service cloud.firestore {
              data.whatsappPhone is string && data.whatsappPhone.size() <= 20 &&
              (!('showContactInCatalog' in data) || data.showContactInCatalog is bool) &&
              (!('hideProfitInUi' in data) || data.hideProfitInUi is bool) &&
-             (!('termsAcceptedVersion' in data) || (data.termsAcceptedVersion is int && data.termsAcceptedVersion >= 0)) &&
-             (!('termsAcceptedAtMs' in data) || (data.termsAcceptedAtMs is int && data.termsAcceptedAtMs >= 0)) &&
+             (!('termsAcceptedVersion' in data) || (isNni(data.termsAcceptedVersion))) &&
+             (!('termsAcceptedAtMs' in data) || (isNni(data.termsAcceptedAtMs))) &&
              data.sellerCode is string && data.sellerCode.size() >= 4 && data.sellerCode.size() <= 16 &&
              data.catalogCode is string && data.catalogCode.size() <= 30 &&
              data.active is bool &&
              data.enabled is bool &&
-             data.todaySalesTotal is number && data.todaySalesTotal >= 0 &&
-             data.todayFixedProfitTotal is number && data.todayFixedProfitTotal >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNnn(data.todaySalesTotal) &&
+             isNnn(data.todayFixedProfitTotal) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function memberRoleRaw(data) {
@@ -634,9 +601,8 @@ service cloud.firestore {
     }
 
     function validChangedMemberFields(next, changed) {
-      return next.updatedAt is timestamp &&
-             next.updatedAt <= request.time &&
-             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
+      return isPastTs(next.updatedAt) &&
+             (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
              (!('name' in changed) || (next.name is string && next.name.size() >= 2 && next.name.size() <= 60)) &&
              (!('whatsappPhone' in changed) || (next.whatsappPhone is string && next.whatsappPhone.size() <= 20)) &&
              (!('showContactInCatalog' in changed) || next.showContactInCatalog is bool) &&
@@ -645,8 +611,8 @@ service cloud.firestore {
              (!('catalogCode' in changed) || (next.catalogCode is string && next.catalogCode.size() <= 30)) &&
              (!('active' in changed) || next.active is bool) &&
              (!('enabled' in changed) || next.enabled is bool) &&
-             (!('todaySalesTotal' in changed) || (next.todaySalesTotal is number && next.todaySalesTotal >= 0)) &&
-             (!('todayFixedProfitTotal' in changed) || (next.todayFixedProfitTotal is number && next.todayFixedProfitTotal >= 0));
+             (!('todaySalesTotal' in changed) || (isNnn(next.todaySalesTotal))) &&
+             (!('todayFixedProfitTotal' in changed) || (isNnn(next.todayFixedProfitTotal)));
     }
 
     function isSelfMemberDoc(data, memberId, email) {
@@ -719,11 +685,9 @@ service cloud.firestore {
              next.termsAcceptedVersion >= 1 &&
              exists(/databases/$(database)/documents/app_config/terms) &&
              next.termsAcceptedVersion == get(/databases/$(database)/documents/app_config/terms).data.version &&
-             next.termsAcceptedAtMs is int &&
-             next.termsAcceptedAtMs >= 0 &&
-             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-             next.updatedAt is timestamp &&
-             next.updatedAt <= request.time;
+             isNni(next.termsAcceptedAtMs) &&
+             (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+             isPastTs(next.updatedAt);
     }
 
     function canUpdateStoreMemberDoc(storeId, memberId) {
@@ -740,38 +704,36 @@ service cloud.firestore {
       let sAfter = storeAfterDoc(storeId);
       let sBefore = storeDoc(storeId);
       return (!('currentOwnersCount' in sAfter) ||
-              (sAfter.currentOwnersCount is int && sAfter.currentOwnersCount >= 0 &&
+              (isNni(sAfter.currentOwnersCount) &&
                (!('currentOwnersCount' in sBefore) || !(sBefore.currentOwnersCount is int) ||
                 sAfter.currentOwnersCount <= sBefore.currentOwnersCount))) &&
              (!('currentAdminsCount' in sAfter) ||
-              (sAfter.currentAdminsCount is int && sAfter.currentAdminsCount >= 0 &&
+              (isNni(sAfter.currentAdminsCount) &&
                (!('currentAdminsCount' in sBefore) || !(sBefore.currentAdminsCount is int) ||
                 sAfter.currentAdminsCount <= sBefore.currentAdminsCount))) &&
              (!('currentSellersCount' in sAfter) ||
-              (sAfter.currentSellersCount is int && sAfter.currentSellersCount >= 0 &&
+              (isNni(sAfter.currentSellersCount) &&
                (!('currentSellersCount' in sBefore) || !(sBefore.currentSellersCount is int) ||
                 sAfter.currentSellersCount <= sBefore.currentSellersCount)));
     }
 
     function isValidCommissionMap(c) {
       return c is map &&
-             c.keys().hasAll(['type', 'value', 'enabled']) &&
-             c.keys().hasOnly(['type', 'value', 'enabled']) &&
+             hasExactKeys(c, ['type', 'value', 'enabled']) &&
              c.type in ['FIXED', 'PERCENT'] &&
-             c.value is number && c.value >= 0 &&
+             isNnn(c.value) &&
              c.enabled is bool;
     }
 
     function isValidProductOfferMap(offer, salePrice) {
       return offer is map &&
-             offer.keys().hasAll(['type', 'value', 'endsAtMs', 'label']) &&
-             offer.keys().hasOnly(['type', 'value', 'endsAtMs', 'label']) &&
+             hasExactKeys(offer, ['type', 'value', 'endsAtMs', 'label']) &&
              offer.type in ['PERCENT', 'FIXED_AMOUNT', 'PROMO_PRICE'] &&
              offer.value is number && offer.value > 0 &&
              (offer.type != 'PERCENT' || offer.value < 100) &&
              (offer.type != 'FIXED_AMOUNT' || offer.value < salePrice) &&
              (offer.type != 'PROMO_PRICE' || offer.value < salePrice) &&
-             offer.endsAtMs is int && offer.endsAtMs >= 0 &&
+             isNni(offer.endsAtMs) &&
              offer.label is string && offer.label.size() <= 24;
     }
 
@@ -784,17 +746,17 @@ service cloud.firestore {
              ]) &&
              (!('stockRestored' in m) || m.stockRestored is map) &&
              (!('clientId' in m) || isStrMax(m.clientId, 120)) &&
-             (!('clientCreditSubtracted' in m) || (m.clientCreditSubtracted is number && m.clientCreditSubtracted >= 0)) &&
-             (!('clientPurchaseCountSubtracted' in m) || (m.clientPurchaseCountSubtracted is int && m.clientPurchaseCountSubtracted >= 0)) &&
-             (!('clientTotalSpentSubtracted' in m) || (m.clientTotalSpentSubtracted is number && m.clientTotalSpentSubtracted >= 0)) &&
+             (!('clientCreditSubtracted' in m) || (isNnn(m.clientCreditSubtracted))) &&
+             (!('clientPurchaseCountSubtracted' in m) || (isNni(m.clientPurchaseCountSubtracted))) &&
+             (!('clientTotalSpentSubtracted' in m) || (isNnn(m.clientTotalSpentSubtracted))) &&
              (!('depositDisposition' in m) || m.depositDisposition in ['RETURN_TO_CLIENT', 'KEEP_AS_INCOME']) &&
-             (!('depositAmount' in m) || (m.depositAmount is number && m.depositAmount >= 0)) &&
+             (!('depositAmount' in m) || (isNnn(m.depositAmount))) &&
              (!('summary' in m) || isStrMax(m.summary, 240));
     }
 
     function isValidTrashFields(data) {
       return (!('deleted' in data) || data.deleted is bool) &&
-             (!('deletedAtMs' in data) || (data.deletedAtMs is int && data.deletedAtMs >= 0)) &&
+             (!('deletedAtMs' in data) || (isNni(data.deletedAtMs))) &&
              (!('deleted' in data) || data.deleted == false || (('deletedAtMs' in data) && data.deletedAtMs > 0)) &&
              (!('deletedBy' in data) || isStrMax(data.deletedBy, 120)) &&
              (!('effectsReverted' in data) || isValidEffectsRevertedMap(data.effectsReverted)) &&
@@ -813,61 +775,49 @@ service cloud.firestore {
       return isTrashToggleShape() &&
              (isSuper() || isActiveStoreManager(storeId)) &&
              next.deleted is bool &&
-             next.deletedAtMs is int && next.deletedAtMs >= 0 &&
+             isNni(next.deletedAtMs) &&
              isStrMax(next.deletedBy, 120) &&
              (next.deleted == false || next.deletedAtMs > 0) &&
              (!('effectsReverted' in changed) || !('effectsReverted' in next) || isValidEffectsRevertedMap(next.effectsReverted)) &&
              (!('effectsSummary' in changed) || !('effectsSummary' in next) || isStrMax(next.effectsSummary, 240)) &&
-             (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-             next.updatedAt is timestamp &&
-             next.updatedAt <= request.time;
+             (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+             isPastTs(next.updatedAt);
     }
 
     function isValidProductDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'name', 'category', 'photoUrl', 'detectedColors',
-               'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
-               'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent',
-               'active', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'name', 'category', 'description', 'photoUrl', 'detectedColors',
-               'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit',
-               'visible', 'allowPreOrderWithoutStock', 'preOrderDepositAmount',
-               'offer', 'importId', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'name', 'category', 'photoUrl', 'detectedColors', 'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit', 'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'], ['description', 'photoVersion', 'galleryPhotos', 'preOrderDepositAmount', 'offer', 'importId', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.category is string && data.category.size() <= 40 &&
              (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
              data.photoUrl is string && data.photoUrl.size() <= 600 &&
+             (!('photoVersion' in data) || isStrMax(data.photoVersion, 24)) &&
+             (!('galleryPhotos' in data) || (data.galleryPhotos is list && data.galleryPhotos.size() <= 3)) &&
              data.detectedColors is list && data.detectedColors.size() <= 6 &&
-             data.stock is int && data.stock >= 0 && data.stock <= 1000000 &&
+             isNni(data.stock) && data.stock <= 1000000 &&
              data.inStock is bool &&
-             data.minStock is int && data.minStock >= 0 && data.minStock <= 100000 &&
-             data.salePrice is number && data.salePrice >= 0 &&
+             isNni(data.minStock) && data.minStock <= 100000 &&
+             isNnn(data.salePrice) &&
              isValidCommissionMap(data.commission) &&
-             data.fixedSellerProfit is number && data.fixedSellerProfit >= 0 &&
-             (!('preOrderDepositAmount' in data) || (data.preOrderDepositAmount is number && data.preOrderDepositAmount >= 0)) &&
+             isNnn(data.fixedSellerProfit) &&
+             (!('preOrderDepositAmount' in data) || (isNnn(data.preOrderDepositAmount))) &&
              (!('offer' in data) || isValidProductOfferMap(data.offer, data.salePrice)) &&
              (!('importId' in data) || (data.importId is string && data.importId.size() <= 80)) &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
              data.lowStockAlertSent is bool &&
              data.active is bool &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidProductPrivateDoc(data) {
-      return data.keys().hasAll(['unitCost', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['unitCost', 'updatedAtMs', 'updatedAt']) &&
-             data.unitCost is number && data.unitCost >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+      return hasExactKeys(data, ['unitCost', 'updatedAtMs', 'updatedAt']) &&
+             isNnn(data.unitCost) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidPreviousStoreCodes(codes) {
@@ -881,16 +831,7 @@ service cloud.firestore {
     }
 
     function isValidPosterSettingsDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw',
-               'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw', 'targetRaw',
-               'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'headline', 'formatRaw', 'orientationRaw', 'styleRaw', 'showWhatsapp', 'whatsappPhone', 'customNote', 'showWhatsappQr', 'updatedAtMs', 'updatedAt'], ['targetRaw']) &&
              data.storeId is string && data.storeId == storeId &&
              data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 80 &&
              data.formatRaw in ['A4', 'A5'] &&
@@ -901,8 +842,8 @@ service cloud.firestore {
              isStrMax(data.whatsappPhone, 20) &&
              isStrMax(data.customNote, 120) &&
              data.showWhatsappQr is bool &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isBrMode(v) { return v in ['LOGO', 'STORE_NAME', 'CUSTOM_PHRASE', 'LOGO_AND_NAME', 'NONE']; }
@@ -913,6 +854,7 @@ service cloud.firestore {
     function isBrPre(v) { return v in ['DISCREET', 'ROUND_SEAL', 'HANG_TAG', 'BORDERED_BADGE', 'STRONG', 'CUSTOM']; }
     function isNumRange(v, lo, hi) { return v is number && v >= lo && v <= hi; }
     function isStrMax(v, n) { return v is string && v.size() <= n; }
+    function isPayMethod(v) { return v in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO', 'VALE']; }
 
     function isValidBrandingSettingsDoc(data, storeId) {
       let keys = [
@@ -957,8 +899,8 @@ service cloud.firestore {
              data.applyToSocialPosts is bool &&
              data.applyToPdfCatalog is bool &&
              data.applyToWebCatalog is bool &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidPublicWatermarkMap(wm) {
@@ -988,18 +930,18 @@ service cloud.firestore {
     function isValidCatalogFirstItem(it) {
       return it is map &&
              it.keys().hasAll(['id', 'name', 'salePrice', 'stock', 'availabilityStatus']) &&
-             it.stock is int && it.stock >= 0 &&
-             it.salePrice is number && it.salePrice >= 0 &&
-             (!('originalPrice' in it) || (it.originalPrice is number && it.originalPrice >= 0)) &&
+             isNni(it.stock) &&
+             isNnn(it.salePrice) &&
+             (!('originalPrice' in it) || (isNnn(it.originalPrice))) &&
              (!('offerLabel' in it) || isStrMax(it.offerLabel, 24)) &&
-             (!('offerEndsAtMs' in it) || (it.offerEndsAtMs is int && it.offerEndsAtMs >= 0)) &&
+             (!('offerEndsAtMs' in it) || (isNni(it.offerEndsAtMs))) &&
              (!('isCombo' in it) || it.isCombo is bool) &&
              (!('promoTag' in it) || isStrMax(it.promoTag, 32)) &&
              (!('description' in it) || isStrMax(it.description, 300)) &&
+             (!('photoVersion' in it) || isStrMax(it.photoVersion, 24)) &&
              (!('photoRef' in it) ||
               (it.photoRef is map &&
-               it.photoRef.keys().hasAll(['pack', 'key', 'v']) &&
-               it.photoRef.keys().hasOnly(['pack', 'key', 'v']) &&
+               hasExactKeys(it.photoRef, ['pack', 'key', 'v']) &&
                it.photoRef.pack is string && it.photoRef.pack.size() >= 1 && it.photoRef.pack.size() <= 40 &&
                it.photoRef.key is string && it.photoRef.key.size() >= 1 && it.photoRef.key.size() <= 120 &&
                it.photoRef.v is string && it.photoRef.v.size() >= 1 && it.photoRef.v.size() <= 24)) &&
@@ -1010,17 +952,7 @@ service cloud.firestore {
     }
 
     function isValidPublicCatalogStore(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'storeCode', 'name', 'active',
-               'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'storeCode', 'name', 'active', 'blockedReason', 'publicCatalogEnabled',
-               'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'promotions',
-               'previousCodes', 'watermarkEnabled', 'publicLogo', 'watermark',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'storeCode', 'name', 'active', 'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'updatedAtMs', 'updatedAt'], ['blockedReason', 'publicCatalogEnabled', 'promotions', 'previousCodes', 'watermarkEnabled', 'publicLogo', 'watermark']) &&
              data.storeId is string && data.storeId == storeId &&
              isValidStoreCode(data.storeCode) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
@@ -1032,37 +964,56 @@ service cloud.firestore {
               (isStrMax(data.publicLogo, 42000) &&
                (data.publicLogo == '' || data.publicLogo.matches('^data:image/(webp|png);base64,.+$')))) &&
              (!('watermark' in data) || isValidPublicWatermarkMap(data.watermark)) &&
-             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             isNni(data.expiresAtMs) &&
              data.publicSellers is map &&
              isStrMax(data.ownerWhatsapp, 20) &&
              data.items is list && data.items.size() <= 500 &&
              (data.items.size() == 0 || isValidCatalogFirstItem(data.items[0])) &&
              (!('promotions' in data) || (data.promotions is list && data.promotions.size() <= 20)) &&
              (!('previousCodes' in data) || isValidPreviousStoreCodes(data.previousCodes)) &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
+    }
+
+    function instSum6(its, o, n) {
+      return (n > o ? its[o].amount : 0) + (n > o + 1 ? its[o + 1].amount : 0) +
+             (n > o + 2 ? its[o + 2].amount : 0) + (n > o + 3 ? its[o + 3].amount : 0) +
+             (n > o + 4 ? its[o + 4].amount : 0) + (n > o + 5 ? its[o + 5].amount : 0);
+    }
+
+    function instSumAll(its, n) {
+      return instSum6(its, 0, n) +
+             (n > 6 ? instSum6(its, 6, n) : 0) +
+             (n > 12 ? instSum6(its, 12, n) : 0) +
+             (n > 18 ? instSum6(its, 18, n) : 0);
+    }
+
+    function isInstSumOk(its, n, exp) {
+      let s = instSumAll(its, n);
+      return s >= exp - 0.05 && s <= exp + 0.05;
+    }
+
+    function isValidInstallmentPlanMap(p, bal) {
+      return p is map &&
+             hasExactKeys(p, ['count', 'frequencyRaw', 'downPayment', 'surchargeAmount', 'firstDueAtMs', 'items', 'createdAtMs', 'createdBy']) &&
+             p.count is int && p.count >= 1 && p.count <= 24 &&
+             p.frequencyRaw in ['WEEKLY', 'BIWEEKLY', 'MONTHLY'] &&
+             isNumRange(p.downPayment, 0, bal + 0.01) &&
+             isNnn(p.surchargeAmount) &&
+             p.firstDueAtMs is int && p.firstDueAtMs > 0 &&
+             isNni(p.createdAtMs) &&
+             isStrMax(p.createdBy, 120) &&
+             p.items is list && p.items.size() == p.count &&
+             p.items[0].amount is number && p.items[0].amount > 0 &&
+             p.items[0].dueAtMs is int && p.items[0].dueAtMs > 0 &&
+             (p.count < 2 || p.items[1].dueAtMs > p.items[0].dueAtMs) &&
+             (p.count < 3 || p.items[2].dueAtMs > p.items[1].dueAtMs) &&
+             (p.count < 6 || p.items[p.count - 1].dueAtMs > p.items[p.count - 2].dueAtMs) &&
+             isInstSumOk(p.items, p.count, (bal - p.downPayment) + p.surchargeAmount);
     }
 
     function isValidSaleDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary',
-               'totalAmount', 'sellerProfitEarned', 'createdAtMs',
-               'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary',
-               'lineItems', 'totalAmount',
-               'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending',
-               'clientId', 'clientName', 'clientPhone',
-               'discountCode', 'discountAmount',
-               'promoDiscountAmount', 'promoSummary',
-               'source', 'sourceRef',
-               'returnedTotal', 'returnStatusRaw',
-               'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs',
-               'sellerProfitEarned', 'createdAtMs', 'updatedAtMs',
-               'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary', 'totalAmount', 'sellerProfitEarned', 'createdAtMs', 'createdAt', 'updatedAt'], ['lineItems', 'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending', 'clientId', 'clientName', 'clientPhone', 'discountCode', 'discountAmount', 'promoDiscountAmount', 'promoSummary', 'source', 'sourceRef', 'installmentPlan', 'giftCardCode', 'giftCardAppliedAmount', 'returnedTotal', 'returnStatusRaw', 'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs', 'updatedAtMs', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              !('unitCost' in data) &&
              !('costo' in data) &&
@@ -1082,82 +1033,61 @@ service cloud.firestore {
                  'subtotal' in data.lineItems[0] &&
                  !('unitCost' in data.lineItems[0]) &&
                  !('costo' in data.lineItems[0]))))) &&
-             data.totalAmount is number && data.totalAmount >= 0 &&
-             (!('paymentMethodRaw' in data) || data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO']) &&
+             isNnn(data.totalAmount) &&
+             (!('paymentMethodRaw' in data) || isPayMethod(data.paymentMethodRaw)) &&
              (!('paymentStatusRaw' in data) || data.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
-             (!('amountPaid' in data) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= data.totalAmount + 0.01)) &&
-             (!('balancePending' in data) || (data.balancePending is number && data.balancePending >= 0 && data.balancePending <= data.totalAmount + 0.01)) &&
-             (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 120)) &&
-             (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 80)) &&
-             (!('clientPhone' in data) || (data.clientPhone is string && data.clientPhone.size() <= 40)) &&
-             (!('discountCode' in data) || (data.discountCode is string && data.discountCode.size() <= 12)) &&
-             (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
-             (!('promoDiscountAmount' in data) || (data.promoDiscountAmount is number && data.promoDiscountAmount >= 0)) &&
-             (!('promoSummary' in data) || (data.promoSummary is string && data.promoSummary.size() <= 160)) &&
-             (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
-             (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120)) &&
-             (!('returnedTotal' in data) || (data.returnedTotal is number && data.returnedTotal >= 0 && data.returnedTotal <= data.totalAmount + 0.01)) &&
+             (!('amountPaid' in data) || (isNnn(data.amountPaid) && data.amountPaid <= data.totalAmount + 0.01)) &&
+             (!('balancePending' in data) || (isNnn(data.balancePending) && data.balancePending <= data.totalAmount + 0.01)) &&
+             (!('clientId' in data) || isStrMax(data.clientId, 120)) &&
+             (!('clientName' in data) || isStrMax(data.clientName, 80)) &&
+             (!('clientPhone' in data) || isStrMax(data.clientPhone, 40)) &&
+             (!('discountCode' in data) || isStrMax(data.discountCode, 12)) &&
+             (!('discountAmount' in data) || (isNnn(data.discountAmount))) &&
+             (!('promoDiscountAmount' in data) || (isNnn(data.promoDiscountAmount))) &&
+             (!('promoSummary' in data) || isStrMax(data.promoSummary, 160)) &&
+             (!('source' in data) || isStrMax(data.source, 32)) &&
+             (!('sourceRef' in data) || isStrMax(data.sourceRef, 120)) &&
+             (!('giftCardCode' in data) || isStrMax(data.giftCardCode, 20)) &&
+             (!('giftCardAppliedAmount' in data) || isNumRange(data.giftCardAppliedAmount, 0, data.totalAmount + 0.01)) &&
+             (!('installmentPlan' in data) || data.installmentPlan == null || isValidInstallmentPlanMap(data.installmentPlan, ('balancePending' in data && data.balancePending is number) ? data.balancePending : data.totalAmount)) &&
+             (!('returnedTotal' in data) || (isNnn(data.returnedTotal) && data.returnedTotal <= data.totalAmount + 0.01)) &&
              (!('returnStatusRaw' in data) || data.returnStatusRaw in ['NINGUNA', 'PARCIAL', 'TOTAL']) &&
-             (!('commissionTotal' in data) || (data.commissionTotal is number && data.commissionTotal >= 0)) &&
+             (!('commissionTotal' in data) || (isNnn(data.commissionTotal))) &&
              (!('hasCommissionSnapshot' in data) || data.hasCommissionSnapshot is bool) &&
              (!('commissionPayoutId' in data) || (data.commissionPayoutId is string && data.commissionPayoutId.size() <= 80)) &&
-             (!('commissionPaidAtMs' in data) || (data.commissionPaidAtMs is int && data.commissionPaidAtMs >= 0)) &&
-             data.sellerProfitEarned is number && data.sellerProfitEarned >= 0 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0)) &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             (!('commissionPaidAtMs' in data) || (isNni(data.commissionPaidAtMs))) &&
+             isNnn(data.sellerProfitEarned) &&
+             isNni(data.createdAtMs) &&
+             (!('updatedAtMs' in data) || (isNni(data.updatedAtMs))) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidDiscountCodeDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'typeRaw', 'value', 'active',
-               'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount',
-               'minPurchase', 'scopeRaw', 'productIds', 'allowStacking',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'typeRaw', 'value', 'active',
-               'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount',
-               'minPurchase', 'scopeRaw', 'productIds', 'allowStacking',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'typeRaw', 'value', 'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'minPurchase', 'scopeRaw', 'productIds', 'allowStacking', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.typeRaw in ['PERCENT', 'FIXED'] &&
              data.value is number && data.value > 0 &&
              (data.typeRaw != 'PERCENT' || data.value <= 100) &&
              data.active is bool &&
-             data.startsAtMs is int && data.startsAtMs >= 0 &&
-             data.endsAtMs is int && data.endsAtMs >= 0 &&
+             isNni(data.startsAtMs) &&
+             isNni(data.endsAtMs) &&
              (data.endsAtMs == 0 || data.startsAtMs == 0 || data.endsAtMs >= data.startsAtMs) &&
-             data.maxUses is int && data.maxUses >= 0 &&
-             data.usedCount is int && data.usedCount >= 0 &&
-             data.minPurchase is number && data.minPurchase >= 0 &&
+             isNni(data.maxUses) &&
+             isNni(data.usedCount) &&
+             isNnn(data.minPurchase) &&
              data.scopeRaw in ['ALL', 'SELECTED_PRODUCTS'] &&
              data.productIds is list && data.productIds.size() <= 100 &&
              data.allowStacking is bool &&
-              data.createdAtMs is int && data.createdAtMs >= 0 &&
-              data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-              data.createdAt is timestamp && data.createdAt <= request.time &&
-              data.updatedAt is timestamp && data.updatedAt <= request.time;
+              isNni(data.createdAtMs) &&
+              isNni(data.updatedAtMs) &&
+              isPastTs(data.createdAt) &&
+              isPastTs(data.updatedAt);
     }
 
     function isValidPromotionDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems',
-               'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent',
-               'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems',
-               'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent',
-               'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'name', 'typeRaw', 'scopeRaw', 'productIds', 'category', 'comboItems', 'buyQuantity', 'payQuantity', 'fixedPrice', 'secondUnitDiscountPercent', 'active', 'startsAtMs', 'endsAtMs', 'maxUses', 'usedCount', 'allowDiscountCode', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -1167,29 +1097,24 @@ service cloud.firestore {
              data.category is string && data.category.size() <= 40 &&
              data.comboItems is list && data.comboItems.size() <= 20 &&
              data.buyQuantity is int && data.buyQuantity >= 1 && data.buyQuantity <= 100 &&
-             data.payQuantity is int && data.payQuantity >= 0 && data.payQuantity <= 100 &&
-             data.fixedPrice is number && data.fixedPrice >= 0 &&
-             data.secondUnitDiscountPercent is number && data.secondUnitDiscountPercent >= 0 && data.secondUnitDiscountPercent <= 100 &&
+             isNni(data.payQuantity) && data.payQuantity <= 100 &&
+             isNnn(data.fixedPrice) &&
+             isNnn(data.secondUnitDiscountPercent) && data.secondUnitDiscountPercent <= 100 &&
              data.active is bool &&
-             data.startsAtMs is int && data.startsAtMs >= 0 &&
-             data.endsAtMs is int && data.endsAtMs >= 0 &&
+             isNni(data.startsAtMs) &&
+             isNni(data.endsAtMs) &&
              (data.endsAtMs == 0 || data.startsAtMs == 0 || data.endsAtMs >= data.startsAtMs) &&
-             data.maxUses is int && data.maxUses >= 0 &&
-             data.usedCount is int && data.usedCount >= 0 &&
+             isNni(data.maxUses) &&
+             isNni(data.usedCount) &&
              data.allowDiscountCode is bool &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidSalePaymentDoc(data, storeId, saleId) {
-      return data.keys().hasAll([
-               'storeId', 'saleId', 'clientId', 'saleSellerEmail', 'entryType',
-               'amount', 'paymentMethodRaw', 'note', 'voidedPaymentId',
-               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'saleId', 'clientId', 'saleSellerEmail', 'entryType',
                'amount', 'paymentMethodRaw', 'note', 'voidedPaymentId',
                'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
@@ -1202,66 +1127,43 @@ service cloud.firestore {
              data.saleSellerEmail is string && data.saleSellerEmail.size() >= 5 && data.saleSellerEmail.size() <= 120 &&
              data.entryType in ['PAYMENT', 'VOID'] &&
              data.amount is number && data.amount > 0 &&
-             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             isPayMethod(data.paymentMethodRaw) &&
              data.note is string && data.note.size() <= 200 &&
              data.voidedPaymentId is string && data.voidedPaymentId.size() <= 120 &&
              data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
              data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
              data.recordedByName is string && data.recordedByName.size() <= 60 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidDailySummaryDoc(data, storeId, dayKey) {
-      return data.keys().hasAll(['storeId', 'dayKey', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly([
-               'storeId', 'dayKey', 'salesCount', 'totalSold', 'totalCollected',
-               'totalCreditCreated', 'collectionsRecovered', 'updatedAtMs', 'updatedAt'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'dayKey', 'updatedAtMs', 'updatedAt'], ['salesCount', 'totalSold', 'totalCollected', 'totalCreditCreated', 'collectionsRecovered']) &&
              dayKey.matches('^[0-9]{8}$') &&
              data.storeId is string && data.storeId == storeId &&
              data.dayKey is string && data.dayKey == dayKey &&
-             (!('salesCount' in data) || (data.salesCount is int && data.salesCount >= 0)) &&
-             (!('totalSold' in data) || (data.totalSold is number && data.totalSold >= 0)) &&
-             (!('totalCollected' in data) || (data.totalCollected is number && data.totalCollected >= 0)) &&
-             (!('totalCreditCreated' in data) || (data.totalCreditCreated is number && data.totalCreditCreated >= 0)) &&
+             (!('salesCount' in data) || (isNni(data.salesCount))) &&
+             (!('totalSold' in data) || (isNnn(data.totalSold))) &&
+             (!('totalCollected' in data) || (isNnn(data.totalCollected))) &&
+             (!('totalCreditCreated' in data) || (isNnn(data.totalCreditCreated))) &&
              (!('collectionsRecovered' in data) || (data.collectionsRecovered is number)) &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidPreOrderDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'productId', 'productName', 'quantity', 'unitPrice',
-               'fixedSellerProfitPerUnit', 'customerName', 'customerPhone',
-               'depositAmount', 'totalOrderAmount',
-               'vendedorId', 'sellerId', 'sellerCode', 'sellerEmail',
-               'sellerName', 'sellerWhatsapp', 'statusRaw', 'sourceRaw',
-               'reassignedBy', 'reassignedAtMs', 'notes', 'createdAtMs',
-               'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'productId', 'productName', 'quantity', 'unitPrice',
-               'fixedSellerProfitPerUnit', 'customerName', 'customerPhone',
-               'depositAmount', 'totalOrderAmount',
-               'vendedorId', 'sellerId', 'sellerCode', 'sellerEmail',
-               'sellerName', 'sellerWhatsapp', 'statusRaw', 'sourceRaw',
-               'source', 'sourceRef',
-               'reassignedBy', 'reassignedAtMs', 'notes', 'createdAtMs',
-               'updatedAtMs', 'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'productId', 'productName', 'quantity', 'unitPrice', 'fixedSellerProfitPerUnit', 'customerName', 'customerPhone', 'depositAmount', 'totalOrderAmount', 'vendedorId', 'sellerId', 'sellerCode', 'sellerEmail', 'sellerName', 'sellerWhatsapp', 'statusRaw', 'sourceRaw', 'reassignedBy', 'reassignedAtMs', 'notes', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['source', 'sourceRef', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 80 &&
              data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 80 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 10000 &&
-             data.unitPrice is number && data.unitPrice >= 0 &&
-             data.fixedSellerProfitPerUnit is number && data.fixedSellerProfitPerUnit >= 0 &&
+             isNnn(data.unitPrice) &&
+             isNnn(data.fixedSellerProfitPerUnit) &&
              data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
              data.customerPhone is string && data.customerPhone.size() <= 30 &&
-             data.depositAmount is number && data.depositAmount >= 0 &&
-             data.totalOrderAmount is number && data.totalOrderAmount >= 0 &&
+             isNnn(data.depositAmount) &&
+             isNnn(data.totalOrderAmount) &&
              data.vendedorId is string && data.vendedorId.size() <= 128 &&
              data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 80 &&
              data.sellerCode is string && data.sellerCode.size() <= 16 &&
@@ -1273,29 +1175,16 @@ service cloud.firestore {
              (!('source' in data) || (data.source is string && data.source.size() <= 32)) &&
              (!('sourceRef' in data) || (data.sourceRef is string && data.sourceRef.size() <= 120)) &&
              data.reassignedBy is string && data.reassignedBy.size() <= 120 &&
-             data.reassignedAtMs is int && data.reassignedAtMs >= 0 &&
+             isNni(data.reassignedAtMs) &&
              data.notes is string && data.notes.size() <= 300 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidClientDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
-               'name', 'contact', 'notes', 'preOrderCount', 'lastOrderAtMs',
-               'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
-               'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName',
-               'name', 'contact', 'notes', 'preOrderCount', 'creditBalance', 'storeCreditBalance', 'lastOrderAtMs',
-               'lastPurchaseAtMs', 'purchaseCount', 'totalSpent', 'lastProductName', 'lastContactedAtMs',
-               'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs',
-               'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'createdBy', 'vendedorId', 'sellerId', 'sellerEmail', 'sellerName', 'name', 'contact', 'notes', 'preOrderCount', 'lastOrderAtMs', 'reassignedBy', 'reassignedAtMs', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['creditBalance', 'storeCreditBalance', 'lastPurchaseAtMs', 'purchaseCount', 'totalSpent', 'lastProductName', 'lastContactedAtMs', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.createdBy is string && data.createdBy.size() <= 128 &&
@@ -1306,57 +1195,43 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.contact is string && data.contact.size() <= 40 &&
              data.notes is string && data.notes.size() <= 300 &&
-             data.preOrderCount is int && data.preOrderCount >= 0 &&
+             isNni(data.preOrderCount) &&
              (!('creditBalance' in data) || (data.creditBalance is number && data.creditBalance >= -0.01)) &&
-             (!('storeCreditBalance' in data) || (data.storeCreditBalance is number && data.storeCreditBalance >= 0)) &&
-             data.lastOrderAtMs is int && data.lastOrderAtMs >= 0 &&
-             (!('lastPurchaseAtMs' in data) || (data.lastPurchaseAtMs is int && data.lastPurchaseAtMs >= 0)) &&
-             (!('purchaseCount' in data) || (data.purchaseCount is int && data.purchaseCount >= 0)) &&
-             (!('totalSpent' in data) || (data.totalSpent is number && data.totalSpent >= 0)) &&
+             (!('storeCreditBalance' in data) || (isNnn(data.storeCreditBalance))) &&
+             isNni(data.lastOrderAtMs) &&
+             (!('lastPurchaseAtMs' in data) || (isNni(data.lastPurchaseAtMs))) &&
+             (!('purchaseCount' in data) || (isNni(data.purchaseCount))) &&
+             (!('totalSpent' in data) || (isNnn(data.totalSpent))) &&
              (!('lastProductName' in data) || (data.lastProductName is string && data.lastProductName.size() <= 100)) &&
-             (!('lastContactedAtMs' in data) || (data.lastContactedAtMs is int && data.lastContactedAtMs >= 0)) &&
+             (!('lastContactedAtMs' in data) || (isNni(data.lastContactedAtMs))) &&
              data.reassignedBy is string && data.reassignedBy.size() <= 120 &&
-             data.reassignedAtMs is int && data.reassignedAtMs >= 0 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.reassignedAtMs) &&
+             isNni(data.createdAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidExpenseDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note',
-               'recordedByUid', 'recordedByEmail', 'recordedByName',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note',
-               'recordedByUid', 'recordedByEmail', 'recordedByName',
-               'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt',
-               'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'amount', 'categoryRaw', 'paymentMethodRaw', 'expenseDateMs', 'note', 'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'], ['deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
              data.categoryRaw in ['ALQUILER', 'MERCADERIA', 'SUELDOS', 'SERVICIOS', 'TRANSPORTE', 'IMPUESTOS', 'OTROS'] &&
-             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
-             data.expenseDateMs is int && data.expenseDateMs >= 0 &&
+             isPayMethod(data.paymentMethodRaw) &&
+             isNni(data.expenseDateMs) &&
              data.note is string && data.note.size() <= 240 &&
              data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
              data.recordedByEmail is string && data.recordedByEmail.size() >= 5 && data.recordedByEmail.size() <= 120 &&
              data.recordedByName is string && data.recordedByName.size() <= 60 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidCashMovementDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'sessionId', 'typeRaw', 'amount', 'note',
-               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'sessionId', 'typeRaw', 'amount', 'note',
                'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
              ]) &&
@@ -1368,19 +1243,12 @@ service cloud.firestore {
              data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
              data.recordedByEmail is string && data.recordedByEmail.size() >= 5 && data.recordedByEmail.size() <= 120 &&
              data.recordedByName is string && data.recordedByName.size() <= 60 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidCashSessionDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'statusRaw', 'openingCash', 'closingCountedCash',
-               'expectedCashAtClose', 'cashDifference', 'discrepancyNote',
-               'openedByUid', 'openedByEmail', 'openedByName',
-               'closedByUid', 'closedByEmail', 'closedByName',
-               'openedAtMs', 'closedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'statusRaw', 'openingCash', 'closingCountedCash',
                'expectedCashAtClose', 'cashDifference', 'discrepancyNote',
                'openedByUid', 'openedByEmail', 'openedByName',
@@ -1389,8 +1257,8 @@ service cloud.firestore {
              ]) &&
              data.storeId is string && data.storeId == storeId &&
              data.statusRaw in ['OPEN', 'CLOSED'] &&
-             data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 1000000000 &&
-             data.closingCountedCash is number && data.closingCountedCash >= 0 && data.closingCountedCash <= 1000000000 &&
+             isNnn(data.openingCash) && data.openingCash <= 1000000000 &&
+             isNnn(data.closingCountedCash) && data.closingCountedCash <= 1000000000 &&
              data.expectedCashAtClose is number &&
              data.cashDifference is number &&
              data.discrepancyNote is string && data.discrepancyNote.size() <= 240 &&
@@ -1400,11 +1268,11 @@ service cloud.firestore {
              data.closedByUid is string && data.closedByUid.size() <= 128 &&
              data.closedByEmail is string && data.closedByEmail.size() <= 120 &&
              data.closedByName is string && data.closedByName.size() <= 60 &&
-             data.openedAtMs is int && data.openedAtMs >= 0 &&
-             data.closedAtMs is int && data.closedAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.openedAtMs) &&
+             isNni(data.closedAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function lineRemainingQty(sl) {
@@ -1419,9 +1287,9 @@ service cloud.firestore {
              line.productId is string && line.productId.size() <= 120 &&
              line.productName is string && line.productName.size() >= 1 && line.productName.size() <= 100 &&
              line.quantity is int && line.quantity >= 1 &&
-             line.unitPricePaid is number && line.unitPricePaid >= 0 &&
-             line.paidSubtotal is number && line.paidSubtotal >= 0 &&
-             line.commissionReversed is number && line.commissionReversed >= 0 &&
+             isNnn(line.unitPricePaid) &&
+             isNnn(line.paidSubtotal) &&
+             isNnn(line.commissionReversed) &&
              line.returnToStock is bool &&
              (
                (saleLines.size() == 0 && line.lineIndex == 0 && line.quantity <= 10000) ||
@@ -1442,54 +1310,31 @@ service cloud.firestore {
     }
 
     function isValidReturnDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'saleId', 'saleReceiptCode', 'sellerId', 'sellerEmail', 'sellerName',
-               'clientId', 'clientName', 'clientPhone', 'lines', 'exchangeLines',
-               'totalReturnedAmount', 'exchangeTotalAmount', 'netDifference',
-               'receivableReductionAmount', 'storeCreditGranted', 'cashRefundAmount', 'customerChargeAmount',
-               'resolutionRaw', 'paymentMethodRaw', 'reasonRaw', 'reasonNote', 'returnToStock',
-               'commissionReversed', 'exceededReturnWindow',
-               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
-               'storeId', 'saleId', 'saleReceiptCode', 'sellerId', 'sellerEmail', 'sellerName',
-               'clientId', 'clientName', 'clientPhone', 'lines', 'exchangeLines',
-               'totalReturnedAmount', 'exchangeTotalAmount', 'netDifference',
-               'receivableReductionAmount', 'storeCreditGranted', 'cashRefundAmount', 'customerChargeAmount',
-               'resolutionRaw', 'paymentMethodRaw', 'reasonRaw', 'reasonNote', 'returnToStock',
-               'commissionReversed', 'commissionPayoutId', 'commissionPaidAtMs', 'exceededReturnWindow',
-               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
-             ]) &&
+      return hasKeysOpt(data, ['storeId', 'saleId', 'saleReceiptCode', 'sellerId', 'sellerEmail', 'sellerName', 'clientId', 'clientName', 'clientPhone', 'lines', 'exchangeLines', 'totalReturnedAmount', 'exchangeTotalAmount', 'netDifference', 'receivableReductionAmount', 'storeCreditGranted', 'cashRefundAmount', 'customerChargeAmount', 'resolutionRaw', 'paymentMethodRaw', 'reasonRaw', 'reasonNote', 'returnToStock', 'commissionReversed', 'exceededReturnWindow', 'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'], ['commissionPayoutId', 'commissionPaidAtMs', 'giftCardRefundCode']) &&
              !('unitCost' in data) && !('costo' in data) &&
              data.storeId == storeId &&
              data.saleId is string && data.saleId.size() >= 1 && data.saleId.size() <= 120 &&
              data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
              data.exchangeLines is list && data.exchangeLines.size() <= 50 &&
-             data.totalReturnedAmount is number && data.totalReturnedAmount >= 0 &&
-             data.exchangeTotalAmount is number && data.exchangeTotalAmount >= 0 &&
-             data.cashRefundAmount is number && data.cashRefundAmount >= 0 &&
-             data.resolutionRaw in ['REEMBOLSO', 'SALDO_A_FAVOR', 'CAMBIO'] &&
-             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             isNnn(data.totalReturnedAmount) &&
+             isNnn(data.exchangeTotalAmount) &&
+             isNnn(data.cashRefundAmount) &&
+             (!('giftCardRefundCode' in data) || isStrMax(data.giftCardRefundCode, 20)) &&
+             data.resolutionRaw in ['REEMBOLSO', 'SALDO_A_FAVOR', 'CAMBIO', 'VALE'] &&
+             isPayMethod(data.paymentMethodRaw) &&
              data.reasonRaw in ['TALLE', 'FALLA', 'ARREPENTIMIENTO', 'OTRO'] &&
              data.reasonNote is string && data.reasonNote.size() <= 240 &&
              data.returnToStock is bool &&
-             data.commissionReversed is number && data.commissionReversed >= 0 &&
+             isNnn(data.commissionReversed) &&
              data.exceededReturnWindow is bool &&
              data.recordedByUid == request.auth.uid &&
              data.recordedByEmail == authEmail() &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidCommissionPayoutDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'sellerId', 'sellerEmail', 'sellerName',
-               'periodStartMs', 'periodEndMs', 'periodLabel',
-               'saleIds', 'returnIds', 'grossCommission', 'returnsDeduction', 'netAmount',
-               'paymentMethodRaw', 'note', 'paidAtMs',
-               'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'sellerId', 'sellerEmail', 'sellerName',
                'periodStartMs', 'periodEndMs', 'periodLabel',
                'saleIds', 'returnIds', 'grossCommission', 'returnsDeduction', 'netAmount',
@@ -1501,31 +1346,27 @@ service cloud.firestore {
              data.sellerId is string && data.sellerId.size() <= 80 &&
              data.sellerEmail is string && data.sellerEmail.size() >= 5 && data.sellerEmail.size() <= 120 &&
              data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 60 &&
-             data.periodStartMs is int && data.periodStartMs >= 0 &&
+             isNni(data.periodStartMs) &&
              data.periodEndMs is int && data.periodEndMs >= data.periodStartMs &&
              data.periodLabel is string && data.periodLabel.size() <= 80 &&
              data.saleIds is list && data.saleIds.size() <= 200 &&
              data.returnIds is list && data.returnIds.size() <= 200 &&
              (data.saleIds.size() > 0 || data.returnIds.size() > 0) &&
-             data.grossCommission is number && data.grossCommission >= 0 &&
-             data.returnsDeduction is number && data.returnsDeduction >= 0 &&
-             data.netAmount is number && data.netAmount >= 0 &&
-             data.paymentMethodRaw in ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA', 'OTRO'] &&
+             isNnn(data.grossCommission) &&
+             isNnn(data.returnsDeduction) &&
+             isNnn(data.netAmount) &&
+             isPayMethod(data.paymentMethodRaw) &&
              data.note is string && data.note.size() <= 240 &&
-             data.paidAtMs is int && data.paidAtMs >= 0 &&
+             isNni(data.paidAtMs) &&
              data.recordedByUid is string && data.recordedByUid == request.auth.uid &&
              data.recordedByEmail is string && data.recordedByEmail == authEmail() &&
              data.recordedByName is string && data.recordedByName.size() <= 60 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidAuditLogDoc(data, expectedStoreId) {
-      return data.keys().hasAll([
-               'storeId', 'actorUid', 'actorEmail', 'actorRole', 'actionType',
-               'targetId', 'summary', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'actorUid', 'actorEmail', 'actorRole', 'actionType',
                'targetId', 'summary', 'createdAtMs', 'createdAt'
              ]) &&
@@ -1536,16 +1377,12 @@ service cloud.firestore {
              data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 60 &&
              data.targetId is string && data.targetId.size() <= 120 &&
              data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidSolicitud(data) {
-      return data.keys().hasAll([
-               'correo', 'nombre', 'uid', 'codigoTienda', 'targetStoreId', 'targetOwnerEmails',
-               'estado', 'assignedStoreId', 'motivoRechazo', 'fechaMs', 'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'correo', 'nombre', 'uid', 'codigoTienda', 'targetStoreId', 'targetOwnerEmails',
                'estado', 'assignedStoreId', 'motivoRechazo', 'fechaMs', 'createdAt', 'updatedAt'
              ]) &&
@@ -1558,17 +1395,13 @@ service cloud.firestore {
              data.estado in ['pendiente', 'aprobada', 'rechazada'] &&
              data.assignedStoreId is string && data.assignedStoreId.size() <= 100 &&
              data.motivoRechazo is string && data.motivoRechazo.size() <= 200 &&
-             data.fechaMs is int && data.fechaMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.fechaMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidSuperuserInbox(data) {
-      return data.keys().hasAll([
-               'type', 'title', 'body', 'relatedId', 'relatedEmail',
-               'read', 'createdAtMs', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'type', 'title', 'body', 'relatedId', 'relatedEmail',
                'read', 'createdAtMs', 'createdAt'
              ]) &&
@@ -1578,29 +1411,21 @@ service cloud.firestore {
              data.relatedId is string && data.relatedId.size() <= 120 &&
              data.relatedEmail is string && data.relatedEmail.size() <= 120 &&
              data.read is bool &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     function isValidFcmToken(data) {
-      return data.keys().hasAll(['uid', 'email', 'token', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['uid', 'email', 'token', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['uid', 'email', 'token', 'updatedAtMs', 'updatedAt']) &&
              data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              data.token is string && data.token.size() >= 10 && data.token.size() <= 512 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidAnnouncement(data) {
-      return data.keys().hasAll([
-               'active', 'levelRaw', 'targetScope', 'targetStoreId',
-               'recommendedVersionName', 'recommendedVersionCode',
-               'minimumVersionName', 'minimumVersionCode',
-               'title', 'message', 'downloadUrl', 'publishedAtMs',
-               'createdAt', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'active', 'levelRaw', 'targetScope', 'targetStoreId',
                'recommendedVersionName', 'recommendedVersionCode',
                'minimumVersionName', 'minimumVersionCode',
@@ -1612,15 +1437,15 @@ service cloud.firestore {
              data.targetScope in ['ALL', 'OWNERS_ADMINS', 'STORE'] &&
              data.targetStoreId is string && data.targetStoreId.size() <= 100 &&
              data.recommendedVersionName is string && data.recommendedVersionName.size() <= 30 &&
-             data.recommendedVersionCode is int && data.recommendedVersionCode >= 0 &&
+             isNni(data.recommendedVersionCode) &&
              data.minimumVersionName is string && data.minimumVersionName.size() <= 30 &&
-             data.minimumVersionCode is int && data.minimumVersionCode >= 0 &&
+             isNni(data.minimumVersionCode) &&
              data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
              data.message is string && data.message.size() >= 2 && data.message.size() <= 600 &&
              data.downloadUrl is string && data.downloadUrl.size() <= 500 &&
-             data.publishedAtMs is int && data.publishedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.publishedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     function isSellerOwnerOfPreOrder(po) {
@@ -1659,12 +1484,9 @@ service cloud.firestore {
                            request.resource.data.lastReadAnnouncementId is string &&
                            request.resource.data.lastReadAnnouncementId.size() >= 1 &&
                            request.resource.data.lastReadAnnouncementId.size() <= 160 &&
-                           request.resource.data.lastReadAnnouncementAtMs is int &&
-                           request.resource.data.lastReadAnnouncementAtMs >= 0 &&
-                           request.resource.data.updatedAtMs is int &&
-                           request.resource.data.updatedAtMs >= 0 &&
-                           request.resource.data.updatedAt is timestamp &&
-                           request.resource.data.updatedAt <= request.time
+                           isNni(request.resource.data.lastReadAnnouncementAtMs) &&
+                           isNni(request.resource.data.updatedAtMs) &&
+                           isPastTs(request.resource.data.updatedAt)
                          ) ||
                          (
                            request.resource.data.email == authEmail() &&
@@ -1700,8 +1522,7 @@ service cloud.firestore {
       allow update: if isSuper() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAt']) &&
                        request.resource.data.active is bool &&
-                       request.resource.data.updatedAt is timestamp &&
-                       request.resource.data.updatedAt <= request.time;
+                       isPastTs(request.resource.data.updatedAt);
       allow update: if isSuper() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerEmails', 'updatedAt']) &&
                        isValidStoreCodeLookup(request.resource.data, code);
@@ -1739,9 +1560,9 @@ service cloud.firestore {
              data.storeId == storeId &&
              data.packId == packId &&
              data.photos is map && sz >= 1 && sz <= 12 &&
-             data.totalBytes is int && data.totalBytes >= 0 && data.totalBytes < 700000 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             isNni(data.totalBytes) && data.totalBytes < 700000 &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt) &&
              isValidPhotoPackEntry(vals[0]) &&
              (sz < 2 || isValidPhotoPackEntry(vals[1])) &&
              (sz < 3 || isValidPhotoPackEntry(vals[2])) &&
@@ -1780,15 +1601,13 @@ service cloud.firestore {
                        (!('blockedReason' in request.resource.data.diff(resource.data).affectedKeys()) ||
                         (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 40)) &&
                        (!('expiresAtMs' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                        (request.resource.data.expiresAtMs is int && request.resource.data.expiresAtMs >= 0)) &&
+                        (isNni(request.resource.data.expiresAtMs))) &&
                        (!('storeCode' in request.resource.data.diff(resource.data).affectedKeys()) ||
                         isValidStoreCode(request.resource.data.storeCode)) &&
                        (!('previousCodes' in request.resource.data.diff(resource.data).affectedKeys()) ||
                         isValidPreviousStoreCodes(request.resource.data.previousCodes)) &&
-                       request.resource.data.updatedAtMs is int &&
-                       request.resource.data.updatedAtMs >= 0 &&
-                       request.resource.data.updatedAt is timestamp &&
-                       request.resource.data.updatedAt <= request.time;
+                       isNni(request.resource.data.updatedAtMs) &&
+                       isPastTs(request.resource.data.updatedAt);
       allow delete: if isSuper() || (isValidId(storeId) && isActiveStoreManager(storeId));
 
       match /{document=**} {
@@ -1891,13 +1710,11 @@ service cloud.firestore {
                        isStockOnly &&
                        changed.hasAll(['stock', 'updatedAt']) &&
                        prev.active == true &&
-                       next.stock is int &&
-                       next.stock >= 0 &&
+                       isNni(next.stock) &&
                        next.stock <= 1000000 &&
                        (!('inStock' in changed) || next.inStock == (next.stock > 0)) &&
-                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                       next.updatedAt is timestamp &&
-                       next.updatedAt <= request.time &&
+                       (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                       isPastTs(next.updatedAt) &&
                        (
                          (next.stock < prev.stock &&
                           (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.visible == true))) ||
@@ -1914,9 +1731,8 @@ service cloud.firestore {
                        changed.hasAll(['updatedAt']) &&
                        (isSuper() || isActiveStoreManager(storeId)) &&
                        (!('offer' in next) || isValidProductOfferMap(next.offer, prev.salePrice)) &&
-                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                       next.updatedAt is timestamp &&
-                       next.updatedAt <= request.time
+                       (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                       isPastTs(next.updatedAt)
                      ) ||
                      (
                        !isStockOnly &&
@@ -1965,6 +1781,22 @@ service cloud.firestore {
         }
       }
 
+
+      function canUpdateInstallmentPlan(storeId) {
+        let next = request.resource.data;
+        let prev = resource.data;
+        let bal = ('balancePending' in prev && prev.balancePending is number) ? prev.balancePending : prev.totalAmount;
+        return (!('updatedAtMs' in next) || (isNni(next.updatedAtMs))) &&
+               isPastTs(next.updatedAt) &&
+               isValidInstallmentPlanMap(next.installmentPlan, bal) &&
+               (isSuper() ||
+                isActiveStoreManager(storeId) ||
+                (isActiveStoreSellerList(storeId) &&
+                 prev.sellerEmail == authEmail() &&
+                 (!('installmentPlan' in prev) || prev.installmentPlan == null) &&
+                 (!('amountPaid' in prev) || prev.amountPaid <= 0.01)));
+      }
+
       function canUpdateSaleDoc(storeId) {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         let next = request.resource.data;
@@ -1981,17 +1813,14 @@ service cloud.firestore {
                                        changed.hasOnly(['commissionPayoutId', 'commissionPaidAtMs', 'updatedAtMs', 'updatedAt']) &&
                                        changed.hasAll(['commissionPayoutId', 'commissionPaidAtMs', 'updatedAt']);
         return (isPayUpdate || isClientUpdate || isReturnUpdate || isNewReturnUpdate || isCommissionSettleUpdate) &&
-               (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-               next.updatedAt is timestamp &&
-               next.updatedAt <= request.time &&
+               (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+               isPastTs(next.updatedAt) &&
                (
                  (
                    isPayUpdate &&
-                   next.amountPaid is number &&
-                   next.amountPaid >= 0 &&
+                   isNnn(next.amountPaid) &&
                    next.amountPaid <= prev.totalAmount + 0.01 &&
-                   next.balancePending is number &&
-                   next.balancePending >= 0 &&
+                   isNnn(next.balancePending) &&
                    next.balancePending <= prev.totalAmount + 0.01 &&
                    next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE'] &&
                    (isSuper() || isActiveStoreManagerOrFlag(storeId, prev.sellerEmail == authEmail()))
@@ -2008,17 +1837,17 @@ service cloud.firestore {
                    next.itemsSummary is string && next.itemsSummary.size() >= 1 && next.itemsSummary.size() <= 240 &&
                    next.lineItems is list && next.lineItems.size() <= 100 &&
                    !('unitCost' in next) && !('costo' in next) &&
-                   next.totalAmount is number && next.totalAmount >= 0 && next.totalAmount <= prev.totalAmount + 0.01 &&
+                   isNnn(next.totalAmount) && next.totalAmount <= prev.totalAmount + 0.01 &&
                    (!('amountPaid' in changed) || 'amountPaid' in next) &&
-                   (!('amountPaid' in next) || (next.amountPaid is number && next.amountPaid >= 0 && next.amountPaid <= next.totalAmount + 0.01)) &&
+                   (!('amountPaid' in next) || (isNnn(next.amountPaid) && next.amountPaid <= next.totalAmount + 0.01)) &&
                    (!('balancePending' in changed) || 'balancePending' in next) &&
-                   (!('balancePending' in next) || (next.balancePending is number && next.balancePending >= 0 && next.balancePending <= next.totalAmount + 0.01)) &&
+                   (!('balancePending' in next) || (isNnn(next.balancePending) && next.balancePending <= next.totalAmount + 0.01)) &&
                    (!('paymentStatusRaw' in changed) || 'paymentStatusRaw' in next) &&
                    (!('paymentStatusRaw' in next) || next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
-                   next.sellerProfitEarned is number && next.sellerProfitEarned >= 0 &&
-                   (!('promoDiscountAmount' in changed) || (next.promoDiscountAmount is number && next.promoDiscountAmount >= 0)) &&
+                   isNnn(next.sellerProfitEarned) &&
+                   (!('promoDiscountAmount' in changed) || (isNnn(next.promoDiscountAmount))) &&
                    (!('promoSummary' in changed) || (next.promoSummary is string && next.promoSummary.size() <= 160)) &&
-                   (!('discountAmount' in changed) || (next.discountAmount is number && next.discountAmount >= 0)) &&
+                   (!('discountAmount' in changed) || (isNnn(next.discountAmount))) &&
                    (isSuper() || isActiveStoreManager(storeId))
                  ) ||
                  (
@@ -2031,8 +1860,7 @@ service cloud.firestore {
                    next.returnedTotal <= prev.totalAmount + 0.01 &&
                    next.returnStatusRaw in ['NINGUNA', 'PARCIAL', 'TOTAL'] &&
                    (!('balancePending' in changed) ||
-                    (next.balancePending is number &&
-                     next.balancePending >= 0 &&
+                    (isNnn(next.balancePending) &&
                      next.balancePending <= prev.totalAmount + 0.01 &&
                      (!('balancePending' in prev) || !(prev.balancePending is number) || next.balancePending <= prev.balancePending + 0.01))) &&
                    (!('paymentStatusRaw' in changed) || next.paymentStatusRaw in ['PAGADA', 'PARCIAL', 'PENDIENTE']) &&
@@ -2065,7 +1893,10 @@ service cloud.firestore {
                          (isSuper() ||
                           isActiveStoreManagerOrFlag(storeId, request.resource.data.sellerEmail == authEmail()));
         allow update: if isValidId(saleId) &&
-                         (isTrashToggleShape() ? isTrashToggleUpdate(storeId) : canUpdateSaleDoc(storeId));
+                         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['installmentPlan', 'updatedAtMs', 'updatedAt']) &&
+                          'installmentPlan' in request.resource.data.diff(resource.data).affectedKeys()
+                           ? canUpdateInstallmentPlan(storeId)
+                           : (isTrashToggleShape() ? isTrashToggleUpdate(storeId) : canUpdateSaleDoc(storeId)));
         allow delete: if isValidId(saleId) &&
                          (isSuper() || (isActiveStoreManager(storeId) && resource.data.deleted == true));
 
@@ -2150,16 +1981,15 @@ service cloud.firestore {
                          'purchaseCount', 'totalSpent', 'lastProductName', 'lastOrderAtMs'
                        ]) &&
                        (!('creditBalance' in changed) || (next.creditBalance is number && next.creditBalance >= -0.01)) &&
-                       (!('storeCreditBalance' in changed) || (next.storeCreditBalance is number && next.storeCreditBalance >= 0)) &&
-                       (!('lastOrderAtMs' in changed) || (next.lastOrderAtMs is int && next.lastOrderAtMs >= 0)) &&
-                       (!('lastPurchaseAtMs' in changed) || (next.lastPurchaseAtMs is int && next.lastPurchaseAtMs >= 0)) &&
-                       (!('purchaseCount' in changed) || (next.purchaseCount is int && next.purchaseCount >= 0)) &&
-                       (!('totalSpent' in changed) || (next.totalSpent is number && next.totalSpent >= 0)) &&
+                       (!('storeCreditBalance' in changed) || (isNnn(next.storeCreditBalance))) &&
+                       (!('lastOrderAtMs' in changed) || (isNni(next.lastOrderAtMs))) &&
+                       (!('lastPurchaseAtMs' in changed) || (isNni(next.lastPurchaseAtMs))) &&
+                       (!('purchaseCount' in changed) || (isNni(next.purchaseCount))) &&
+                       (!('totalSpent' in changed) || (isNnn(next.totalSpent))) &&
                        (!('lastProductName' in changed) || (next.lastProductName is string && next.lastProductName.size() <= 100)) &&
-                       (!('lastContactedAtMs' in changed) || (next.lastContactedAtMs is int && next.lastContactedAtMs >= 0)) &&
-                       (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                       next.updatedAt is timestamp &&
-                       next.updatedAt <= request.time
+                       (!('lastContactedAtMs' in changed) || (isNni(next.lastContactedAtMs))) &&
+                       (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                       isPastTs(next.updatedAt)
                      ) ||
                      (
                        !isPartial &&
@@ -2231,9 +2061,8 @@ service cloud.firestore {
                  changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
                  changed.hasAll(['active', 'updatedAt']) &&
                  next.active is bool &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time &&
+                 (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                 isPastTs(next.updatedAt) &&
                  (isSuper() || isActiveStoreManager(storeId))
                ) ||
                (
@@ -2245,9 +2074,8 @@ service cloud.firestore {
                  (prev.maxUses == 0 || next.usedCount <= prev.maxUses) &&
                  (!('startsAtMs' in prev) || prev.startsAtMs == 0 || request.time.toMillis() >= prev.startsAtMs) &&
                  (!('endsAtMs' in prev) || prev.endsAtMs == 0 || request.time.toMillis() <= prev.endsAtMs) &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time &&
+                 (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                 isPastTs(next.updatedAt) &&
                  (isSuper() || isActiveStoreTeamMember(storeId))
                );
       }
@@ -2282,9 +2110,8 @@ service cloud.firestore {
                  changed.hasOnly(['active', 'updatedAtMs', 'updatedAt']) &&
                  changed.hasAll(['active', 'updatedAt']) &&
                  next.active is bool &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time &&
+                 (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                 isPastTs(next.updatedAt) &&
                  (isSuper() || isActiveStoreManager(storeId))
                ) ||
                (
@@ -2297,9 +2124,8 @@ service cloud.firestore {
                  (prev.maxUses == 0 || next.usedCount <= prev.maxUses) &&
                  (!('startsAtMs' in prev) || prev.startsAtMs == 0 || request.time.toMillis() >= prev.startsAtMs) &&
                  (!('endsAtMs' in prev) || prev.endsAtMs == 0 || request.time.toMillis() <= prev.endsAtMs) &&
-                 (!('updatedAtMs' in changed) || (next.updatedAtMs is int && next.updatedAtMs >= 0)) &&
-                 next.updatedAt is timestamp &&
-                 next.updatedAt <= request.time &&
+                 (!('updatedAtMs' in changed) || (isNni(next.updatedAtMs))) &&
+                 isPastTs(next.updatedAt) &&
                  (isSuper() || isActiveStoreTeamMember(storeId))
                );
       }
@@ -2424,25 +2250,101 @@ service cloud.firestore {
         allow delete: if isValidId(payoutId) && isSuper();
       }
 
+      function isValidPaymentInfoSettingsDoc(data, storeId) {
+        return hasExactKeys(data, ['storeId', 'alias', 'holderName', 'bankName', 'cbuCvu', 'mercadoPagoLink', 'qrImageUri', 'updatedAtMs', 'updatedAt']) &&
+               data.storeId == storeId &&
+               isStrMax(data.alias, 80) && isStrMax(data.holderName, 80) &&
+               isStrMax(data.bankName, 80) && isStrMax(data.cbuCvu, 32) &&
+               isStrMax(data.mercadoPagoLink, 300) &&
+               (data.mercadoPagoLink == '' || data.mercadoPagoLink.matches('^https://.*')) &&
+               isStrMax(data.qrImageUri, 400) &&
+               isNni(data.updatedAtMs) &&
+               isPastTs(data.updatedAt);
+      }
+
       match /settings/{docId} {
-        allow get: if (docId == 'poster' || docId == 'branding') &&
+        allow get: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo') &&
                       (isSuper() || isActiveStoreTeamMember(storeId));
         allow list: if isSuper();
         allow create, update: if (isSuper() || isActiveStoreManager(storeId)) &&
                                  ((docId == 'poster' && isValidPosterSettingsDoc(request.resource.data, storeId)) ||
-                                  (docId == 'branding' && isValidBrandingSettingsDoc(request.resource.data, storeId)));
-        allow delete: if (docId == 'poster' || docId == 'branding') && isSuper();
+                                  (docId == 'branding' && isValidBrandingSettingsDoc(request.resource.data, storeId)) ||
+                                  (docId == 'paymentInfo' && isValidPaymentInfoSettingsDoc(request.resource.data, storeId)));
+        allow delete: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo') && isSuper();
+      }
+
+      match /gift_cards/{code} {
+        allow get, list: if isSuper() || isActiveStoreTeamMember(storeId);
+        allow create: if code.matches('^[A-HJ-KM-NP-Z2-9]{10}$') &&
+                         (isSuper() || isActiveStoreTeamMember(storeId)) &&
+                         hasExactKeys(request.resource.data, ['storeId', 'amount', 'balance', 'expiresAtMs', 'statusRaw', 'originSaleId', 'buyerName', 'recipientName', 'createdByUid', 'createdByEmail', 'createdByName', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt']) &&
+                         request.resource.data.storeId == storeId &&
+                         request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                         request.resource.data.balance == request.resource.data.amount &&
+                         request.resource.data.statusRaw == 'ACTIVE' &&
+                         request.resource.data.expiresAtMs is int && request.resource.data.expiresAtMs > 0 &&
+                         isStrMax(request.resource.data.originSaleId, 120) &&
+                         isStrMax(request.resource.data.buyerName, 80) &&
+                         isStrMax(request.resource.data.recipientName, 80) &&
+                         request.resource.data.createdByUid == request.auth.uid &&
+                         request.resource.data.createdByEmail == authEmail() &&
+                         isStrMax(request.resource.data.createdByName, 60) &&
+                         request.resource.data.createdAtMs is int && request.resource.data.updatedAtMs is int &&
+                         request.resource.data.createdAt is timestamp && request.resource.data.updatedAt is timestamp;
+        function canRedeemGiftCard(r, p, storeId, code) {
+          let redPath = /databases/$(database)/documents/stores/$(storeId)/gift_cards/$(code)/redemptions/$(r.lastRedemptionId);
+          let red = getAfter(redPath).data;
+          let delta = p.balance - r.balance;
+          return p.statusRaw == 'ACTIVE' &&
+                 p.expiresAtMs >= request.time.toMillis() &&
+                 isNnn(r.balance) && r.balance < p.balance &&
+                 r.statusRaw == (r.balance <= 0.01 ? 'USED' : 'ACTIVE') &&
+                 isValidId(r.lastRedemptionId) &&
+                 !exists(redPath) &&
+                 red.amount >= delta - 0.02 && red.amount <= delta + 0.02 &&
+                 red.balanceAfter == r.balance && red.code == code &&
+                 r.updatedAt is timestamp;
+        }
+        allow update: if (isSuper() || isActiveStoreTeamMember(storeId)) && (
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['statusRaw', 'voidedAtMs', 'voidedBy', 'voidReason', 'updatedAtMs', 'updatedAt']) &&
+                           request.resource.data.statusRaw == 'VOIDED' &&
+                           resource.data.statusRaw != 'VOIDED' &&
+                           isStrMax(request.resource.data.voidReason, 160) &&
+                           request.resource.data.updatedAt is timestamp &&
+                           (isSuper() || isActiveStoreManager(storeId))
+                         ) ||
+                         (
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance', 'statusRaw', 'lastRedemptionId', 'updatedAtMs', 'updatedAt']) &&
+                           canRedeemGiftCard(request.resource.data, resource.data, storeId, code)
+                         )
+                       );
+        allow delete: if isSuper();
+
+        match /redemptions/{redemptionId} {
+          allow get, list: if isSuper() || isActiveStoreTeamMember(storeId);
+          allow create: if isValidId(redemptionId) &&
+                           (isSuper() || isActiveStoreTeamMember(storeId)) &&
+                           hasExactKeys(request.resource.data, ['storeId', 'code', 'saleId', 'amount', 'balanceAfter', 'redeemedByUid', 'redeemedByEmail', 'redeemedByName', 'createdAtMs', 'createdAt']) &&
+                           request.resource.data.storeId == storeId &&
+                           request.resource.data.code == code &&
+                           isStrMax(request.resource.data.saleId, 120) &&
+                           request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                           isNnn(request.resource.data.balanceAfter) &&
+                           request.resource.data.redeemedByUid == request.auth.uid &&
+                           request.resource.data.redeemedByEmail == authEmail() &&
+                           isStrMax(request.resource.data.redeemedByName, 60) &&
+                           request.resource.data.createdAtMs is int &&
+                           request.resource.data.createdAt is timestamp &&
+                           getAfter(/databases/$(database)/documents/stores/$(storeId)/gift_cards/$(code)).data.lastRedemptionId == redemptionId;
+          allow update: if false;
+          allow delete: if isSuper();
+        }
       }
 
       // ==================== A. LISTA DE ESPERA ("AVISAME CUANDO LLEGUÉ") ====================
       function isValidWaitlistDoc(data, storeId, entryId) {
-        return data.keys().hasAll([
-                 'id', 'storeId', 'productId', 'productNameSnapshot', 'clientId',
-                 'customerName', 'customerPhone', 'quantity', 'statusRaw', 'note',
-                 'createdAtMs', 'notifiedAtMs', 'updatedAtMs',
-                 'recordedByUid', 'recordedByEmail', 'recordedByName', 'createdAt', 'updatedAt'
-               ]) &&
-               data.keys().hasOnly([
+        return hasExactKeys(data, [
                  'id', 'storeId', 'productId', 'productNameSnapshot', 'clientId',
                  'customerName', 'customerPhone', 'quantity', 'statusRaw', 'note',
                  'createdAtMs', 'notifiedAtMs', 'updatedAtMs',
@@ -2459,14 +2361,14 @@ service cloud.firestore {
                data.quantity is int && data.quantity >= 1 && data.quantity <= 999 &&
                data.statusRaw in ['ESPERANDO', 'AVISADO', 'COMPRO', 'CANCELADO'] &&
                data.note is string && data.note.size() <= 240 &&
-               data.createdAtMs is int && data.createdAtMs >= 0 &&
-               data.notifiedAtMs is int && data.notifiedAtMs >= 0 &&
-               data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+               isNni(data.createdAtMs) &&
+               isNni(data.notifiedAtMs) &&
+               isNni(data.updatedAtMs) &&
                data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
                isValidEmailKey(data.recordedByEmail) &&
                data.recordedByName is string && data.recordedByName.size() <= 80 &&
-               data.createdAt is timestamp && data.createdAt <= request.time &&
-               data.updatedAt is timestamp && data.updatedAt <= request.time;
+               isPastTs(data.createdAt) &&
+               isPastTs(data.updatedAt);
       }
 
       match /waitlist/{entryId} {
@@ -2498,10 +2400,9 @@ service cloud.firestore {
       // ==================== C. SALUD DE TIENDA (stats/summary) ====================
       function isValidDayStatsEntry(entry) {
         return entry is map &&
-               entry.keys().hasAll(['count', 'total']) &&
-               entry.keys().hasOnly(['count', 'total']) &&
-               entry.count is int && entry.count >= 0 && entry.count <= 1000000 &&
-               entry.total is number && entry.total >= 0 && entry.total <= 1000000000;
+               hasExactKeys(entry, ['count', 'total']) &&
+               isNni(entry.count) && entry.count <= 1000000 &&
+               isNnn(entry.total) && entry.total <= 1000000000;
       }
 
       function isValidDayStatsTransition(nextDay, prevDays, dayKey) {
@@ -2518,21 +2419,19 @@ service cloud.firestore {
 
       function isValidStatsMemberEntry(entry) {
         return entry is map &&
-               entry.keys().hasAll(['v', 'vn', 'seen']) &&
-               entry.keys().hasOnly(['v', 'vn', 'seen']) &&
+               hasExactKeys(entry, ['v', 'vn', 'seen']) &&
                entry.v is int && entry.v >= 1 && entry.v <= 1000000 &&
                entry.vn is string && entry.vn.size() >= 1 && entry.vn.size() <= 40 &&
-               entry.seen is int && entry.seen >= 0 && entry.seen <= request.time.toMillis() + 300000;
+               isNni(entry.seen) && entry.seen <= request.time.toMillis() + 300000;
       }
 
       function isValidStatsSummaryCreate(next) {
-        return next.keys().hasAll(['lastActivityAtMs', 'updatedAtMs', 'updatedAt']) &&
-               next.keys().hasOnly(['lastActivityAtMs', 'lastSaleAtMs', 'lastDayKey', 'days', 'members', 'updatedAtMs', 'updatedAt']) &&
-               next.lastActivityAtMs is int && next.lastActivityAtMs >= 0 && next.lastActivityAtMs <= request.time.toMillis() + 300000 &&
-               (!('lastSaleAtMs' in next) || (next.lastSaleAtMs is int && next.lastSaleAtMs >= 0 && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
+        return hasKeysOpt(next, ['lastActivityAtMs', 'updatedAtMs', 'updatedAt'], ['lastSaleAtMs', 'lastDayKey', 'days', 'members']) &&
+               isNni(next.lastActivityAtMs) && next.lastActivityAtMs <= request.time.toMillis() + 300000 &&
+               (!('lastSaleAtMs' in next) || (isNni(next.lastSaleAtMs) && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
                (!('lastDayKey' in next) || (next.lastDayKey is string && next.lastDayKey.matches('^[0-9]{8}$'))) &&
-               next.updatedAtMs is int && next.updatedAtMs >= 0 && next.updatedAtMs <= request.time.toMillis() + 300000 &&
-               next.updatedAt is timestamp && next.updatedAt <= request.time &&
+               isNni(next.updatedAtMs) && next.updatedAtMs <= request.time.toMillis() + 300000 &&
+               isPastTs(next.updatedAt) &&
                (!('members' in next) || (
                  next.members is map &&
                  next.members.size() <= 250 &&
@@ -2590,13 +2489,12 @@ service cloud.firestore {
         let changedTop = next.diff(prev).affectedKeys();
         return changedTop.size() > 0 &&
                changedTop.hasOnly(['lastActivityAtMs', 'lastSaleAtMs', 'lastDayKey', 'days', 'members', 'updatedAtMs', 'updatedAt']) &&
-               (!('lastActivityAtMs' in changedTop) || (next.lastActivityAtMs is int && next.lastActivityAtMs >= 0 && next.lastActivityAtMs <= request.time.toMillis() + 300000)) &&
-               (!('lastSaleAtMs' in changedTop) || (next.lastSaleAtMs is int && next.lastSaleAtMs >= 0 && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
+               (!('lastActivityAtMs' in changedTop) || (isNni(next.lastActivityAtMs) && next.lastActivityAtMs <= request.time.toMillis() + 300000)) &&
+               (!('lastSaleAtMs' in changedTop) || (isNni(next.lastSaleAtMs) && next.lastSaleAtMs <= request.time.toMillis() + 300000)) &&
                (!('lastDayKey' in changedTop) || (next.lastDayKey is string && next.lastDayKey.matches('^[0-9]{8}$'))) &&
                'updatedAt' in changedTop &&
-               next.updatedAt is timestamp &&
-               next.updatedAt <= request.time &&
-               (!('updatedAtMs' in changedTop) || (next.updatedAtMs is int && next.updatedAtMs >= 0 && next.updatedAtMs <= request.time.toMillis() + 300000)) &&
+               isPastTs(next.updatedAt) &&
+               (!('updatedAtMs' in changedTop) || (isNni(next.updatedAtMs) && next.updatedAtMs <= request.time.toMillis() + 300000)) &&
                canUpdateStatsMembers(next, prev, changedTop) &&
                canUpdateStatsDays(storeId, next, prev, changedTop);
       }
@@ -2678,8 +2576,7 @@ service cloud.firestore {
              (!('assignedStoreId' in changed) || (next.assignedStoreId is string && next.assignedStoreId.size() <= 100)) &&
              (!('motivoRechazo' in changed) || (next.motivoRechazo is string && next.motivoRechazo.size() <= 200)) &&
              'updatedAt' in changed &&
-             next.updatedAt is timestamp &&
-             next.updatedAt <= request.time;
+             isPastTs(next.updatedAt);
     }
 
     match /solicitudes/{solicitudId} {
@@ -2754,8 +2651,7 @@ service cloud.firestore {
     }
 
     function isValidHierarchyRequest(data, requestId) {
-      return data.keys().hasAll(['id','requestType','requestedParentEmail','requestedParentName','targetEmail','targetUsername','targetStoreId','suggestedDays','maxDevices','notes','requestedByUid','requestedByEmail','status','resolvedByEmail','approvedBy','approvedAtMs','createdAt','updatedAt']) &&
-             data.keys().hasOnly(['id','requestType','requestedParentEmail','requestedParentName','targetEmail','targetUsername','targetStoreId','suggestedDays','maxDevices','notes','requestedByUid','requestedByEmail','status','resolvedByEmail','approvedBy','approvedAtMs','createdAt','updatedAt']) &&
+      return hasExactKeys(data, ['id','requestType','requestedParentEmail','requestedParentName','targetEmail','targetUsername','targetStoreId','suggestedDays','maxDevices','notes','requestedByUid','requestedByEmail','status','resolvedByEmail','approvedBy','approvedAtMs','createdAt','updatedAt']) &&
              data.id is string && data.id == requestId &&
              data.requestType in ['NEW_SUB_USER','LINK_EXISTING_USER'] &&
              isValidEmailKey(data.requestedParentEmail) &&
@@ -2772,9 +2668,9 @@ service cloud.firestore {
              data.status in ['PENDING','APPROVED','REJECTED'] &&
              data.resolvedByEmail is string && data.resolvedByEmail.size() <= 120 &&
              data.approvedBy is string && data.approvedBy.size() <= 128 &&
-             data.approvedAtMs is int && data.approvedAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.approvedAtMs) &&
+             isPastTs(data.createdAt) &&
+             isPastTs(data.updatedAt);
     }
 
     match /hierarchy_requests/{requestId} {
@@ -2804,8 +2700,7 @@ service cloud.firestore {
     }
 
     function isValidTeamNotification(data, notifId) {
-      return data.keys().hasAll(['id','type','priority','targetMode','targetEmail','senderEmail','senderName','senderUid','title','body','read','createdAtMs','createdAt']) &&
-             data.keys().hasOnly(['id','type','priority','targetMode','targetEmail','senderEmail','senderName','senderUid','title','body','actionUrl','requiredVersionCode','read','createdAtMs','createdAt']) &&
+      return hasKeysOpt(data, ['id', 'type', 'priority', 'targetMode', 'targetEmail', 'senderEmail', 'senderName', 'senderUid', 'title', 'body', 'read', 'createdAtMs', 'createdAt'], ['actionUrl', 'requiredVersionCode']) &&
              data.id is string && data.id == notifId &&
              data.type in ['APP_UPDATE','SUPERUSER_GLOBAL','SUPERUSER_DIRECT','LEADER_COACHING','CATALOG_UPDATE','ASSIGNED_CONTACT','ACCESS_APPROVED','ACCESS_REJECTED'] &&
              data.priority in ['INFO','IMPORTANT','URGENT'] &&
@@ -2818,10 +2713,10 @@ service cloud.firestore {
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
              data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
              (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 500)) &&
-             (!('requiredVersionCode' in data) || (data.requiredVersionCode is int && data.requiredVersionCode >= 0 && data.requiredVersionCode <= 100000)) &&
+             (!('requiredVersionCode' in data) || (isNni(data.requiredVersionCode) && data.requiredVersionCode <= 100000)) &&
              data.read is bool &&
-             data.createdAtMs is int && data.createdAtMs >= 0 &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+             isNni(data.createdAtMs) &&
+             isPastTs(data.createdAt);
     }
 
     match /team_notifications/{notifId} {
@@ -2873,45 +2768,35 @@ service cloud.firestore {
     }
 
     function isValidAppContactConfig(data) {
-      return data.keys().hasAll(['superuserWhatsapp', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['superuserWhatsapp', 'paymentAlias', 'paymentLink', 'updatedAtMs', 'updatedAt']) &&
+      return hasKeysOpt(data, ['superuserWhatsapp', 'updatedAtMs', 'updatedAt'], ['paymentAlias', 'paymentLink']) &&
              data.superuserWhatsapp is string &&
              (data.superuserWhatsapp == '' || data.superuserWhatsapp.matches('^[0-9]{8,20}$')) &&
              (!('paymentAlias' in data) || (data.paymentAlias is string && data.paymentAlias.size() <= 120)) &&
              (!('paymentLink' in data) || (data.paymentLink is string && data.paymentLink.size() <= 500 &&
               (data.paymentLink == '' || data.paymentLink.matches('^https://.*')))) &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidAppIssuerConfig(data) {
-      return data.keys().hasAll(['name', 'contact', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['name', 'contact', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['name', 'contact', 'updatedAtMs', 'updatedAt']) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
              data.contact is string && data.contact.size() <= 200 &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidAppTermsConfig(data) {
-      return data.keys().hasAll(['version', 'title', 'body', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['version', 'title', 'body', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['version', 'title', 'body', 'updatedAtMs', 'updatedAt']) &&
              data.version is int && data.version >= 1 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
              data.body is string && data.body.size() >= 1 && data.body.size() <= 20000 &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidAppPaymentInfoConfig(data) {
-      return data.keys().hasAll(['alias', 'cbuCvu', 'holderName', 'bankName', 'paymentLink', 'showOnBlockedScreen', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['alias', 'cbuCvu', 'holderName', 'bankName', 'paymentLink', 'showOnBlockedScreen', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['alias', 'cbuCvu', 'holderName', 'bankName', 'paymentLink', 'showOnBlockedScreen', 'updatedAtMs', 'updatedAt']) &&
              data.alias is string && data.alias.size() <= 120 &&
              data.cbuCvu is string && data.cbuCvu.size() <= 60 &&
              data.holderName is string && data.holderName.size() <= 120 &&
@@ -2919,50 +2804,41 @@ service cloud.firestore {
              data.paymentLink is string && data.paymentLink.size() <= 500 &&
              (data.paymentLink == '' || data.paymentLink.matches('^https://.*')) &&
              data.showOnBlockedScreen is bool &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidAppPlansConfig(data) {
-      return data.keys().hasAll(['plans', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['plans', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['plans', 'updatedAtMs', 'updatedAt']) &&
              data.plans is list &&
              data.plans.size() >= 1 &&
              data.plans.size() <= 10 &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidMessageTemplatesConfig(data) {
-      return data.keys().hasAll(['welcome', 'paymentReminder', 'expiringSoon', 'newVersion', 'paymentBlocked', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['welcome', 'paymentReminder', 'expiringSoon', 'newVersion', 'paymentBlocked', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['welcome', 'paymentReminder', 'expiringSoon', 'newVersion', 'paymentBlocked', 'updatedAtMs', 'updatedAt']) &&
              data.welcome is string && data.welcome.size() >= 1 && data.welcome.size() <= 1000 &&
              data.paymentReminder is string && data.paymentReminder.size() >= 1 && data.paymentReminder.size() <= 1000 &&
              data.expiringSoon is string && data.expiringSoon.size() >= 1 && data.expiringSoon.size() <= 1000 &&
              data.newVersion is string && data.newVersion.size() >= 1 && data.newVersion.size() <= 1000 &&
              data.paymentBlocked is string && data.paymentBlocked.size() >= 1 && data.paymentBlocked.size() <= 1000 &&
-             data.updatedAtMs is int &&
-             data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     function isValidPlatformStoreNote(data) {
-      return data.keys().hasAll(['notes', 'contactName', 'contactPhone', 'contactEmail', 'nextContactAtMs', 'nextContactNote', 'tags', 'updatedAtMs', 'updatedAt']) &&
-             data.keys().hasOnly(['notes', 'contactName', 'contactPhone', 'contactEmail', 'nextContactAtMs', 'nextContactNote', 'tags', 'updatedAtMs', 'updatedAt']) &&
+      return hasExactKeys(data, ['notes', 'contactName', 'contactPhone', 'contactEmail', 'nextContactAtMs', 'nextContactNote', 'tags', 'updatedAtMs', 'updatedAt']) &&
              data.notes is string && data.notes.size() <= 2000 &&
              data.contactName is string && data.contactName.size() <= 80 &&
              data.contactPhone is string && data.contactPhone.size() <= 25 &&
              data.contactEmail is string && data.contactEmail.size() <= 120 &&
-             data.nextContactAtMs is int && data.nextContactAtMs >= 0 &&
+             isNni(data.nextContactAtMs) &&
              data.nextContactNote is string && data.nextContactNote.size() <= 240 &&
              data.tags is list && data.tags.size() <= 15 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     // ==================== NOTAS INTERNAS DE SUPERUSUARIO POR TIENDA ====================
@@ -2983,16 +2859,13 @@ service cloud.firestore {
       allow create, update: if isSuper() &&
                                (
                                  (configId == 'kazita' &&
-                                  request.resource.data.keys().hasAll(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
-                                  request.resource.data.keys().hasOnly(['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
+                                  hasExactKeys(request.resource.data, ['publicBaseUrl', 'updatedAtMs', 'updatedAt']) &&
                                   request.resource.data.publicBaseUrl is string &&
                                   request.resource.data.publicBaseUrl.size() >= 10 &&
                                   request.resource.data.publicBaseUrl.size() <= 500 &&
                                   request.resource.data.publicBaseUrl.matches('^https://.*') &&
-                                  request.resource.data.updatedAtMs is int &&
-                                  request.resource.data.updatedAtMs >= 0 &&
-                                  request.resource.data.updatedAt is timestamp &&
-                                  request.resource.data.updatedAt <= request.time) ||
+                                  isNni(request.resource.data.updatedAtMs) &&
+                                  isPastTs(request.resource.data.updatedAt)) ||
                                  (configId == 'contact' &&
                                   isValidAppContactConfig(request.resource.data)) ||
                                  (configId == 'issuer' &&
@@ -3022,15 +2895,7 @@ service cloud.firestore {
     }
 
     function isValidPublicProfileDoc(data, storeId) {
-      return data.keys().hasAll([
-               'storeId', 'storeCode', 'previousCodes', 'published', 'storeName', 'tagline',
-               'logoUrl', 'primaryColorHex', 'accentColorHex', 'whatsappPhone',
-               'instagramUrl', 'facebookUrl', 'tiktokUrl', 'websiteUrl',
-               'address', 'timeZoneId', 'hours', 'paymentMethods', 'reviewsUrl',
-               'featuredProducts', 'kazitaBrandHidden', 'active', 'expiresAtMs',
-               'updatedAtMs', 'updatedAt'
-             ]) &&
-             data.keys().hasOnly([
+      return hasExactKeys(data, [
                'storeId', 'storeCode', 'previousCodes', 'published', 'storeName', 'tagline',
                'logoUrl', 'primaryColorHex', 'accentColorHex', 'whatsappPhone',
                'instagramUrl', 'facebookUrl', 'tiktokUrl', 'websiteUrl',
@@ -3061,9 +2926,9 @@ service cloud.firestore {
              data.featuredProducts is list && data.featuredProducts.size() <= 6 &&
              data.kazitaBrandHidden is bool &&
              data.active is bool &&
-             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
-             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+             isNni(data.expiresAtMs) &&
+             isNni(data.updatedAtMs) &&
+             isPastTs(data.updatedAt);
     }
 
     match /public_profiles/{storeId} {

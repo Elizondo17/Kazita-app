@@ -1219,15 +1219,18 @@ fun ClientEditorDialog(
 @Composable
 fun RecordSalePaymentDialog(
     sale: KazitaSale,
+    suggestedAmount: Double? = null,
+    onShowQuickPay: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (amount: Double, method: SalePaymentMethod, note: String) -> Unit
 ) {
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
     val maxPending = sale.resolvedBalancePending()
-    var amountText by rememberSaveable(sale.id, maxPending) {
+    val initialAmount = suggestedAmount?.takeIf { it > 0.01 && it <= maxPending + 0.01 } ?: maxPending
+    var amountText by rememberSaveable(sale.id, maxPending, suggestedAmount) {
         mutableStateOf(
-            if (maxPending % 1.0 == 0.0) maxPending.toInt().toString() else maxPending.toString()
+            if (initialAmount % 1.0 == 0.0) initialAmount.toInt().toString() else initialAmount.toString()
         )
     }
     var selectedMethodName by rememberSaveable(sale.id) {
@@ -1283,6 +1286,29 @@ fun RecordSalePaymentDialog(
             color = brand.textSecondary,
             fontSize = 12.5.sp
         )
+        if (suggestedAmount != null && suggestedAmount > 0.01 && suggestedAmount < maxPending - 0.01) {
+            Text(
+                text = "Sugerido: próxima cuota (${formatCurrency(suggestedAmount)})",
+                color = brand.primaryContent,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+        }
+        if (onShowQuickPay != null) {
+            OutlinedButton(
+                onClick = onShowQuickPay,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("collection_show_quick_pay_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.quick_pay_show_button),
+                    color = brand.primaryContent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         OutlinedTextField(
             value = amountText,
             onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },

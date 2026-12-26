@@ -1,5 +1,65 @@
 [
   {
+    "releaseSeq": 15,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-25",
+    "important": true,
+    "entries": [
+      {
+        "icon": "photo_library",
+        "title": "Editor de fotos",
+        "text": "Recortá, girá, enderezá y mejorá tus fotos de productos desde el formulario o en lote desde Stock, guardando siempre la original.",
+        "audience": "OWNER_ADMIN",
+        "destination": "STOCK"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 14,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-22",
+    "important": true,
+    "entries": [
+      {
+        "icon": "card_giftcard",
+        "title": "Vales de regalo",
+        "text": "Emití vales con código único, compartilos en PNG o PDF por WhatsApp y canjealos al vender con control de saldo online.",
+        "audience": "ALL",
+        "destination": "GIFT_CARDS"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 13,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-22",
+    "important": true,
+    "entries": [
+      {
+        "icon": "qr_code",
+        "title": "Cobro rápido",
+        "text": "Cargá tu alias, CBU/CVU, link de Mercado Pago o QR y mostralo a pantalla completa al cobrar con brillo máximo.",
+        "audience": "OWNER_ADMIN",
+        "destination": "PAYMENT_INFO"
+      }
+    ]
+  },
+  {
+    "releaseSeq": 12,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-22",
+    "important": true,
+    "entries": [
+      {
+        "icon": "calendar_month",
+        "title": "Cuotas",
+        "text": "Pasá ventas con saldo a 2–24 cuotas sin intereses por defecto, seguí vencimientos y recordá por WhatsApp.",
+        "audience": "ALL",
+        "destination": "INSTALLMENTS"
+      }
+    ]
+  },
+  {
     "releaseSeq": 11,
     "versionName": "1.4.0",
     "fecha": "2026-12-21",

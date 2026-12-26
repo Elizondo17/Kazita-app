@@ -141,6 +141,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.zxing.core)
+  implementation(libs.play.services.mlkit.subject.segmentation)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

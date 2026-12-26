@@ -297,6 +297,16 @@ fun DailyClosingScreen(
                                     .testTag("closing_kpi_credit")
                             )
                         }
+                        if (summary.giftCardsSoldCount > 0 || summary.giftCardsSoldTotal > 0.01) {
+                            ClosingStatTile(
+                                label = "${stringResource(R.string.closing_kpi_gift_cards_sold)} (${summary.giftCardsSoldCount}) — no suma a ventas",
+                                value = formatCurrency(summary.giftCardsSoldTotal),
+                                accentColor = brand.primaryContent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("closing_kpi_gift_cards_sold")
+                            )
+                        }
                         if (summary.totalReturns > 0.01 || summary.returnsCount > 0 || summary.salesCount > 0) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

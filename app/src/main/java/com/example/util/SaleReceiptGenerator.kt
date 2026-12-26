@@ -66,9 +66,12 @@ object SaleReceiptGenerator {
         val extraPromoHeight = if (sale.promoDiscountAmount > 0.01) 18f else 0f
         val extraDiscountHeight = if (sale.discountAmount > 0.01) 18f else 0f
         val extraPendingHeight = if (pendingBalance > 0.01) 42f else 0f
-        val calculatedHeight = (306f + extraClientHeight + extraPromoHeight + extraDiscountHeight + extraPendingHeight + (lines.size.coerceAtLeast(1) * rowHeight))
+        val planRows = sale.installmentPlan?.items?.size ?: 0
+        val extraPlanHeight = if (planRows > 0) 32f + (planRows.coerceAtMost(24) * 14f) else 0f
+        val extraGiftHeight = if (sale.giftCardCode.isNotBlank() && sale.giftCardAppliedAmount > 0.01) 18f else 0f
+        val calculatedHeight = (306f + extraClientHeight + extraPromoHeight + extraDiscountHeight + extraPendingHeight + extraPlanHeight + extraGiftHeight + (lines.size.coerceAtLeast(1) * rowHeight))
             .toInt()
-            .coerceIn(390, 1460)
+            .coerceIn(390, 1800)
 
         val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#064E3B")
@@ -265,7 +268,44 @@ object SaleReceiptGenerator {
                     )
                 }
 
-                y += boxHeight + 22f
+                if (sale.giftCardCode.isNotBlank() && sale.giftCardAppliedAmount > 0.01) {
+                    y += boxHeight + 14f
+                    canvas.drawText(
+                        "Vale ${sale.giftCardCode}: -${formatCurrency(sale.giftCardAppliedAmount)}",
+                        MARGIN_H + 12f,
+                        y,
+                        bodyPaint
+                    )
+                    y += 10f
+                } else {
+                    y += boxHeight + 22f
+                }
+
+                sale.installmentPlan?.let { plan ->
+                    val evaluated = com.example.data.model.evaluateSaleInstallments(sale, emptyList())
+                    canvas.drawLine(MARGIN_H, y - 6f, rightX, y - 6f, dividerPaint)
+                    y += 10f
+                    canvas.drawText(
+                        "Plan de cuotas: ${plan.count} cuotas (${plan.frequency.label})",
+                        MARGIN_H,
+                        y,
+                        boldBodyPaint
+                    )
+                    y += 14f
+                    evaluated.forEach { ev ->
+                        val statusTxt = "${ev.status.label} • ${formatCurrency(ev.item.amount)}"
+                        canvas.drawText(
+                            "Cuota ${ev.item.number}/${plan.count} • ${formatShortDate(ev.item.dueAtMs)}",
+                            MARGIN_H + 6f,
+                            y,
+                            labelPaint
+                        )
+                        canvas.drawText(statusTxt, rightX, y, amountPaint)
+                        y += 14f
+                    }
+                    y += 10f
+                }
+
                 canvas.drawText("¡Gracias por tu compra en $cleanStore!", PAGE_WIDTH / 2f, y, footerPaint)
                 if (!kazitaBrandHidden) {
                     val kazitaStampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

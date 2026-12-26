@@ -7221,6 +7221,309 @@ test("44. Branding settings (stores/{id}/settings/branding) & public_catalog pub
   await assertSucceeds(ref(superDb).delete());
 });
 
+test("45. Installment plan validation and seller/manager permissions on sales", async () => {
+  const storeId = "store_moda";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("stores").doc(storeId).set(buildStoreDoc(storeId));
+    await db.collection("stores").doc(storeId).collection("sales").doc("s_inst").set({
+      storeId,
+      sellerId: "mem_seller",
+      sellerEmail: SELLER_MODA_EMAIL,
+      sellerName: "Camila",
+      itemsSummary: "1x Tapado",
+      totalAmount: 10000,
+      amountPaid: 0,
+      balancePending: 10000,
+      paymentStatusRaw: "PENDIENTE",
+      sellerProfitEarned: 1000,
+      createdAtMs: Date.now() - 5000,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(5000),
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const otherSellerDb = testEnv.authenticatedContext("uid-s2", { email: "otro@moda.com", email_verified: true }).firestore();
+  const saleRef = (db) => db.collection("stores").doc(storeId).collection("sales").doc("s_inst");
+
+  const now = Date.now();
+  const validPlan = (extra = {}) => ({
+    count: 2,
+    frequencyRaw: "MONTHLY",
+    downPayment: 0,
+    surchargeAmount: 0,
+    firstDueAtMs: now + 86400000,
+    items: [
+      { number: 1, dueAtMs: now + 86400000, amount: 5000 },
+      { number: 2, dueAtMs: now + 86400000 * 31, amount: 5000 },
+    ],
+    createdAtMs: now,
+    createdBy: SELLER_MODA_EMAIL,
+    ...extra,
+  });
+
+  // Invalid sum rejected
+  await assertFails(saleRef(sellerDb).update({
+    installmentPlan: validPlan({ items: [{ number: 1, dueAtMs: now + 86400000, amount: 4000 }, { number: 2, dueAtMs: now + 86400000 * 31, amount: 4000 }] }),
+    updatedAtMs: now,
+    updatedAt: pastDate(100),
+  }));
+  // Non-increasing due dates rejected
+  await assertFails(saleRef(sellerDb).update({
+    installmentPlan: validPlan({ items: [{ number: 1, dueAtMs: now + 86400000 * 10, amount: 5000 }, { number: 2, dueAtMs: now + 86400000 * 5, amount: 5000 }] }),
+    updatedAtMs: now,
+    updatedAt: pastDate(100),
+  }));
+  // Another seller denied
+  await assertFails(saleRef(otherSellerDb).update({
+    installmentPlan: validPlan(),
+    updatedAtMs: now,
+    updatedAt: pastDate(100),
+  }));
+  // Own seller creates valid plan before collections
+  await assertSucceeds(saleRef(sellerDb).update({
+    installmentPlan: validPlan(),
+    updatedAtMs: now,
+    updatedAt: pastDate(100),
+  }));
+  // Seller cannot overwrite existing plan; Owner can
+  await assertFails(saleRef(sellerDb).update({
+    installmentPlan: validPlan({ surchargeAmount: 500, items: [{ number: 1, dueAtMs: now + 86400000, amount: 5250 }, { number: 2, dueAtMs: now + 86400000 * 31, amount: 5250 }] }),
+    updatedAtMs: now + 10,
+    updatedAt: pastDate(50),
+  }));
+  await assertSucceeds(saleRef(ownerDb).update({
+    installmentPlan: validPlan({ surchargeAmount: 500, items: [{ number: 1, dueAtMs: now + 86400000, amount: 5250 }, { number: 2, dueAtMs: now + 86400000 * 31, amount: 5250 }] }),
+    updatedAtMs: now + 20,
+    updatedAt: pastDate(20),
+  }));
+});
+
+test("46. Store settings/paymentInfo enforces member read and manager-only write", async () => {
+  const storeId = "store_moda";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc(storeId).set(buildStoreDoc(storeId));
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const ref = (db) => db.collection("stores").doc(storeId).collection("settings").doc("paymentInfo");
+
+  const valid = (extra = {}) => ({
+    storeId,
+    alias: "kazita.moda.mp",
+    holderName: "Ana Dueña",
+    bankName: "Mercado Pago",
+    cbuCvu: "0000003100012345678901",
+    mercadoPagoLink: "https://mpago.la/abc123",
+    qrImageUri: "",
+    updatedAtMs: Date.now(),
+    updatedAt: pastDate(50),
+    ...extra,
+  });
+
+  // Insecure non-https link rejected
+  await assertFails(ref(ownerDb).set(valid({ mercadoPagoLink: "http://evil.example" })));
+  // Seller cannot write
+  await assertFails(ref(sellerDb).set(valid()));
+  // Owner creates; Seller reads; Anon denied
+  await assertSucceeds(ref(ownerDb).set(valid()));
+  await assertSucceeds(ref(sellerDb).get());
+  await assertFails(ref(anonDb).get());
+});
+
+test("47. Gift cards block unauthorized read, seller void, over-redeem, expired/voided, and double redeem", async () => {
+  const storeId = "store_moda";
+  const code = "9K4M2P7X8R";
+  const expiredCode = "8H3N5Q7W9Z";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc(storeId).set(buildStoreDoc(storeId));
+  });
+
+  const ownerDb = testEnv.authenticatedContext("uid-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-s1", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const cardRef = (db, c = code) => db.collection("stores").doc(storeId).collection("gift_cards").doc(c);
+  const redRef = (db, c, rId) => cardRef(db, c).collection("redemptions").doc(rId);
+
+  const now = Date.now();
+  const cardDoc = (extra = {}) => ({
+    storeId,
+    amount: 10000,
+    balance: 10000,
+    expiresAtMs: now + 86400000 * 30,
+    statusRaw: "ACTIVE",
+    originSaleId: "sale_gc_1",
+    buyerName: "Lucía",
+    recipientName: "Sofía",
+    createdByUid: "uid-s1",
+    createdByEmail: SELLER_MODA_EMAIL,
+    createdByName: "Camila",
+    createdAtMs: now,
+    updatedAtMs: now,
+    createdAt: pastDate(50),
+    updatedAt: pastDate(50),
+    ...extra,
+  });
+
+  // Seller creates valid gift card
+  await assertSucceeds(cardRef(sellerDb).set(cardDoc()));
+  // Outsider / public cannot read
+  await assertFails(cardRef(anonDb).get());
+  // Member can read
+  await assertSucceeds(cardRef(sellerDb).get());
+  // Seller CANNOT void
+  await assertFails(cardRef(sellerDb).update({
+    statusRaw: "VOIDED",
+    voidedAtMs: now,
+    voidedBy: SELLER_MODA_EMAIL,
+    voidReason: "Intento vendedor",
+    updatedAtMs: now,
+    updatedAt: pastDate(20),
+  }));
+
+  // Direct balance decrease WITHOUT matching redemption doc is rejected
+  await assertFails(cardRef(sellerDb).update({
+    balance: 5000,
+    statusRaw: "ACTIVE",
+    lastRedemptionId: "red_missing",
+    updatedAtMs: now,
+    updatedAt: pastDate(20),
+  }));
+
+  // Atomic redemption of 4000 leaves 6000
+  const batch1 = sellerDb.batch();
+  batch1.update(cardRef(sellerDb), {
+    balance: 6000,
+    statusRaw: "ACTIVE",
+    lastRedemptionId: "red_1",
+    updatedAtMs: now + 10,
+    updatedAt: pastDate(10),
+  });
+  batch1.set(redRef(sellerDb, code, "red_1"), {
+    storeId,
+    code,
+    saleId: "s_1",
+    amount: 4000,
+    balanceAfter: 6000,
+    redeemedByUid: "uid-s1",
+    redeemedByEmail: SELLER_MODA_EMAIL,
+    redeemedByName: "Camila",
+    createdAtMs: now + 10,
+    createdAt: pastDate(10),
+  });
+  await assertSucceeds(batch1.commit());
+
+  // Reusing same redemptionId ("double redeem") rejected
+  const batchDup = sellerDb.batch();
+  batchDup.update(cardRef(sellerDb), {
+    balance: 2000,
+    statusRaw: "ACTIVE",
+    lastRedemptionId: "red_1",
+    updatedAtMs: now + 20,
+    updatedAt: pastDate(5),
+  });
+  batchDup.set(redRef(sellerDb, code, "red_1"), {
+    storeId,
+    code,
+    saleId: "s_dup",
+    amount: 4000,
+    balanceAfter: 2000,
+    redeemedByUid: "uid-s1",
+    redeemedByEmail: SELLER_MODA_EMAIL,
+    redeemedByName: "Camila",
+    createdAtMs: now + 20,
+    createdAt: pastDate(5),
+  });
+  await assertFails(batchDup.commit());
+
+  // Redeem > remaining balance (negative balance) rejected
+  const batchOver = sellerDb.batch();
+  batchOver.update(cardRef(sellerDb), {
+    balance: -100,
+    statusRaw: "USED",
+    lastRedemptionId: "red_over",
+    updatedAtMs: now + 20,
+    updatedAt: pastDate(5),
+  });
+  batchOver.set(redRef(sellerDb, code, "red_over"), {
+    storeId,
+    code,
+    saleId: "s_over",
+    amount: 6100,
+    balanceAfter: -100,
+    redeemedByUid: "uid-s1",
+    redeemedByEmail: SELLER_MODA_EMAIL,
+    redeemedByName: "Camila",
+    createdAtMs: now + 20,
+    createdAt: pastDate(5),
+  });
+  await assertFails(batchOver.commit());
+
+  // Expired gift card cannot be redeemed
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("stores").doc(storeId).collection("gift_cards").doc(expiredCode).set(
+      cardDoc({ expiresAtMs: now - 86400000 })
+    );
+  });
+  const batchExp = sellerDb.batch();
+  batchExp.update(cardRef(sellerDb, expiredCode), {
+    balance: 0,
+    statusRaw: "USED",
+    lastRedemptionId: "red_exp",
+    updatedAtMs: now,
+    updatedAt: pastDate(5),
+  });
+  batchExp.set(redRef(sellerDb, expiredCode, "red_exp"), {
+    storeId,
+    code: expiredCode,
+    saleId: "s_exp",
+    amount: 10000,
+    balanceAfter: 0,
+    redeemedByUid: "uid-s1",
+    redeemedByEmail: SELLER_MODA_EMAIL,
+    redeemedByName: "Camila",
+    createdAtMs: now,
+    createdAt: pastDate(5),
+  });
+  await assertFails(batchExp.commit());
+
+  // Owner voids active card; subsequent redeem rejected
+  await assertSucceeds(cardRef(ownerDb).update({
+    statusRaw: "VOIDED",
+    voidedAtMs: now + 50,
+    voidedBy: OWNER_MODA_EMAIL,
+    voidReason: "Error de carga",
+    updatedAtMs: now + 50,
+    updatedAt: pastDate(5),
+  }));
+  const batchVoid = sellerDb.batch();
+  batchVoid.update(cardRef(sellerDb), {
+    balance: 0,
+    statusRaw: "USED",
+    lastRedemptionId: "red_after_void",
+    updatedAtMs: now + 60,
+    updatedAt: pastDate(2),
+  });
+  batchVoid.set(redRef(sellerDb, code, "red_after_void"), {
+    storeId,
+    code,
+    saleId: "s_void",
+    amount: 6000,
+    balanceAfter: 0,
+    redeemedByUid: "uid-s1",
+    redeemedByEmail: SELLER_MODA_EMAIL,
+    redeemedByName: "Camila",
+    createdAtMs: now + 60,
+    createdAt: pastDate(2),
+  });
+  await assertFails(batchVoid.commit());
+});
+
+
 
 
 

@@ -150,7 +150,8 @@ fun StoreSettingsScreen(
     onConsumeInitialFocus: () -> Unit = {},
     onOpenQrPoster: () -> Unit = {},
     onOpenStoreCard: () -> Unit = {},
-    onOpenBranding: () -> Unit = {}
+    onOpenBranding: () -> Unit = {},
+    onOpenPaymentInfo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val brand = LocalKazitaBrand.current
@@ -1044,6 +1045,59 @@ fun StoreSettingsScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("settings_open_branding_button")
+                    ) {
+                        Text(
+                            text = "Abrir",
+                            color = brand.primaryContent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = brand.surface),
+                border = BorderStroke(1.dp, brand.border),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCode2,
+                        contentDescription = null,
+                        tint = brand.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.quick_pay_settings_title),
+                            color = brand.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = stringResource(R.string.quick_pay_settings_subtitle),
+                            color = brand.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenPaymentInfo,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_payment_info_button")
                     ) {
                         Text(
                             text = "Abrir",
