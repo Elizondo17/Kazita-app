@@ -7523,6 +7523,116 @@ test("47. Gift cards block unauthorized read, seller void, over-redeem, expired/
   await assertFails(batchVoid.commit());
 });
 
+test("48. Product variants: manager CRUD, private cost isolation, concurrent multi-variant sale, negative stock & delta guards", async () => {
+  const storeId = "store_variants_sec";
+  const productId = "prod_remera_v1";
+  const varM = "v_negro_m";
+  const varL = "v_negro_l";
+  const now = Date.now() - 1000;
+  const ownerDb = testEnv.authenticatedContext("uid-v-owner", { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext("uid-v-seller", { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("stores").doc(storeId).set({
+      ...buildStoreDoc(storeId),
+      adminEmails: [],
+      sellerEmails: [SELLER_MODA_EMAIL],
+      memberEmails: [OWNER_MODA_EMAIL, SELLER_MODA_EMAIL],
+      currentAdminsCount: 0,
+      currentSellersCount: 1,
+      sellersCanRegisterReturns: false,
+    });
+    await adminDb.collection("stores").doc(storeId).collection("products").doc(productId).set({
+      storeId,
+      name: "Remera Oversize",
+      category: "Indumentaria",
+      photoUrl: "",
+      detectedColors: [],
+      stock: 10,
+      inStock: true,
+      minStock: 2,
+      salePrice: 18500,
+      commission: { type: "FIXED", value: 0, enabled: false },
+      fixedSellerProfit: 0,
+      visible: true,
+      allowPreOrderWithoutStock: false,
+      lowStockAlertSent: false,
+      active: true,
+      hasVariants: true,
+      variantAttributes: [{ name: "Talle", values: ["M", "L"] }, { name: "Color", values: ["Negro"] }],
+      variantCount: 2,
+      updatedAtMs: now,
+      createdAt: pastDate(60),
+      updatedAt: pastDate(60),
+    });
+  });
+
+  const prodRef = (db) => db.collection("stores").doc(storeId).collection("products").doc(productId);
+  const varRef = (db, vid) => prodRef(db).collection("variants").doc(vid);
+  const baseVariant = (vid, talle, stock) => ({
+    storeId,
+    productId,
+    attrs: { Talle: talle, Color: "Negro" },
+    label: `Negro · ${talle}`,
+    stock,
+    visible: true,
+    photoUrl: "",
+    deleted: false,
+    deletedAtMs: 0,
+    deletedBy: "",
+    updatedAtMs: now,
+    updatedAt: pastDate(30),
+  });
+
+  // Owner creates 2 variants and private cost override
+  await assertSucceeds(varRef(ownerDb, varM).set(baseVariant(varM, "M", 5)));
+  await assertSucceeds(varRef(ownerDb, varL).set(baseVariant(varL, "L", 5)));
+  await assertSucceeds(
+    varRef(ownerDb, varM).collection("private").doc("cost").set({
+      unitCost: 9500,
+      updatedAtMs: now,
+      updatedAt: pastDate(30),
+    })
+  );
+
+  // Public variant doc forbids unitCost/cost
+  await assertFails(
+    varRef(ownerDb, "v_bad_cost").set({ ...baseVariant("v_bad_cost", "XL", 2), unitCost: 9000 })
+  );
+
+  // Seller can read visible variants, CANNOT read private/cost
+  await assertSucceeds(varRef(sellerDb, varM).get());
+  await assertFails(varRef(sellerDb, varM).collection("private").doc("cost").get());
+
+  // Seller can sell 2 variants atomically in the same batch (5->4, 5->4, product 10->8)
+  const saleBatch = sellerDb.batch();
+  saleBatch.update(varRef(sellerDb, varM), { stock: 4, updatedAtMs: now + 10, updatedAt: pastDate(10) });
+  saleBatch.update(varRef(sellerDb, varL), { stock: 4, updatedAtMs: now + 10, updatedAt: pastDate(10) });
+  saleBatch.update(prodRef(sellerDb), { stock: 8, inStock: true, updatedAtMs: now + 10, updatedAt: pastDate(10) });
+  await assertSucceeds(saleBatch.commit());
+
+  // Seller CANNOT decrement variant into negative stock
+  const negBatch = sellerDb.batch();
+  negBatch.update(varRef(sellerDb, varM), { stock: -1, updatedAtMs: now + 20, updatedAt: pastDate(5) });
+  negBatch.update(prodRef(sellerDb), { stock: 3, inStock: true, updatedAtMs: now + 20, updatedAt: pastDate(5) });
+  await assertFails(negBatch.commit());
+
+  // Seller CANNOT edit variant price or visible
+  await assertFails(
+    varRef(sellerDb, varM).update({ priceOverride: 100, updatedAtMs: now + 30, updatedAt: pastDate(5) })
+  );
+  await assertFails(
+    varRef(sellerDb, varM).update({ visible: false, updatedAtMs: now + 30, updatedAt: pastDate(5) })
+  );
+
+  // Seller CANNOT decrement variant by 2 while only reducing parent product by 1
+  const mismatchBatch = sellerDb.batch();
+  mismatchBatch.update(varRef(sellerDb, varM), { stock: 2, updatedAtMs: now + 40, updatedAt: pastDate(2) });
+  mismatchBatch.update(prodRef(sellerDb), { stock: 7, inStock: true, updatedAtMs: now + 40, updatedAt: pastDate(2) });
+  await assertFails(mismatchBatch.commit());
+});
+
 
 
 

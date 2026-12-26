@@ -98,6 +98,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1963,9 +1964,29 @@ fun WhatsappOrderReviewDialog(
         editableLines.filter { it.matchedProductId == null || productMap[it.matchedProductId] == null }
     }
 
-    val allMatchedCartLines = remember(recognizedLines) {
+    val variantsByProductId by viewModel.variantsByProductId.collectAsState()
+    LaunchedEffect(recognizedLines) {
+        recognizedLines.forEach { (_, prod) ->
+            if (prod.hasVariants) {
+                viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false)
+            }
+        }
+    }
+
+    val allMatchedCartLines = remember(recognizedLines, variantsByProductId) {
         recognizedLines.map { (line, prod) ->
-            CartLineItem(product = prod, quantity = line.parsedQty.coerceAtLeast(1))
+            val v = if (line.variantId.isNotBlank()) {
+                variantsByProductId[prod.id]?.firstOrNull { it.id == line.variantId && !it.deleted }
+            } else null
+            CartLineItem(
+                product = prod,
+                quantity = line.parsedQty.coerceAtLeast(1),
+                variantId = line.variantId,
+                variantLabel = line.variantLabel.ifBlank { v?.resolvedLabel(prod.variantAttributes.map { it.name }).orEmpty() },
+                variantPriceOverride = v?.priceOverride,
+                variantPhotoUrl = v?.photoUrl.orEmpty(),
+                variantStock = v?.stock
+            )
         }
     }
     val cartPricing = remember(discountCodeInput, allMatchedCartLines, discountCodes, promotions) {
@@ -1975,18 +1996,38 @@ fun WhatsappOrderReviewDialog(
     val appTotal = cartPricing.finalTotal
 
     val hasOverstockConflictOnSale = recognizedLines.any { (line, prod) ->
-        line.destination == WhatsappLineDestination.SALE && line.parsedQty > prod.stock
+        val vStock = if (line.variantId.isNotBlank()) {
+            variantsByProductId[prod.id]?.firstOrNull { it.id == line.variantId && !it.deleted }?.stock
+        } else null
+        val avail = vStock ?: prod.stock
+        line.destination == WhatsappLineDestination.SALE && line.parsedQty > avail
     }
 
-    val saleCartLines = remember(recognizedLines) {
-        val merged = linkedMapOf<String, Int>()
+    val saleCartLines = remember(recognizedLines, variantsByProductId) {
+        val merged = linkedMapOf<String, Triple<KazitaProduct, String, Pair<String, Int>>>()
         recognizedLines.forEach { (line, prod) ->
-            if (line.destination == WhatsappLineDestination.SALE && prod.stock > 0 && line.parsedQty <= prod.stock) {
-                merged[prod.id] = ((merged[prod.id] ?: 0) + line.parsedQty).coerceAtMost(prod.stock)
+            val v = if (line.variantId.isNotBlank()) {
+                variantsByProductId[prod.id]?.firstOrNull { it.id == line.variantId && !it.deleted }
+            } else null
+            val avail = v?.stock ?: prod.stock
+            if (line.destination == WhatsappLineDestination.SALE && avail > 0 && line.parsedQty <= avail) {
+                val key = if (line.variantId.isNotBlank()) "${prod.id}:${line.variantId}" else prod.id
+                val prev = merged[key]?.third?.second ?: 0
+                val lbl = line.variantLabel.ifBlank { v?.resolvedLabel(prod.variantAttributes.map { it.name }).orEmpty() }
+                merged[key] = Triple(prod, line.variantId, lbl to (prev + line.parsedQty).coerceAtMost(avail))
             }
         }
-        merged.mapNotNull { (pid, qty) ->
-            productMap[pid]?.let { CartLineItem(product = it, quantity = qty) }
+        merged.values.map { (prod, vid, lblQty) ->
+            val v = if (vid.isNotBlank()) variantsByProductId[prod.id]?.firstOrNull { it.id == vid } else null
+            CartLineItem(
+                product = prod,
+                quantity = lblQty.second,
+                variantId = vid,
+                variantLabel = lblQty.first,
+                variantPriceOverride = v?.priceOverride,
+                variantPhotoUrl = v?.photoUrl.orEmpty(),
+                variantStock = v?.stock
+            )
         }
     }
     val preOrderPairs = remember(recognizedLines) {
@@ -2339,11 +2380,18 @@ fun WhatsappOrderReviewDialog(
             )
         }
         recognizedLines.forEach { (line, prod) ->
-            val currentUnitPrice = prod.effectiveSalePrice(nowMs)
+            val matchedVar = if (line.variantId.isNotBlank()) {
+                variantsByProductId[prod.id]?.firstOrNull { it.id == line.variantId && !it.deleted }
+            } else null
+            val availStock = matchedVar?.stock ?: prod.stock
+            val currentUnitPrice = matchedVar?.effectivePriceWithOffer(prod.salePrice, prod.offer, nowMs)?.effectivePrice
+                ?: prod.effectiveSalePrice(nowMs)
             val priceChanged = line.catalogUnitPrice != null &&
                 kotlin.math.abs(line.catalogUnitPrice - currentUnitPrice) > 0.5
-            val overStock = line.destination == WhatsappLineDestination.SALE && line.parsedQty > prod.stock
+            val overStock = line.destination == WhatsappLineDestination.SALE && line.parsedQty > availStock
             val isPreOrderLine = line.destination == WhatsappLineDestination.PRE_ORDER
+            val displayVarLabel = line.variantLabel.ifBlank { matchedVar?.resolvedLabel(prod.variantAttributes.map { it.name }).orEmpty() }
+            val lineDisplayName = if (displayVarLabel.isNotBlank()) "${prod.name} · $displayVarLabel" else prod.name
 
             Card(
                 shape = RoundedCornerShape(14.dp),
@@ -2373,13 +2421,13 @@ fun WhatsappOrderReviewDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = prod.name,
+                                text = lineDisplayName,
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp
                             )
                             Text(
-                                text = "${formatCurrency(currentUnitPrice)} c/u • Stock: ${prod.stock} u.",
+                                text = "${formatCurrency(currentUnitPrice)} c/u • Stock: $availStock u.",
                                 color = brand.textSecondary,
                                 fontSize = 12.sp
                             )

@@ -1,5 +1,27 @@
 [
   {
+    "releaseSeq": 16,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-25",
+    "important": true,
+    "entries": [
+      {
+        "icon": "inventory",
+        "title": "Variantes: talle y color",
+        "text": "Cargá talles, colores o tus propios atributos con stock propio por opción, alertas y selector en ventas y catálogo web.",
+        "audience": "ALL",
+        "destination": "STOCK"
+      },
+      {
+        "icon": "inventory",
+        "title": "Cambio de talle",
+        "text": "Registrá cambios rápidos de talle o color desde una venta ajustando el stock de cada variante en el mismo paso.",
+        "audience": "OWNER_ADMIN",
+        "destination": "STOCK"
+      }
+    ]
+  },
+  {
     "releaseSeq": 15,
     "versionName": "1.5.0",
     "fecha": "2026-12-25",

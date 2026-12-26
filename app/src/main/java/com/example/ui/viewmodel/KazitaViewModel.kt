@@ -57,7 +57,13 @@ import com.example.data.model.KazitaSale
 import com.example.data.model.KazitaSampleData
 import com.example.data.model.KazitaSessionUser
 import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
+import com.example.data.model.MAX_PRODUCT_VARIANTS
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
+import com.example.data.model.MAX_VARIANT_VALUE_CHARS
+import com.example.data.model.ProductVariant
+import com.example.data.model.ProductVariantMath
+import com.example.data.model.VariantAttributeDef
+import com.example.data.model.VariantOutOfStockAlert
 import com.example.data.model.MemberInviteWhatsappPayload
 import com.example.data.model.PendingCleanupState
 import com.example.data.model.PendingOfflineSaleLine
@@ -223,6 +229,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 
 class KazitaViewModel(application: Application) : AndroidViewModel(application) {
@@ -884,6 +891,22 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         dismissedAtStock == null || prod.stock < dismissedAtStock
                     }
                 }.sortedBy { it.stock }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // Caché bajo demanda de variantes (optimiza lecturas de Spark: solo se cargan al abrir producto o Vender).
+    private val _variantsByProductId = MutableStateFlow<Map<String, List<ProductVariant>>>(emptyMap())
+    val variantsByProductId: StateFlow<Map<String, List<ProductVariant>>> = _variantsByProductId.asStateFlow()
+
+    private val _variantsLoadingIds = MutableStateFlow<Set<String>>(emptySet())
+    val variantsLoadingIds: StateFlow<Set<String>> = _variantsLoadingIds.asStateFlow()
+
+    val activeOutOfStockVariantAlerts: StateFlow<List<VariantOutOfStockAlert>> =
+        combine(activeStoreProducts, _variantsByProductId, _sessionUser, _showSuperuserMasterPanel) { products, varMap, user, inMasterPanel ->
+            if (user == null || !user.role.isStoreManager || (user.role == KazitaRole.SUPERUSER && inMasterPanel)) {
+                emptyList()
+            } else {
+                ProductVariantMath.findOutOfStockVariantAlerts(products, varMap)
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -6654,7 +6677,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             lowStockAlertSent = if (safeStock > safeMinStock) false else (existingProd?.lowStockAlertSent ?: false),
             active = true,
             updatedAtMs = System.currentTimeMillis(),
-            offer = cleanOffer
+            offer = cleanOffer,
+            hasVariants = existingProd?.hasVariants ?: false,
+            variantAttributes = existingProd?.variantAttributes.orEmpty(),
+            variantCount = existingProd?.variantCount ?: 0
         )
 
         _products.value = if (existingProd == null) {
@@ -7104,6 +7130,185 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    // ==================== PRODUCT VARIANTS (TALLE, COLOR Y ATRIBUTOS PROPIOS) ====================
+
+    fun loadProductVariantsIfNeeded(
+        productId: String,
+        forceRefresh: Boolean = false,
+        includeDeleted: Boolean = false,
+        includePrivateCost: Boolean = false
+    ) {
+        val user = _sessionUser.value ?: return
+        val store = resolveActiveUnblockedStore() ?: return
+        if (productId.isBlank()) return
+        if (!forceRefresh && _variantsByProductId.value.containsKey(productId)) return
+        if (!user.isCloudAuthenticated) return
+        if (productId in _variantsLoadingIds.value) return
+        _variantsLoadingIds.value = _variantsLoadingIds.value + productId
+        viewModelScope.launch {
+            val res = cloudRepo.fetchProductVariants(
+                storeId = store.id,
+                productId = productId,
+                includeDeleted = includeDeleted,
+                includePrivateCost = includePrivateCost && user.role.isStoreManager
+            )
+            res.onSuccess { list ->
+                _variantsByProductId.value = _variantsByProductId.value + (productId to list)
+            }
+            _variantsLoadingIds.value = _variantsLoadingIds.value - productId
+        }
+    }
+
+    fun getCachedVariants(productId: String, includeDeleted: Boolean = false): List<ProductVariant> =
+        _variantsByProductId.value[productId].orEmpty().let { list ->
+            if (includeDeleted) list else list.filter { !it.deleted }
+        }
+
+    fun saveProductVariants(
+        productId: String,
+        attributes: List<VariantAttributeDef>,
+        variants: List<ProductVariant>,
+        removedVariantIdsToHardDelete: List<String> = emptyList()
+    ): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden editar variantes."
+            return false
+        }
+        val cleanAttrs = ProductVariantMath.sanitizeAttributes(attributes)
+        val bounded = variants.take(MAX_PRODUCT_VARIANTS)
+        val activeCount = ProductVariantMath.activeVariantCount(bounded)
+        val totalStock = ProductVariantMath.computeTotalStock(bounded)
+        val nowMs = System.currentTimeMillis()
+        val existingVariantsMap = _variantsByProductId.value
+        val existingProducts = _products.value
+
+        _variantsByProductId.value = existingVariantsMap + (productId to bounded)
+        _products.value = existingProducts.map { prod ->
+            if (prod.id == productId && prod.storeId == store.id) {
+                prod.copy(
+                    hasVariants = activeCount > 0 || cleanAttrs.isNotEmpty(),
+                    variantAttributes = cleanAttrs,
+                    variantCount = activeCount,
+                    stock = totalStock,
+                    inStock = totalStock > 0,
+                    updatedAtMs = nowMs
+                )
+            } else prod
+        }
+        persistLocal()
+        _actionFeedback.value = "Variantes guardadas ($activeCount activas • Stock total: $totalStock u.)."
+
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.saveProductVariantsBatch(
+                    storeId = store.id,
+                    productId = productId,
+                    attributes = cleanAttrs,
+                    variants = bounded,
+                    removedVariantIdsToHardDelete = removedVariantIdsToHardDelete,
+                    isManager = true
+                )
+                if (res.isFailure) {
+                    _variantsByProductId.value = existingVariantsMap
+                    _products.value = existingProducts
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al guardar variantes en la nube."
+                }
+            }
+        }
+        return true
+    }
+
+    fun adjustVariantStock(productId: String, variantId: String, deltaUnits: Int): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = "Solo dueños o administradores pueden ajustar stock."
+            return false
+        }
+        val currentList = _variantsByProductId.value[productId].orEmpty()
+        val target = currentList.firstOrNull { it.id == variantId } ?: return false
+        val nextVarStock = (target.stock + deltaUnits).coerceIn(0, 1_000_000)
+        val actualDelta = nextVarStock - target.stock
+        if (actualDelta == 0) return true
+        val nowMs = System.currentTimeMillis()
+        val prevVarMap = _variantsByProductId.value
+        val prevProds = _products.value
+        val nextList = currentList.map { if (it.id == variantId) it.copy(stock = nextVarStock, updatedAtMs = nowMs) else it }
+        val nextTotal = ProductVariantMath.computeTotalStock(nextList)
+        _variantsByProductId.value = prevVarMap + (productId to nextList)
+        _products.value = prevProds.map { prod ->
+            if (prod.id == productId) {
+                prod.copy(stock = nextTotal, inStock = nextTotal > 0, updatedAtMs = nowMs)
+            } else prod
+        }
+        persistLocal()
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.adjustVariantStockTransaction(store.id, productId, variantId, actualDelta)
+                if (res.isFailure) {
+                    _variantsByProductId.value = prevVarMap
+                    _products.value = prevProds
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al ajustar stock de la variante."
+                }
+            }
+        }
+        return true
+    }
+
+    fun setExactVariantStock(productId: String, variantId: String, exactStock: Int): Boolean {
+        val target = _variantsByProductId.value[productId]?.firstOrNull { it.id == variantId } ?: return false
+        val delta = exactStock.coerceAtLeast(0) - target.stock
+        if (delta == 0) return true
+        return adjustVariantStock(productId, variantId, delta)
+    }
+
+    fun softDeleteOrRestoreVariant(productId: String, variantId: String, restore: Boolean): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) return false
+        val currentList = _variantsByProductId.value[productId].orEmpty()
+        val target = currentList.firstOrNull { it.id == variantId } ?: return false
+        val nowMs = System.currentTimeMillis()
+        val prevVarMap = _variantsByProductId.value
+        val prevProds = _products.value
+        val nextList = currentList.map { v ->
+            if (v.id == variantId) {
+                v.copy(
+                    deleted = !restore,
+                    deletedAtMs = if (restore) 0L else nowMs,
+                    deletedBy = if (restore) "" else user.email.trim().lowercase(),
+                    updatedAtMs = nowMs
+                )
+            } else v
+        }
+        val nextTotal = ProductVariantMath.computeTotalStock(nextList)
+        val nextCount = ProductVariantMath.activeVariantCount(nextList)
+        _variantsByProductId.value = prevVarMap + (productId to nextList)
+        _products.value = prevProds.map { prod ->
+            if (prod.id == productId) {
+                prod.copy(stock = nextTotal, inStock = nextTotal > 0, variantCount = nextCount, updatedAtMs = nowMs)
+            } else prod
+        }
+        persistLocal()
+        _actionFeedback.value = if (restore) "Variante restaurada." else "Variante movida a papelera."
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.softDeleteOrRestoreVariantBatch(store.id, productId, target, restore, user.email)
+                if (res.isFailure) {
+                    _variantsByProductId.value = prevVarMap
+                    _products.value = prevProds
+                    persistLocal()
+                    _actionFeedback.value = res.exceptionOrNull()?.message ?: "Error al actualizar variante."
+                }
+            }
+        }
+        return true
+    }
+
     fun bulkDeleteProducts(productIds: List<String>): Int {
         val user = _sessionUser.value ?: return 0
         val store = resolveActiveUnblockedStore() ?: return 0
@@ -7276,7 +7481,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     productName = line.product.name,
                     quantity = line.quantity,
                     unitPrice = line.effectiveUnitPrice(now),
-                    sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit()
+                    sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit(),
+                    variantId = line.variantId,
+                    variantLabel = line.variantLabel
                 )
             },
             sellerId = seller.id,
@@ -7807,8 +8014,16 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         for (line in cartLines) {
             val latest = _products.value.firstOrNull { it.id == line.product.id }
             if (latest == null || latest.stock < line.quantity) {
-                _actionFeedback.value = "Stock insuficiente para '${line.product.name}'."
+                _actionFeedback.value = "Stock insuficiente para '${line.displayName}'."
                 return false
+            }
+            if (line.variantId.isNotBlank()) {
+                val cachedVar = _variantsByProductId.value[line.product.id]?.firstOrNull { it.id == line.variantId }
+                val knownVarStock = cachedVar?.stock ?: line.variantStock
+                if (knownVarStock != null && knownVarStock < line.quantity) {
+                    _actionFeedback.value = "Stock insuficiente para '${line.displayName}' (quedan $knownVarStock u.)."
+                    return false
+                }
             }
         }
 
@@ -7856,11 +8071,26 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val sellerProfit = computeProratedSellerProfit(pricing)
-        val summary = cartLines.joinToString(" • ") { "${it.quantity}x ${it.product.name}" }
+        val summary = cartLines.joinToString(" • ") { "${it.quantity}x ${it.displayName}" }
         val receiptLines = pricing.toReceiptLines()
         val qtyMap = cartLines.groupBy { it.product.id }.mapValues { (_, list) -> list.sumOf { it.quantity } }
+        val variantQtyMap = cartLines.filter { it.variantId.isNotBlank() }
+            .groupBy { it.product.id to it.variantId }
+            .mapValues { (_, list) -> list.sumOf { it.quantity } }
 
         val previousProducts = _products.value
+        val previousVariantsMap = _variantsByProductId.value
+        if (variantQtyMap.isNotEmpty()) {
+            val nextVarMap = previousVariantsMap.toMutableMap()
+            variantQtyMap.forEach { (key, dec) ->
+                val (pid, vid) = key
+                val curList = nextVarMap[pid] ?: return@forEach
+                nextVarMap[pid] = curList.map { v ->
+                    if (v.id == vid) v.copy(stock = (v.stock - dec).coerceAtLeast(0), updatedAtMs = now) else v
+                }
+            }
+            _variantsByProductId.value = nextVarMap
+        }
         val previousMembers = _members.value
         val previousClients = _clients.value
         val previousDiscountCodes = _discountCodes.value
@@ -8033,7 +8263,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         productName = line.product.name,
                         quantity = line.quantity,
                         unitPrice = line.effectiveUnitPrice(now),
-                        sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit()
+                        sellerProfitPerUnit = line.product.effectiveSellerProfitPerUnit(),
+                        variantId = line.variantId,
+                        variantLabel = line.variantLabel
                     )
                 },
                 sellerId = seller.id,
@@ -8074,7 +8306,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                                 previousMembers,
                                 previousClients,
                                 previousDiscountCodes,
-                                previousPromotions
+                                previousPromotions,
+                                previousVariantsMap
                             )
                         }
                     )
@@ -8089,7 +8322,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                         previousMembers,
                         previousClients,
                         previousDiscountCodes,
-                        previousPromotions
+                        previousPromotions,
+                        previousVariantsMap
                     )
                 }
             }
@@ -8104,9 +8338,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         previousMembers: List<StoreMember>,
         previousClients: List<StoreClient>,
         previousDiscountCodes: List<DiscountCode> = _discountCodes.value,
-        previousPromotions: List<KazitaPromotion> = _promotions.value
+        previousPromotions: List<KazitaPromotion> = _promotions.value,
+        previousVariantsMap: Map<String, List<ProductVariant>> = _variantsByProductId.value
     ) {
         _products.value = previousProducts
+        _variantsByProductId.value = previousVariantsMap
         _members.value = previousMembers
         _clients.value = previousClients
         _discountCodes.value = previousDiscountCodes
@@ -10157,10 +10393,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                 val unitP = line.effectiveUnitPrice(nowMs)
                 KazitaExchangeLine(
                     productId = line.product.id,
-                    productName = line.product.name,
+                    productName = line.displayName,
                     quantity = line.quantity,
                     unitPrice = unitP,
-                    subtotal = kotlin.math.round((unitP * line.quantity) * 100.0) / 100.0
+                    subtotal = kotlin.math.round((unitP * line.quantity) * 100.0) / 100.0,
+                    variantId = line.variantId,
+                    variantLabel = line.variantLabel
                 )
             }
         } else emptyList()
@@ -11158,94 +11396,253 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
 
-        // Coalesce repeated normalized names within the same file to prevent duplicate products
-        val coalescedByNormName = linkedMapOf<String, ProductImportPreparedItem>()
-        val nowMs = System.currentTimeMillis()
+        // Group rows by normalized product name so variant rows collapse into 1 parent product with variants
+        val rowsByNormName = linkedMapOf<String, MutableList<ProductImportRowPreview>>()
         selectedActionableRows.forEach { row ->
             val normName = normalizeProductLookupKey(row.parsed.name)
-            val priorPlanned = coalescedByNormName[normName]
-            val existing = priorPlanned?.product ?: row.matchedProductId?.let { storeProductsById[it] }
-            val isTrulyNew = existing == null || (priorPlanned != null && priorPlanned.isNew)
-            val resolvedId = priorPlanned?.product?.id
-                ?: existing?.id
+            rowsByNormName.getOrPut(normName) { mutableListOf() }.add(row)
+        }
+
+        val coalescedByNormName = linkedMapOf<String, ProductImportPreparedItem>()
+        val nowMs = System.currentTimeMillis()
+        rowsByNormName.forEach { (normName, groupRows) ->
+            val firstRow = groupRows.first()
+            val lastRow = groupRows.last()
+            val existing = firstRow.matchedProductId?.let { storeProductsById[it] }
+            val isTrulyNew = existing == null
+            val resolvedId = existing?.id
                 ?: "prod_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
-            val resolvedCommission = existing?.commission ?: SellerCommission()
-            val cleanUnitCost = row.parsed.unitCost.coerceAtLeast(0.0)
-            val cleanStock = row.parsed.stock.coerceAtLeast(0)
-            val cleanMinStock = row.parsed.minStock.coerceAtLeast(0)
-            val resolvedProfit = KazitaProduct(
-                unitCost = cleanUnitCost,
-                commission = resolvedCommission,
-                fixedSellerProfit = existing?.fixedSellerProfit ?: 0.0
-            ).effectiveSellerProfitPerUnit()
-
-            val targetAllowPreOrder = if (callerIsOwner) {
-                row.parsed.allowPreOrderWithoutStock
-            } else {
-                existing?.allowPreOrderWithoutStock ?: false
+            val hasVariantRows = groupRows.any {
+                it.parsed.size.isNotBlank() || it.parsed.color.isNotBlank() || it.parsed.variantLabel.isNotBlank()
             }
 
-            val mergedProduct = if (isTrulyNew) {
-                KazitaProduct(
-                    id = resolvedId,
-                    storeId = store.id,
-                    name = row.parsed.name.trim().take(80),
-                    category = row.parsed.category.trim().take(40).ifBlank { "General" },
-                    photoUrl = row.parsed.photoUrl.trim().take(600),
-                    detectedColors = emptyList(),
-                    stock = cleanStock,
-                    minStock = cleanMinStock,
-                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+            if (!hasVariantRows) {
+                val row = lastRow
+                val resolvedCommission = existing?.commission ?: SellerCommission()
+                val cleanUnitCost = row.parsed.unitCost.coerceAtLeast(0.0)
+                val cleanStock = row.parsed.stock.coerceAtLeast(0)
+                val cleanMinStock = row.parsed.minStock.coerceAtLeast(0)
+                val resolvedProfit = KazitaProduct(
                     unitCost = cleanUnitCost,
-                    fixedSellerProfit = resolvedProfit,
-                    visible = row.parsed.visible,
-                    allowPreOrderWithoutStock = targetAllowPreOrder,
-                    preOrderDepositAmount = 0.0,
-                    lowStockAlertSent = false,
-                    active = true,
-                    updatedAtMs = nowMs,
-                    inStock = cleanStock > 0,
                     commission = resolvedCommission,
-                    offer = null,
-                    importId = importId
-                )
-            } else if (ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES && existing != null) {
-                existing.copy(
-                    stock = cleanStock,
-                    inStock = cleanStock > 0,
-                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
-                    unitCost = cleanUnitCost,
-                    fixedSellerProfit = resolvedProfit,
-                    lowStockAlertSent = if (cleanStock > existing.minStock) false else existing.lowStockAlertSent,
-                    updatedAtMs = nowMs
-                )
-            } else if (existing != null) {
-                existing.copy(
-                    name = row.parsed.name.trim().take(80),
-                    category = row.parsed.category.trim().take(40).ifBlank { existing.category.ifBlank { "General" } },
-                    photoUrl = row.parsed.photoUrl.trim().take(600).ifBlank { existing.photoUrl },
-                    stock = cleanStock,
-                    inStock = cleanStock > 0,
-                    minStock = cleanMinStock,
-                    salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
-                    unitCost = cleanUnitCost,
-                    fixedSellerProfit = resolvedProfit,
-                    visible = row.parsed.visible,
-                    allowPreOrderWithoutStock = targetAllowPreOrder,
-                    lowStockAlertSent = if (cleanStock > cleanMinStock) false else existing.lowStockAlertSent,
-                    updatedAtMs = nowMs
+                    fixedSellerProfit = existing?.fixedSellerProfit ?: 0.0
+                ).effectiveSellerProfitPerUnit()
+                val targetAllowPreOrder = if (callerIsOwner) {
+                    row.parsed.allowPreOrderWithoutStock
+                } else {
+                    existing?.allowPreOrderWithoutStock ?: false
+                }
+                val mergedProduct = if (isTrulyNew) {
+                    KazitaProduct(
+                        id = resolvedId,
+                        storeId = store.id,
+                        name = row.parsed.name.trim().take(80),
+                        category = row.parsed.category.trim().take(40).ifBlank { "General" },
+                        photoUrl = row.parsed.photoUrl.trim().take(600),
+                        detectedColors = emptyList(),
+                        stock = cleanStock,
+                        minStock = cleanMinStock,
+                        salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                        unitCost = cleanUnitCost,
+                        fixedSellerProfit = resolvedProfit,
+                        visible = row.parsed.visible,
+                        allowPreOrderWithoutStock = targetAllowPreOrder,
+                        preOrderDepositAmount = 0.0,
+                        lowStockAlertSent = false,
+                        active = true,
+                        updatedAtMs = nowMs,
+                        inStock = cleanStock > 0,
+                        commission = resolvedCommission,
+                        offer = null,
+                        importId = importId
+                    )
+                } else if (ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES) {
+                    existing.copy(
+                        stock = cleanStock,
+                        inStock = cleanStock > 0,
+                        salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                        unitCost = cleanUnitCost,
+                        fixedSellerProfit = resolvedProfit,
+                        lowStockAlertSent = if (cleanStock > existing.minStock) false else existing.lowStockAlertSent,
+                        updatedAtMs = nowMs
+                    )
+                } else {
+                    existing.copy(
+                        name = row.parsed.name.trim().take(80),
+                        category = row.parsed.category.trim().take(40).ifBlank { existing.category.ifBlank { "General" } },
+                        photoUrl = row.parsed.photoUrl.trim().take(600).ifBlank { existing.photoUrl },
+                        stock = cleanStock,
+                        inStock = cleanStock > 0,
+                        minStock = cleanMinStock,
+                        salePrice = row.parsed.salePrice.coerceAtLeast(0.0),
+                        unitCost = cleanUnitCost,
+                        fixedSellerProfit = resolvedProfit,
+                        visible = row.parsed.visible,
+                        allowPreOrderWithoutStock = targetAllowPreOrder,
+                        lowStockAlertSent = if (cleanStock > cleanMinStock) false else existing.lowStockAlertSent,
+                        updatedAtMs = nowMs
+                    )
+                }
+                coalescedByNormName[normName] = ProductImportPreparedItem(
+                    rowNumber = row.rowNumber,
+                    product = mergedProduct,
+                    isNew = isTrulyNew,
+                    updateStockAndPricesOnly = !isTrulyNew && ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES
                 )
             } else {
-                return@forEach
-            }
+                val basePrice = groupRows.firstOrNull { it.parsed.salePrice > 0.0 }?.parsed?.salePrice
+                    ?: existing?.salePrice ?: 0.0
+                val baseCost = groupRows.firstOrNull { it.parsed.unitCost > 0.0 }?.parsed?.unitCost
+                    ?: existing?.unitCost ?: 0.0
+                val baseMinStock = firstRow.parsed.minStock.coerceAtLeast(0)
+                val basePhotoUrl = groupRows.firstOrNull { it.parsed.photoUrl.isNotBlank() }?.parsed?.photoUrl
+                    ?: existing?.photoUrl.orEmpty()
+                val baseCategory = firstRow.parsed.category.trim().take(40).ifBlank { existing?.category?.ifBlank { "General" } ?: "General" }
+                val targetAllowPreOrder = if (callerIsOwner) {
+                    firstRow.parsed.allowPreOrderWithoutStock
+                } else {
+                    existing?.allowPreOrderWithoutStock ?: false
+                }
+                val resolvedCommission = existing?.commission ?: SellerCommission()
+                val resolvedProfit = KazitaProduct(
+                    unitCost = baseCost.coerceAtLeast(0.0),
+                    commission = resolvedCommission,
+                    fixedSellerProfit = existing?.fixedSellerProfit ?: 0.0
+                ).effectiveSellerProfitPerUnit()
 
-            coalescedByNormName[normName] = ProductImportPreparedItem(
-                rowNumber = row.rowNumber,
-                product = mergedProduct,
-                isNew = isTrulyNew,
-                updateStockAndPricesOnly = !isTrulyNew && ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES
-            )
+                val sizeValues = mutableListOf<String>()
+                val colorValues = mutableListOf<String>()
+                val variantValues = mutableListOf<String>()
+                val existingVariantsByKey = _variantsByProductId.value[resolvedId].orEmpty()
+                    .filter { !it.deleted }
+                    .associateBy { ProductVariantMath.attrComboKey(it.attrs) }
+                    .toMutableMap()
+
+                groupRows.forEach { r ->
+                    val sz = r.parsed.size.trim().take(MAX_VARIANT_VALUE_CHARS)
+                    val cl = r.parsed.color.trim().take(MAX_VARIANT_VALUE_CHARS)
+                    val vr = r.parsed.variantLabel.trim().take(MAX_VARIANT_VALUE_CHARS)
+                    if (sz.isNotEmpty() && sizeValues.none { it.equals(sz, ignoreCase = true) }) sizeValues += sz
+                    if (cl.isNotEmpty() && colorValues.none { it.equals(cl, ignoreCase = true) }) colorValues += cl
+                    if (vr.isNotEmpty() && variantValues.none { it.equals(vr, ignoreCase = true) }) variantValues += vr
+                }
+
+                val rawAttrDefs = buildList {
+                    if (sizeValues.isNotEmpty()) add(VariantAttributeDef("Talle", sizeValues))
+                    if (colorValues.isNotEmpty()) add(VariantAttributeDef("Color", colorValues))
+                    if (variantValues.isNotEmpty()) add(VariantAttributeDef("Variante", variantValues))
+                }
+                val cleanAttrDefs = ProductVariantMath.sanitizeAttributes(rawAttrDefs)
+                val attrOrder = cleanAttrDefs.map { it.name }
+
+                val builtVariantsByKey = linkedMapOf<String, ProductVariant>()
+                existingVariantsByKey.forEach { (k, v) -> builtVariantsByKey[k] = v }
+
+                groupRows.forEach { r ->
+                    val attrs = linkedMapOf<String, String>()
+                    r.parsed.size.trim().take(MAX_VARIANT_VALUE_CHARS).takeIf { it.isNotEmpty() }?.let { attrs["Talle"] = it }
+                    r.parsed.color.trim().take(MAX_VARIANT_VALUE_CHARS).takeIf { it.isNotEmpty() }?.let { attrs["Color"] = it }
+                    r.parsed.variantLabel.trim().take(MAX_VARIANT_VALUE_CHARS).takeIf { it.isNotEmpty() }?.let { attrs["Variante"] = it }
+                    if (attrs.isEmpty()) return@forEach
+
+                    val comboKey = ProductVariantMath.attrComboKey(attrs)
+                    val prevVar = builtVariantsByKey[comboKey]
+                    val vid = prevVar?.id?.takeIf { it.isNotBlank() }
+                        ?: ProductVariantMath.normalizeVariantId(attrs, attrOrder)
+                    val priceOverride = r.parsed.salePrice.takeIf { it > 0.0 && kotlin.math.abs(it - basePrice) > 0.01 }
+                    val costOverride = r.parsed.unitCost.takeIf { it > 0.0 && kotlin.math.abs(it - baseCost) > 0.01 }
+                        ?: prevVar?.unitCostOverride
+                    val vPhoto = r.parsed.photoUrl.trim().take(600).ifBlank { prevVar?.photoUrl.orEmpty() }
+                    builtVariantsByKey[comboKey] = ProductVariant(
+                        id = vid,
+                        storeId = store.id,
+                        productId = resolvedId,
+                        attrs = attrs,
+                        label = ProductVariantMath.formatVariantLabel(attrs, attrOrder),
+                        stock = r.parsed.stock.coerceAtLeast(0),
+                        minStock = r.parsed.minStock.takeIf { it != baseMinStock } ?: prevVar?.minStock,
+                        visible = r.parsed.visible,
+                        priceOverride = priceOverride,
+                        photoUrl = vPhoto,
+                        unitCostOverride = costOverride,
+                        hasPrivateCostOverride = costOverride != null,
+                        updatedAtMs = nowMs,
+                        deleted = false
+                    )
+                }
+
+                val mergedVariants = builtVariantsByKey.values.toList().take(MAX_PRODUCT_VARIANTS)
+                val totalVariantStock = ProductVariantMath.computeTotalStock(mergedVariants)
+                val mergedProduct = if (isTrulyNew) {
+                    KazitaProduct(
+                        id = resolvedId,
+                        storeId = store.id,
+                        name = firstRow.parsed.name.trim().take(80),
+                        category = baseCategory,
+                        photoUrl = basePhotoUrl.trim().take(600),
+                        detectedColors = emptyList(),
+                        stock = totalVariantStock,
+                        minStock = baseMinStock,
+                        salePrice = basePrice.coerceAtLeast(0.0),
+                        unitCost = baseCost.coerceAtLeast(0.0),
+                        fixedSellerProfit = resolvedProfit,
+                        visible = groupRows.any { it.parsed.visible },
+                        allowPreOrderWithoutStock = targetAllowPreOrder,
+                        preOrderDepositAmount = 0.0,
+                        lowStockAlertSent = false,
+                        active = true,
+                        updatedAtMs = nowMs,
+                        inStock = totalVariantStock > 0,
+                        commission = resolvedCommission,
+                        offer = null,
+                        importId = importId,
+                        hasVariants = mergedVariants.isNotEmpty(),
+                        variantAttributes = cleanAttrDefs,
+                        variantCount = mergedVariants.size
+                    )
+                } else if (ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES) {
+                    existing.copy(
+                        stock = totalVariantStock,
+                        inStock = totalVariantStock > 0,
+                        salePrice = basePrice.coerceAtLeast(0.0),
+                        unitCost = baseCost.coerceAtLeast(0.0),
+                        fixedSellerProfit = resolvedProfit,
+                        lowStockAlertSent = if (totalVariantStock > existing.minStock) false else existing.lowStockAlertSent,
+                        updatedAtMs = nowMs,
+                        hasVariants = mergedVariants.isNotEmpty(),
+                        variantAttributes = cleanAttrDefs,
+                        variantCount = mergedVariants.size
+                    )
+                } else {
+                    existing.copy(
+                        name = firstRow.parsed.name.trim().take(80),
+                        category = baseCategory,
+                        photoUrl = basePhotoUrl.trim().take(600).ifBlank { existing.photoUrl },
+                        stock = totalVariantStock,
+                        inStock = totalVariantStock > 0,
+                        minStock = baseMinStock,
+                        salePrice = basePrice.coerceAtLeast(0.0),
+                        unitCost = baseCost.coerceAtLeast(0.0),
+                        fixedSellerProfit = resolvedProfit,
+                        visible = groupRows.any { it.parsed.visible },
+                        allowPreOrderWithoutStock = targetAllowPreOrder,
+                        lowStockAlertSent = if (totalVariantStock > baseMinStock) false else existing.lowStockAlertSent,
+                        updatedAtMs = nowMs,
+                        hasVariants = mergedVariants.isNotEmpty(),
+                        variantAttributes = cleanAttrDefs,
+                        variantCount = mergedVariants.size
+                    )
+                }
+                coalescedByNormName[normName] = ProductImportPreparedItem(
+                    rowNumber = firstRow.rowNumber,
+                    product = mergedProduct,
+                    isNew = isTrulyNew,
+                    updateStockAndPricesOnly = !isTrulyNew && ready.mode == ProductImportMode.UPDATE_STOCK_AND_PRICES,
+                    variantAttributes = cleanAttrDefs,
+                    variants = mergedVariants
+                )
+            }
         }
 
         val preparedItems = coalescedByNormName.values.toList()
@@ -11326,18 +11723,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
 
         fun applyCommittedChunkLocally(chunk: ProductImportChunk) {
             val byId = _products.value.associateBy { it.id }.toMutableMap()
+            val nextVariantsMap = _variantsByProductId.value.toMutableMap()
             chunk.items.forEach { item ->
                 val prev = byId[item.product.id]
                 if (!item.isNew && prev != null && detectProductRestockCrossing(prev.stock, item.product.stock)) {
                     checkAndTriggerRestockWaitlistAlert(storeId, item.product.id, item.product.name, prev.stock, item.product.stock)
                 }
                 byId[item.product.id] = item.product
+                if (item.variants.isNotEmpty()) {
+                    nextVariantsMap[item.product.id] = item.variants.sortedBy { it.label.lowercase(Locale.ROOT) }
+                }
             }
             val orderedNew = chunk.items.filter { it.isNew }.map { it.product }
             val existingIds = _products.value.map { it.id }.toSet()
             val updatedExisting = _products.value.map { byId[it.id] ?: it }
             val brandNewToPrepend = orderedNew.filter { it.id !in existingIds }.reversed()
             _products.value = brandNewToPrepend + updatedExisting
+            _variantsByProductId.value = nextVariantsMap
             persistLocal()
         }
 

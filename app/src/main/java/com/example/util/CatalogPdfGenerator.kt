@@ -441,6 +441,20 @@ object CatalogPdfGenerator {
             topY + 44f,
             metaPaint
         )
+        if (item.hasVariants && (item.variants.isNotEmpty() || item.variantAttributes.isNotEmpty())) {
+            val varSummary = com.example.data.model.ProductVariantMath.formatCompactAttributesSummary(
+                attributes = item.variantAttributes,
+                variants = item.variants
+            )
+            if (varSummary.isNotBlank()) {
+                canvas.drawText(
+                    ellipsizeText(varSummary, metaPaint, textMaxWidth),
+                    textLeft,
+                    topY + 58f,
+                    metaPaint
+                )
+            }
+        }
 
         val priceRight = rightX - 12f
         canvas.drawText(formatCurrency(item.salePrice), priceRight, topY + 28f, pricePaint)

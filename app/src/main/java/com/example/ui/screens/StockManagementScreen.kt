@@ -107,12 +107,15 @@ import com.example.R
 import com.example.data.model.KazitaProduct
 import com.example.data.model.KazitaRole
 import com.example.data.model.ProductOffer
+import com.example.data.model.ProductVariant
 import com.example.data.model.StockFilterOption
 import com.example.data.model.StockSortOption
 import com.example.data.model.buildImportErrorsCsv
 import com.example.data.model.buildImportTemplateCsv
 import com.example.data.model.filterAndSortStockProducts
 import com.example.data.model.formatCurrency
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import com.example.ui.components.CollapsibleLowStockAlertRow
 import com.example.ui.components.AddToWaitlistDialog
 import com.example.ui.components.KazitaFormDialog
@@ -146,6 +149,9 @@ fun StockManagementScreen(
     val clients by viewModel.activeStoreClients.collectAsState()
     val waitlistCounts by viewModel.activeWaitlistCountByProduct.collectAsState()
     val visibleLowStockAlerts by viewModel.activeVisibleLowStockAlerts.collectAsState()
+    val variantsByProductId by viewModel.variantsByProductId.collectAsState()
+    val variantsLoadingIds by viewModel.variantsLoadingIds.collectAsState()
+    val outOfStockVariantAlerts by viewModel.activeOutOfStockVariantAlerts.collectAsState()
     val productImportState by viewModel.productImportState.collectAsState()
     val activeImportUndoRecord by viewModel.activeStoreImportUndoRecord.collectAsState()
     val isUndoingProductImport by viewModel.isUndoingProductImport.collectAsState()
@@ -164,6 +170,9 @@ fun StockManagementScreen(
 
     var editingProduct by remember { mutableStateOf<KazitaProduct?>(null) }
     var showProductDialog by remember { mutableStateOf(false) }
+    var variantsManagerProduct by remember { mutableStateOf<KazitaProduct?>(null) }
+    var expandedVariantProductIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var exactQtyVariant by remember { mutableStateOf<Pair<KazitaProduct, ProductVariant>?>(null) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var showUndoImportConfirm by rememberSaveable { mutableStateOf(false) }
     var quickEditProduct by remember { mutableStateOf<KazitaProduct?>(null) }
@@ -194,14 +203,15 @@ fun StockManagementScreen(
     val categories = remember(products) {
         products.map { it.category.trim() }.filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase() }
     }
-    val filtered = remember(products, query, filter, selectedCategory, sortOption, isAdmin) {
+    val filtered = remember(products, query, filter, selectedCategory, sortOption, isAdmin, variantsByProductId) {
         filterAndSortStockProducts(
             products = products,
             query = query,
             filter = filter,
             categoryFilter = selectedCategory,
             sort = sortOption,
-            includeHiddenFilter = isAdmin
+            includeHiddenFilter = isAdmin,
+            variantsByProductId = variantsByProductId
         )
     }
 
@@ -415,7 +425,7 @@ fun StockManagementScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text(stringResource(R.string.stock_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text(stringResource(R.string.variants_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = brand.secondaryContent) },
                         trailingIcon = if (query.isNotBlank()) {
                             {
@@ -601,6 +611,46 @@ fun StockManagementScreen(
                     )
                 }
             }
+            if (isAdmin && outOfStockVariantAlerts.isNotEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = brand.warningAmber.copy(alpha = 0.12f)),
+                        border = BorderStroke(1.dp, brand.warningAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("variants_out_of_stock_alert_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.variants_out_of_stock_alert_title, outOfStockVariantAlerts.size),
+                                color = brand.warningAmber,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            outOfStockVariantAlerts.take(4).forEach { alert ->
+                                Text(
+                                    text = stringResource(R.string.variants_out_of_stock_alert_item, alert.variantLabel, alert.productName),
+                                    color = brand.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable {
+                                        val target = products.firstOrNull { it.id == alert.productId }
+                                        if (target != null) {
+                                            viewModel.loadProductVariantsIfNeeded(target.id, includeDeleted = true, includePrivateCost = isAdmin)
+                                            variantsManagerProduct = target
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             if (filtered.isEmpty()) {
                 item {
@@ -691,11 +741,34 @@ fun StockManagementScreen(
             } else {
                 items(filtered, key = { it.id }) { prod ->
                     val isSelected = prod.id in selectedPostIds
+                    val isExpanded = prod.id in expandedVariantProductIds
                     CompactStockProductRow(
                         product = prod,
                         isAdmin = isAdmin,
                         isSelected = isSelected,
                         waitingCount = waitlistCounts[prod.id] ?: 0,
+                        isVariantsExpanded = isExpanded,
+                        variantsList = variantsByProductId[prod.id].orEmpty(),
+                        isVariantsLoading = prod.id in variantsLoadingIds,
+                        onToggleExpandVariants = {
+                            val next = if (isExpanded) {
+                                expandedVariantProductIds - prod.id
+                            } else {
+                                viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false, includePrivateCost = isAdmin)
+                                expandedVariantProductIds + prod.id
+                            }
+                            expandedVariantProductIds = next
+                        },
+                        onAdjustVariantDelta = { variantId, delta ->
+                            viewModel.adjustVariantStock(prod.id, variantId, delta)
+                        },
+                        onRequestVariantExactQty = { variant ->
+                            exactQtyVariant = prod to variant
+                        },
+                        onOpenVariantsManager = {
+                            viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = true, includePrivateCost = isAdmin)
+                            variantsManagerProduct = prod
+                        },
                         onRowClick = {
                             if (selectedPostIds.isNotEmpty()) {
                                 toggleSelection(prod.id)
@@ -767,6 +840,10 @@ fun StockManagementScreen(
                             onOpenFullEdit = {
                                 editingProduct = splitTarget
                                 showProductDialog = true
+                            },
+                            onOpenVariantsManager = {
+                                viewModel.loadProductVariantsIfNeeded(splitTarget.id, includeDeleted = true, includePrivateCost = isAdmin)
+                                variantsManagerProduct = splitTarget
                             }
                         )
                     } else {
@@ -838,6 +915,11 @@ fun StockManagementScreen(
                     quickEditProduct = null
                     editingProduct = quickTarget
                     showProductDialog = true
+                },
+                onOpenVariantsManager = {
+                    quickEditProduct = null
+                    viewModel.loadProductVariantsIfNeeded(quickTarget.id, includeDeleted = true, includePrivateCost = isAdmin)
+                    variantsManagerProduct = quickTarget
                 }
             )
         }
@@ -888,10 +970,19 @@ fun StockManagementScreen(
     }
 
     if (showProductDialog) {
+        val currentEdit = editingProduct
         ProductEditorDialog(
-            initial = editingProduct,
+            initial = currentEdit,
             callerIsOwner = callerIsOwner,
             storeId = activeStore?.id.orEmpty(),
+            variantCount = currentEdit?.variantCount ?: 0,
+            onOpenVariantsManager = if (currentEdit != null) {
+                {
+                    showProductDialog = false
+                    viewModel.loadProductVariantsIfNeeded(currentEdit.id, includeDeleted = true, includePrivateCost = isAdmin)
+                    variantsManagerProduct = currentEdit
+                }
+            } else null,
             onDismiss = { showProductDialog = false },
             onSave = { name, category, stock, minStock, salePrice, unitCost, fixedProfit, photoUrl, colors, visible, allowPreOrder, preOrderDepositAmount, commission, offer, description, photoVersion, galleryPhotos ->
                 val ok = viewModel.saveProduct(
@@ -915,6 +1006,43 @@ fun StockManagementScreen(
                     galleryPhotos = galleryPhotos
                 )
                 if (ok) showProductDialog = false
+            }
+        )
+    }
+
+    val vmProd = variantsManagerProduct
+    if (vmProd != null && isAdmin) {
+        val latestProd = products.firstOrNull { it.id == vmProd.id } ?: vmProd
+        ProductVariantsManagerDialog(
+            product = latestProd,
+            initialVariants = variantsByProductId[latestProd.id].orEmpty(),
+            storeId = activeStore?.id.orEmpty(),
+            callerIsManager = isAdmin,
+            onDismiss = { variantsManagerProduct = null },
+            onSave = { attrs, updatedVariants, _ ->
+                if (viewModel.saveProductVariants(latestProd.id, attrs, updatedVariants)) {
+                    variantsManagerProduct = null
+                }
+            }
+        )
+    }
+
+    val exactVarPair = exactQtyVariant
+    if (exactVarPair != null && isAdmin) {
+        val (p, v) = exactVarPair
+        ExactQuantityDialog(
+            title = "${p.name} · ${v.resolvedLabel(p.variantAttributes.map { it.name })}",
+            label = stringResource(R.string.stock_exact_qty_label),
+            initialQty = v.stock,
+            minQty = 0,
+            maxQty = 99999,
+            inputTestTag = "variant_exact_qty_input",
+            confirmTestTag = "confirm_exact_variant_stock_button",
+            onDismiss = { exactQtyVariant = null },
+            onConfirm = { newQty ->
+                if (viewModel.setExactVariantStock(p.id, v.id, newQty)) {
+                    exactQtyVariant = null
+                }
             }
         )
     }
@@ -1141,6 +1269,13 @@ private fun CompactStockProductRow(
     isAdmin: Boolean,
     isSelected: Boolean,
     waitingCount: Int = 0,
+    isVariantsExpanded: Boolean = false,
+    variantsList: List<ProductVariant> = emptyList(),
+    isVariantsLoading: Boolean = false,
+    onToggleExpandVariants: () -> Unit = {},
+    onAdjustVariantDelta: (variantId: String, delta: Int) -> Unit = { _, _ -> },
+    onRequestVariantExactQty: (ProductVariant) -> Unit = {},
+    onOpenVariantsManager: () -> Unit = {},
     onRowClick: () -> Unit,
     onRowLongClick: () -> Unit,
     onStepStock: (Int) -> Unit,
@@ -1261,11 +1396,29 @@ private fun CompactStockProductRow(
                         }
                     }
                 }
-                if (!isAdmin || product.isOutOfStock || product.isLowStock || waitingCount > 0) {
+                if (product.hasVariants || !isAdmin || product.isOutOfStock || product.isLowStock || waitingCount > 0) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (product.hasVariants) {
+                            Surface(
+                                color = brand.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clickable { onToggleExpandVariants() }
+                                    .testTag("stock_variants_badge_${product.id}")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.variants_count_badge, product.variantCount.coerceAtLeast(variantsList.count { !it.deleted })),
+                                    color = brand.primaryContent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (!isAdmin || product.isOutOfStock || product.isLowStock) {
                             CompactStockStatusBadge(product = product, showExactCount = !isAdmin)
                         }
@@ -1290,12 +1443,43 @@ private fun CompactStockProductRow(
             }
 
             if (isAdmin) {
-                HoldRepeatStockStepper(
-                    productId = product.id,
-                    stock = product.stock,
-                    onStep = onStepStock,
-                    onTapNumber = onTapExactQty
-                )
+                if (product.hasVariants) {
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, brand.border),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { onToggleExpandVariants() }
+                            .testTag("stock_expand_variants_${product.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "${product.stock}",
+                                color = brand.textPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                            Icon(
+                                imageVector = if (isVariantsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = stringResource(R.string.variants_manage_button),
+                                tint = brand.primaryContent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else {
+                    HoldRepeatStockStepper(
+                        productId = product.id,
+                        stock = product.stock,
+                        onStep = onStepStock,
+                        onTapNumber = onTapExactQty
+                    )
+                }
                 Box {
                     IconButton(
                         onClick = { showOverflow = true },
@@ -1371,6 +1555,19 @@ private fun CompactStockProductRow(
                         )
                     }
                 }
+            }
+        }
+        if (product.hasVariants && isVariantsExpanded) {
+            Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                StockExpandedVariantGrid(
+                    product = product,
+                    variants = variantsList,
+                    isLoading = isVariantsLoading,
+                    isAdmin = isAdmin,
+                    onAdjustDelta = onAdjustVariantDelta,
+                    onRequestExactQty = onRequestVariantExactQty,
+                    onOpenManager = onOpenVariantsManager
+                )
             }
         }
     }
@@ -1529,7 +1726,8 @@ private fun QuickProductEditSheetContent(
     onDismiss: () -> Unit,
     onSaveQuick: (price: Double, stock: Int, minStock: Int, visible: Boolean, allowPreOrder: Boolean) -> Unit,
     onOpenOffer: () -> Unit,
-    onOpenFullEdit: () -> Unit
+    onOpenFullEdit: () -> Unit,
+    onOpenVariantsManager: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
     val focusManager = LocalFocusManager.current
@@ -1591,8 +1789,9 @@ private fun QuickProductEditSheetContent(
         ) {
             OutlinedTextField(
                 value = stockText,
-                onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
-                label = { Text("Stock actual") },
+                onValueChange = { if (!product.hasVariants) stockText = it.filter { ch -> ch.isDigit() } },
+                enabled = !product.hasVariants,
+                label = { Text(if (product.hasVariants) "Stock total (variantes)" else "Stock actual") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
                 singleLine = true,
@@ -1647,6 +1846,27 @@ private fun QuickProductEditSheetContent(
             }
         }
         HorizontalDivider(color = brand.border)
+        if (callerIsOwner) {
+            OutlinedButton(
+                onClick = onOpenVariantsManager,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, brand.primaryContent.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("quick_edit_variants_button")
+            ) {
+                Text(
+                    text = if (product.hasVariants) {
+                        "${stringResource(R.string.variants_manage_button)} (${product.variantCount})"
+                    } else {
+                        stringResource(R.string.variants_toggle_label)
+                    },
+                    color = brand.primaryContent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         OutlinedButton(
             onClick = onOpenOffer,
             shape = RoundedCornerShape(12.dp),

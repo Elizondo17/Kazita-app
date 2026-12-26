@@ -131,6 +131,8 @@ fun ProductEditorDialog(
     initial: KazitaProduct?,
     callerIsOwner: Boolean,
     storeId: String = "",
+    variantCount: Int = initial?.variantCount ?: 0,
+    onOpenVariantsManager: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -826,11 +828,13 @@ fun ProductEditorDialog(
                         .bringIntoViewOnFocus()
                         .testTag("product_description_input")
                 )
+                val hasExistingVariants = initial?.hasVariants == true
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = stockText,
-                        onValueChange = { stockText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Stock actual") },
+                        onValueChange = { if (!hasExistingVariants) stockText = it.filter { ch -> ch.isDigit() } },
+                        enabled = !hasExistingVariants,
+                        label = { Text(if (hasExistingVariants) "Stock total (variantes)" else "Stock actual") },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Next
@@ -859,6 +863,91 @@ fun ProductEditorDialog(
                             .weight(1f)
                             .bringIntoViewOnFocus()
                     )
+                }
+                if (callerIsOwner && onOpenVariantsManager != null) {
+                    var wantsVariants by rememberSaveable(initial?.id) { mutableStateOf(hasExistingVariants) }
+                    Surface(
+                        color = brand.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (wantsVariants) brand.accent.copy(alpha = 0.5f) else brand.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        if (hasExistingVariants) {
+                                            onOpenVariantsManager()
+                                        } else {
+                                            wantsVariants = !wantsVariants
+                                        }
+                                    },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.variants_toggle_label),
+                                        color = brand.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = if (hasExistingVariants) {
+                                            stringResource(R.string.variants_count_badge, variantCount)
+                                        } else {
+                                            stringResource(R.string.variants_toggle_hint)
+                                        },
+                                        color = brand.textMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = wantsVariants || hasExistingVariants,
+                                    onCheckedChange = { checked ->
+                                        if (hasExistingVariants) {
+                                            onOpenVariantsManager()
+                                        } else {
+                                            wantsVariants = checked
+                                        }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = brand.accent
+                                    ),
+                                    modifier = Modifier.testTag("product_variants_toggle")
+                                )
+                            }
+                            if (wantsVariants || hasExistingVariants) {
+                                OutlinedButton(
+                                    onClick = { onOpenVariantsManager() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, brand.accent),
+                                    enabled = initial != null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("product_manage_variants_button")
+                                ) {
+                                    Text(
+                                        text = if (initial != null) {
+                                            stringResource(R.string.variants_manage_button)
+                                        } else {
+                                            "Guardá el producto para cargar variantes"
+                                        },
+                                        color = brand.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = salePriceText,
@@ -1923,8 +2012,18 @@ fun ProductBulkImportDialog(
                                         }
                                     }
                                     val priceDisplay = if (row.parsed.salePrice > 0.0) formatCurrency(row.parsed.salePrice) else "$0"
+                                    val variantTag = listOfNotNull(
+                                        row.parsed.color.takeIf { it.isNotBlank() },
+                                        row.parsed.size.takeIf { it.isNotBlank() },
+                                        row.parsed.variantLabel.takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
+                                    val subtitleText = if (variantTag.isNotEmpty()) {
+                                        "${row.parsed.category} · $variantTag · $priceDisplay · Stock: ${row.parsed.stock}"
+                                    } else {
+                                        "${row.parsed.category} · $priceDisplay · Stock: ${row.parsed.stock}"
+                                    }
                                     Text(
-                                        text = "${row.parsed.category} · $priceDisplay · Stock: ${row.parsed.stock}",
+                                        text = subtitleText,
                                         color = brand.textSecondary,
                                         fontSize = 11.sp
                                     )

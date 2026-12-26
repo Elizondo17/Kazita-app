@@ -1452,11 +1452,14 @@ fun StoreDashboardScreen(
 
     val targetReturnSale = returnTargetSale
     if (targetReturnSale != null && (isAdminView || canSellerRegisterReturn)) {
+        val variantsByProductId by viewModel.variantsByProductId.collectAsState()
         SaleReturnOrExchangeDialog(
             sale = targetReturnSale,
             products = products,
             returnWindowDays = store?.returnWindowDays ?: 30,
             showCommissionAdjustment = showSellerProfit,
+            variantsByProductId = variantsByProductId,
+            onRequestLoadVariants = { pid -> viewModel.loadProductVariantsIfNeeded(pid, includeDeleted = false) },
             onDismiss = { returnTargetSale = null },
             onConfirm = { returnedQtyMap, returnToStockMap, resolution, exchangeItems, paymentMethod, reason, reasonNote ->
                 val created = viewModel.registerSaleReturnOrExchange(
@@ -1465,7 +1468,15 @@ fun StoreDashboardScreen(
                     returnToStockByLineIndex = returnToStockMap,
                     resolution = resolution,
                     exchangeCartLines = exchangeItems.mapNotNull { ex ->
-                        products.firstOrNull { it.id == ex.productId }?.let { CartLineItem(it, ex.quantity) }
+                        products.firstOrNull { it.id == ex.productId }?.let {
+                            CartLineItem(
+                                product = it,
+                                quantity = ex.quantity,
+                                variantId = ex.variantId,
+                                variantLabel = ex.variantLabel,
+                                variantPriceOverride = if (ex.variantId.isNotBlank()) ex.unitPrice else null
+                            )
+                        }
                     },
                     paymentMethod = paymentMethod,
                     reason = reason,
@@ -1494,6 +1505,8 @@ internal fun SaleReturnOrExchangeDialog(
     products: List<KazitaProduct>,
     returnWindowDays: Int,
     showCommissionAdjustment: Boolean,
+    variantsByProductId: Map<String, List<com.example.data.model.ProductVariant>> = emptyMap(),
+    onRequestLoadVariants: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onConfirm: (
         returnedQtyByLineIndex: Map<Int, Int>,
@@ -1515,9 +1528,11 @@ internal fun SaleReturnOrExchangeDialog(
     var selectedMethod by rememberSaveable(sale.id) { mutableStateOf(SalePaymentMethod.EFECTIVO) }
     var exchangeSearch by rememberSaveable(sale.id) { mutableStateOf("") }
     val exchangeQtyByProdId = remember(sale.id) { mutableStateMapOf<String, Int>() }
+    val quickVariantExchangeOverrides = remember(sale.id) { mutableStateMapOf<String, KazitaExchangeLine>() }
+    var sizeExchangeTargetLine by remember { mutableStateOf<Pair<Int, com.example.data.model.SaleReceiptLine>?>(null) }
 
-    val exchangeLines = remember(exchangeQtyByProdId.toMap(), products) {
-        exchangeQtyByProdId.entries.mapNotNull { (pid, qty) ->
+    val exchangeLines = remember(exchangeQtyByProdId.toMap(), quickVariantExchangeOverrides.toMap(), products) {
+        val base = exchangeQtyByProdId.entries.mapNotNull { (pid, qty) ->
             if (qty <= 0) return@mapNotNull null
             val prod = products.firstOrNull { it.id == pid } ?: return@mapNotNull null
             val unitPrice = prod.effectiveSalePrice()
@@ -1529,6 +1544,7 @@ internal fun SaleReturnOrExchangeDialog(
                 subtotal = kotlin.math.round((unitPrice * qty) * 100.0) / 100.0
             )
         }
+        base + quickVariantExchangeOverrides.values
     }
 
     val calc = remember(
@@ -1620,7 +1636,7 @@ internal fun SaleReturnOrExchangeDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${line.quantity}x ${line.productName}",
+                                        text = "${line.quantity}x ${line.displayNameWithVariant()}",
                                         color = brand.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
@@ -1632,6 +1648,24 @@ internal fun SaleReturnOrExchangeDialog(
                                         color = brand.textMuted,
                                         fontSize = 11.5.sp
                                     )
+                                    if (products.firstOrNull { it.id == line.productId }?.hasVariants == true) {
+                                        TextButton(
+                                            onClick = {
+                                                onRequestLoadVariants(line.productId)
+                                                sizeExchangeTargetLine = idx to line
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("return_size_color_exchange_btn_$idx")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.variants_exchange_button),
+                                                color = brand.accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
@@ -1948,6 +1982,41 @@ internal fun SaleReturnOrExchangeDialog(
             }
         }
     )
+
+    val szTarget = sizeExchangeTargetLine
+    if (szTarget != null) {
+        val (lineIdx, line) = szTarget
+        val prod = products.firstOrNull { it.id == line.productId }
+        if (prod != null) {
+            SizeColorExchangeDialog(
+                product = prod,
+                oldVariantId = line.variantId,
+                oldVariantLabel = line.variantLabel,
+                oldUnitPricePaid = line.unitPrice,
+                variants = variantsByProductId[prod.id].orEmpty(),
+                onDismiss = { sizeExchangeTargetLine = null },
+                onConfirmExchange = { newVariant, _ ->
+                    returnQtyMap[lineIdx] = (returnQtyMap[lineIdx] ?: 1).coerceIn(1, line.remainingReturnableQuantity().coerceAtLeast(1))
+                    returnToStockMap[lineIdx] = true
+                    selectedReason = KazitaReturnReason.TALLE
+                    selectedResolution = KazitaReturnResolution.CAMBIO
+                    val qty = returnQtyMap[lineIdx] ?: 1
+                    val newUnitPrice = newVariant.effectivePrice(prod.salePrice)
+                    val newLabel = newVariant.resolvedLabel(prod.variantAttributes.map { it.name })
+                    quickVariantExchangeOverrides["${prod.id}:${newVariant.id}"] = KazitaExchangeLine(
+                        productId = prod.id,
+                        productName = com.example.data.model.ProductVariantMath.formatProductWithVariant(prod.name, newLabel),
+                        quantity = qty,
+                        unitPrice = newUnitPrice,
+                        subtotal = kotlin.math.round((newUnitPrice * qty) * 100.0) / 100.0,
+                        variantId = newVariant.id,
+                        variantLabel = newLabel
+                    )
+                    sizeExchangeTargetLine = null
+                }
+            )
+        }
+    }
 }
 
 @Composable

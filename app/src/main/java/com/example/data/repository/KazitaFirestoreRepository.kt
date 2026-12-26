@@ -55,6 +55,16 @@ import com.example.data.model.MAX_BULK_STORE_BATCH_OPS
 import com.example.data.model.MAX_DELETE_BATCH_OPS
 import com.example.data.model.MAX_PRODUCT_DESCRIPTION_CHARS
 import com.example.data.model.MAX_PRODUCT_IMPORT_BATCH_OPS
+import com.example.data.model.MAX_PRODUCT_VARIANTS
+import com.example.data.model.MAX_VARIANT_ATTRIBUTES
+import com.example.data.model.MAX_VARIANT_ATTR_NAME_CHARS
+import com.example.data.model.MAX_VARIANT_LABEL_CHARS
+import com.example.data.model.MAX_VARIANT_VALUES_PER_ATTR
+import com.example.data.model.MAX_VARIANT_VALUE_CHARS
+import com.example.data.model.ProductVariant
+import com.example.data.model.ProductVariantMath
+import com.example.data.model.PublicCatalogVariantItem
+import com.example.data.model.VariantAttributeDef
 import com.example.data.model.MAX_PREVIOUS_STORE_CODES
 import com.example.data.model.MAX_PUBLIC_CATALOG_PROMOTIONS
 import com.example.data.model.PLATFORM_STORE_NOTES_COLLECTION
@@ -786,7 +796,18 @@ class KazitaFirestoreRepository(context: Context) {
             deletedAtMs = doc.getLong("deletedAtMs") ?: 0L,
             deletedBy = doc.getString("deletedBy").orEmpty(),
             effectsReverted = TrashEffectsReverted.fromFirestoreMap(doc.get("effectsReverted") as? Map<*, *>),
-            effectsSummary = doc.getString("effectsSummary").orEmpty()
+            effectsSummary = doc.getString("effectsSummary").orEmpty(),
+            hasVariants = doc.getBoolean("hasVariants") ?: false,
+            variantAttributes = ((doc.get("variantAttributes") as? List<*>)?.mapNotNull { entry ->
+                val m = entry as? Map<*, *> ?: return@mapNotNull null
+                val name = m["name"]?.toString()?.trim()?.take(MAX_VARIANT_ATTR_NAME_CHARS).orEmpty()
+                val values = (m["values"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.take(MAX_VARIANT_VALUE_CHARS)?.takeIf { s -> s.isNotEmpty() } }
+                    ?.take(MAX_VARIANT_VALUES_PER_ATTR)
+                    .orEmpty()
+                if (name.isNotEmpty() && values.isNotEmpty()) VariantAttributeDef(name, values) else null
+            }.orEmpty().take(MAX_VARIANT_ATTRIBUTES)),
+            variantCount = (doc.getLong("variantCount") ?: 0L).toInt().coerceAtLeast(0)
         )
     }
 
@@ -3213,6 +3234,18 @@ class KazitaFirestoreRepository(context: Context) {
         if (item.promoTag.isNotBlank()) {
             m["promoTag"] = item.promoTag.trim().take(32)
         }
+        if (item.hasVariants && item.variants.isNotEmpty()) {
+            m["hasVariants"] = true
+            if (item.variantAttributes.isNotEmpty()) {
+                m["variantAttributes"] = item.variantAttributes.take(MAX_VARIANT_ATTRIBUTES).map { attr ->
+                    mapOf(
+                        "name" to attr.name.trim().take(MAX_VARIANT_ATTR_NAME_CHARS),
+                        "values" to attr.values.take(MAX_VARIANT_VALUES_PER_ATTR).map { it.trim().take(MAX_VARIANT_VALUE_CHARS) }
+                    )
+                }
+            }
+            m["variants"] = item.variants.take(MAX_PRODUCT_VARIANTS).map(ProductVariantMath::buildPublicVariantMap)
+        }
         return m
     }
 
@@ -3323,6 +3356,7 @@ class KazitaFirestoreRepository(context: Context) {
         promotions: List<KazitaPromotion> = emptyList(),
         photoRefsByProductId: Map<String, PublicPhotoRef> = emptyMap(),
         lqipByProductId: Map<String, String> = emptyMap(),
+        variantsByProductId: Map<String, List<PublicCatalogVariantItem>> = emptyMap(),
         watermarkEnabled: Boolean = false,
         watermarkMap: Map<String, Any> = emptyMap(),
         publicLogoDataUri: String = "",
@@ -3407,6 +3441,11 @@ class KazitaFirestoreRepository(context: Context) {
                 val publicHttps = product.photoUrl.trim().takeIf { CatalogPhotoPlanner.isPublicHttpsUrl(it) }.orEmpty().take(600)
                 val ref = if (publicHttps.isEmpty()) photoRefsByProductId[product.id] else null
                 val lqip = if (ref != null) lqipByProductId[product.id].orEmpty() else ""
+                val publicVariants = if (product.hasVariants) {
+                    variantsByProductId[product.id].orEmpty().take(MAX_PRODUCT_VARIANTS)
+                } else {
+                    emptyList()
+                }
                 PublicCatalogSnapshotItem(
                     id = product.id,
                     name = product.name.trim().ifBlank { "Producto" }.take(80),
@@ -3424,7 +3463,10 @@ class KazitaFirestoreRepository(context: Context) {
                     originalPrice = if (resolvedPrice.hasActiveOffer) resolvedPrice.basePrice else 0.0,
                     offerLabel = if (resolvedPrice.hasActiveOffer) resolvedPrice.activeLabel else "",
                     offerEndsAtMs = if (resolvedPrice.hasActiveOffer) resolvedPrice.endsAtMs else 0L,
-                    promoTag = matchingPromoTag
+                    promoTag = matchingPromoTag,
+                    hasVariants = product.hasVariants && publicVariants.isNotEmpty(),
+                    variantAttributes = if (product.hasVariants) product.variantAttributes else emptyList(),
+                    variants = publicVariants
                 )
             }
 
@@ -3676,6 +3718,45 @@ class KazitaFirestoreRepository(context: Context) {
                 existingPublicLogo
             }
 
+            // Publicación incremental de variantes: solo lee subcolección de productos modificados desde la última publicación
+            val existingItemsById = existingSnapshot?.items?.associateBy { it.id }.orEmpty()
+            val lastPublishedMs = existingSnapshot?.updatedAtMs ?: 0L
+            val publicVariantsByProductId = linkedMapOf<String, List<PublicCatalogVariantItem>>()
+            products.filter { it.active && it.visible && !it.deleted && it.hasVariants }.forEach { prod ->
+                val prevItem = existingItemsById[prod.id]
+                val unchangedSincePublish = prevItem != null &&
+                    prevItem.variants.isNotEmpty() &&
+                    lastPublishedMs > 0L &&
+                    prod.updatedAtMs <= lastPublishedMs
+                if (unchangedSincePublish && prevItem != null) {
+                    publicVariantsByProductId[prod.id] = prevItem.variants.take(MAX_PRODUCT_VARIANTS)
+                } else {
+                    val fetched = fetchProductVariants(
+                        storeId = store.id,
+                        productId = prod.id,
+                        includeDeleted = false,
+                        includePrivateCost = false
+                    ).getOrDefault(emptyList())
+                    val mapped = fetched.filter { !it.deleted && it.visible }
+                        .take(MAX_PRODUCT_VARIANTS)
+                        .map { v ->
+                            PublicCatalogVariantItem(
+                                id = v.id,
+                                attrs = v.attrs,
+                                label = v.resolvedLabel(prod.variantAttributes.map { it.name }),
+                                stock = v.stock.coerceAtLeast(0),
+                                priceOverride = v.priceOverride?.takeIf { it > 0.0 },
+                                photoUrl = v.photoUrl.trim().takeIf { CatalogPhotoPlanner.isPublicHttpsUrl(it) }.orEmpty()
+                            )
+                        }
+                    if (mapped.isNotEmpty()) {
+                        publicVariantsByProductId[prod.id] = mapped
+                    } else if (prevItem != null && prevItem.variants.isNotEmpty()) {
+                        publicVariantsByProductId[prod.id] = prevItem.variants.take(MAX_PRODUCT_VARIANTS)
+                    }
+                }
+            }
+
             val (basePayload, basePublishResult) = buildSingleDocPublicCatalog(
                 store = store,
                 members = resolvedMembers,
@@ -3683,6 +3764,7 @@ class KazitaFirestoreRepository(context: Context) {
                 promotions = promotions,
                 photoRefsByProductId = packPlan.photoRefsByProductId,
                 lqipByProductId = packPlan.lqipByProductId,
+                variantsByProductId = publicVariantsByProductId,
                 watermarkEnabled = resolvedWatermarkEnabled,
                 watermarkMap = resolvedWatermarkMap,
                 publicLogoDataUri = "",
@@ -3701,6 +3783,7 @@ class KazitaFirestoreRepository(context: Context) {
                     promotions = promotions,
                     photoRefsByProductId = packPlan.photoRefsByProductId,
                     lqipByProductId = packPlan.lqipByProductId,
+                    variantsByProductId = publicVariantsByProductId,
                     watermarkEnabled = resolvedWatermarkEnabled,
                     watermarkMap = resolvedWatermarkMap,
                     publicLogoDataUri = safePublicLogo,
@@ -3844,6 +3927,16 @@ class KazitaFirestoreRepository(context: Context) {
                         val vv = rm["v"]?.toString()?.trim().orEmpty()
                         if (pk.isNotBlank() && ky.isNotBlank() && vv.isNotBlank()) PublicPhotoRef(pk, ky, vv) else null
                     }
+                    val parsedVariantAttrs = (m["variantAttributes"] as? List<*>)?.mapNotNull { entryAttr ->
+                        val am = entryAttr as? Map<*, *> ?: return@mapNotNull null
+                        val aname = am["name"]?.toString()?.trim().orEmpty()
+                        val avals = (am["values"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+                        if (aname.isNotEmpty() && avals.isNotEmpty()) VariantAttributeDef(aname, avals) else null
+                    }.orEmpty()
+                    val parsedVariants = (m["variants"] as? List<*>)?.mapNotNull { entryVar ->
+                        val vm = entryVar as? Map<*, *> ?: return@mapNotNull null
+                        ProductVariantMath.parsePublicVariantMap(vm)
+                    }.orEmpty()
                     PublicCatalogSnapshotItem(
                         id = id,
                         name = name,
@@ -3866,7 +3959,10 @@ class KazitaFirestoreRepository(context: Context) {
                         isCombo = (m["isCombo"] as? Boolean) ?: false,
                         comboPromoId = m["comboPromoId"]?.toString().orEmpty(),
                         comboComponents = comboComps,
-                        promoTag = m["promoTag"]?.toString().orEmpty()
+                        promoTag = m["promoTag"]?.toString().orEmpty(),
+                        hasVariants = (m["hasVariants"] as? Boolean) == true && parsedVariants.isNotEmpty(),
+                        variantAttributes = parsedVariantAttrs,
+                        variants = parsedVariants
                     )
                 }
             } else {
@@ -5096,36 +5192,48 @@ class KazitaFirestoreRepository(context: Context) {
                 if (product.importId.isNotBlank()) {
                     payload["importId"] = product.importId.trim().take(80)
                 }
+                if (product.hasVariants) {
+                    payload["hasVariants"] = true
+                    payload["variantAttributes"] = ProductVariantMath.sanitizeAttributes(product.variantAttributes).map { attr ->
+                        mapOf("name" to attr.name, "values" to attr.values)
+                    }
+                    payload["variantCount"] = product.variantCount.coerceIn(0, MAX_PRODUCT_VARIANTS)
+                }
                 batch.set(docRef, payload)
             } else {
                 // Elimina unitCost del documento público/vendedor; mantiene stock en products/{id}.
-                batch.update(
-                    docRef,
-                    mapOf(
-                        "name" to product.name.trim().take(80),
-                        "category" to product.category.trim().take(40),
-                        "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
-                        "photoUrl" to cleanPhotoUrl,
-                        "photoVersion" to cleanPhotoVersion,
-                        "galleryPhotos" to cleanGallery,
-                        "detectedColors" to cleanColors,
-                        "stock" to cleanStock,
-                        "inStock" to inStock,
-                        "minStock" to cleanMinStock,
-                        "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                        "commission" to commissionMap,
-                        "fixedSellerProfit" to resolvedProfit,
-                        "visible" to product.visible,
-                        "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
-                        "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
-                        "lowStockAlertSent" to cleanLowStockSent,
-                        "active" to product.active,
-                        "offer" to (offerMap ?: FieldValue.delete()),
-                        "unitCost" to FieldValue.delete(),
-                        "updatedAtMs" to nowMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val updatePayload = mutableMapOf<String, Any>(
+                    "name" to product.name.trim().take(80),
+                    "category" to product.category.trim().take(40),
+                    "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
+                    "photoUrl" to cleanPhotoUrl,
+                    "photoVersion" to cleanPhotoVersion,
+                    "galleryPhotos" to cleanGallery,
+                    "detectedColors" to cleanColors,
+                    "stock" to cleanStock,
+                    "inStock" to inStock,
+                    "minStock" to cleanMinStock,
+                    "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                    "commission" to commissionMap,
+                    "fixedSellerProfit" to resolvedProfit,
+                    "visible" to product.visible,
+                    "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                    "preOrderDepositAmount" to product.preOrderDepositAmount.coerceAtLeast(0.0),
+                    "lowStockAlertSent" to cleanLowStockSent,
+                    "active" to product.active,
+                    "offer" to (offerMap ?: FieldValue.delete()),
+                    "unitCost" to FieldValue.delete(),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (product.hasVariants) {
+                    updatePayload["hasVariants"] = true
+                    updatePayload["variantAttributes"] = ProductVariantMath.sanitizeAttributes(product.variantAttributes).map { attr ->
+                        mapOf("name" to attr.name, "values" to attr.values)
+                    }
+                    updatePayload["variantCount"] = product.variantCount.coerceIn(0, MAX_PRODUCT_VARIANTS)
+                }
+                batch.update(docRef, updatePayload)
             }
             batch.set(
                 privateRef,
@@ -5226,6 +5334,11 @@ class KazitaFirestoreRepository(context: Context) {
                     commission = resolvedCommission
                 ).effectiveSellerProfitPerUnit()
 
+                val hasImportVariants = product.hasVariants && item.variants.isNotEmpty()
+                val cleanAttrDefs = if (hasImportVariants) ProductVariantMath.sanitizeAttributes(item.variantAttributes) else emptyList()
+                val attrOrder = cleanAttrDefs.map { it.name }
+                val activeImportVariants = if (hasImportVariants) item.variants.filter { !it.deleted }.take(MAX_PRODUCT_VARIANTS) else emptyList()
+
                 if (item.isNew) {
                     val payload = linkedMapOf<String, Any>(
                         "storeId" to storeId,
@@ -5256,42 +5369,53 @@ class KazitaFirestoreRepository(context: Context) {
                     if (product.importId.isNotBlank()) {
                         payload["importId"] = product.importId.trim().take(80)
                     }
+                    if (hasImportVariants) {
+                        payload["hasVariants"] = true
+                        payload["variantAttributes"] = cleanAttrDefs.map { mapOf("name" to it.name, "values" to it.values) }
+                        payload["variantCount"] = activeImportVariants.size
+                    }
                     batch.set(docRef, payload)
                 } else if (item.updateStockAndPricesOnly) {
-                    batch.update(
-                        docRef,
-                        mapOf(
-                            "stock" to cleanStock,
-                            "inStock" to inStock,
-                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                            "fixedSellerProfit" to resolvedProfit,
-                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
-                            "unitCost" to FieldValue.delete(),
-                            "updatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val updateMap = linkedMapOf<String, Any>(
+                        "stock" to cleanStock,
+                        "inStock" to inStock,
+                        "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                        "fixedSellerProfit" to resolvedProfit,
+                        "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
+                        "unitCost" to FieldValue.delete(),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (hasImportVariants) {
+                        updateMap["hasVariants"] = true
+                        updateMap["variantAttributes"] = cleanAttrDefs.map { mapOf("name" to it.name, "values" to it.values) }
+                        updateMap["variantCount"] = activeImportVariants.size
+                    }
+                    batch.update(docRef, updateMap)
                 } else {
-                    batch.update(
-                        docRef,
-                        mapOf(
-                            "name" to product.name.trim().take(80),
-                            "category" to product.category.trim().take(40).ifBlank { "General" },
-                            "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
-                            "photoUrl" to product.photoUrl.trim().take(600),
-                            "stock" to cleanStock,
-                            "inStock" to inStock,
-                            "minStock" to cleanMinStock,
-                            "salePrice" to product.salePrice.coerceAtLeast(0.0),
-                            "fixedSellerProfit" to resolvedProfit,
-                            "visible" to product.visible,
-                            "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
-                            "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
-                            "unitCost" to FieldValue.delete(),
-                            "updatedAtMs" to nowMs,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val updateMap = linkedMapOf<String, Any>(
+                        "name" to product.name.trim().take(80),
+                        "category" to product.category.trim().take(40).ifBlank { "General" },
+                        "description" to product.description.trim().take(MAX_PRODUCT_DESCRIPTION_CHARS),
+                        "photoUrl" to product.photoUrl.trim().take(600),
+                        "stock" to cleanStock,
+                        "inStock" to inStock,
+                        "minStock" to cleanMinStock,
+                        "salePrice" to product.salePrice.coerceAtLeast(0.0),
+                        "fixedSellerProfit" to resolvedProfit,
+                        "visible" to product.visible,
+                        "allowPreOrderWithoutStock" to product.allowPreOrderWithoutStock,
+                        "lowStockAlertSent" to if (cleanStock > cleanMinStock) false else product.lowStockAlertSent,
+                        "unitCost" to FieldValue.delete(),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (hasImportVariants) {
+                        updateMap["hasVariants"] = true
+                        updateMap["variantAttributes"] = cleanAttrDefs.map { mapOf("name" to it.name, "values" to it.values) }
+                        updateMap["variantCount"] = activeImportVariants.size
+                    }
+                    batch.update(docRef, updateMap)
                 }
                 batch.set(
                     privateRef,
@@ -5301,6 +5425,43 @@ class KazitaFirestoreRepository(context: Context) {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+                if (hasImportVariants) {
+                    activeImportVariants.forEach { v ->
+                        val vid = v.id.trim().take(64).ifBlank { ProductVariantMath.normalizeVariantId(v.attrs, attrOrder) }
+                        val varRef = docRef.collection("variants").document(vid)
+                        val cleanAttrMap = v.attrs.entries.take(MAX_VARIANT_ATTRIBUTES).associate { (k, vl) ->
+                            k.trim().take(MAX_VARIANT_ATTR_NAME_CHARS) to vl.trim().take(MAX_VARIANT_VALUE_CHARS)
+                        }
+                        val varPayload = linkedMapOf<String, Any>(
+                            "storeId" to storeId,
+                            "productId" to product.id,
+                            "attrs" to cleanAttrMap,
+                            "label" to v.resolvedLabel(attrOrder).take(MAX_VARIANT_LABEL_CHARS),
+                            "stock" to v.stock.coerceIn(0, 1_000_000),
+                            "visible" to v.visible,
+                            "photoUrl" to v.photoUrl.trim().take(600),
+                            "deleted" to false,
+                            "deletedAtMs" to 0L,
+                            "deletedBy" to "",
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        v.minStock?.takeIf { it >= 0 }?.let { varPayload["minStock"] = it.coerceAtMost(1_000_000) }
+                        v.priceOverride?.takeIf { it > 0.0 }?.let { varPayload["priceOverride"] = it }
+                        batch.set(varRef, varPayload)
+                        val costVal = v.unitCostOverride
+                        if (costVal != null && costVal >= 0.0) {
+                            batch.set(
+                                varRef.collection("private").document("cost"),
+                                mapOf(
+                                    "unitCost" to costVal,
+                                    "updatedAtMs" to nowMs,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                }
             }
             batch.commit().await()
             Result.success(Unit)
@@ -5461,6 +5622,260 @@ class KazitaFirestoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== PRODUCT VARIANTS (TALLE, COLOR Y ATRIBUTOS PROPIOS) ====================
+
+    private fun mapVariantDocument(
+        doc: DocumentSnapshot,
+        storeId: String,
+        productId: String,
+        privateCost: Double? = null
+    ): ProductVariant {
+        val rawAttrs = doc.get("attrs") as? Map<*, *>
+        val attrs = rawAttrs?.entries?.mapNotNull { (k, v) ->
+            val ks = k?.toString()?.trim()?.take(MAX_VARIANT_ATTR_NAME_CHARS).orEmpty()
+            val vs = v?.toString()?.trim()?.take(MAX_VARIANT_VALUE_CHARS).orEmpty()
+            if (ks.isNotEmpty() && vs.isNotEmpty()) ks to vs else null
+        }?.toMap().orEmpty()
+        return ProductVariant(
+            id = doc.id,
+            storeId = doc.getString("storeId") ?: storeId,
+            productId = doc.getString("productId") ?: productId,
+            attrs = attrs,
+            label = doc.getString("label")?.trim()?.take(MAX_VARIANT_LABEL_CHARS).orEmpty()
+                .ifBlank { ProductVariantMath.formatVariantLabel(attrs) },
+            stock = (doc.getLong("stock") ?: 0L).toInt().coerceAtLeast(0),
+            minStock = doc.getLong("minStock")?.toInt()?.coerceAtLeast(0),
+            visible = doc.getBoolean("visible") ?: true,
+            priceOverride = doc.getDouble("priceOverride")?.takeIf { it > 0.0 },
+            photoUrl = doc.getString("photoUrl")?.trim()?.take(600).orEmpty(),
+            unitCostOverride = privateCost?.takeIf { it >= 0.0 },
+            hasPrivateCostOverride = privateCost != null && privateCost >= 0.0,
+            updatedAtMs = doc.getLong("updatedAtMs") ?: 0L,
+            deleted = doc.getBoolean("deleted") ?: false,
+            deletedAtMs = doc.getLong("deletedAtMs") ?: 0L,
+            deletedBy = doc.getString("deletedBy").orEmpty()
+        )
+    }
+
+    suspend fun fetchProductVariants(
+        storeId: String,
+        productId: String,
+        includeDeleted: Boolean = false,
+        includePrivateCost: Boolean = false
+    ): Result<List<ProductVariant>> {
+        val col = db.collection("stores").document(storeId)
+            .collection("products").document(productId)
+            .collection("variants")
+        return try {
+            requireUserId()
+            val snap = col.limit(MAX_PRODUCT_VARIANTS.toLong()).get().await()
+            val result = mutableListOf<ProductVariant>()
+            for (doc in snap.documents) {
+                val isDeleted = doc.getBoolean("deleted") ?: false
+                if (!includeDeleted && isDeleted) continue
+                var privateCost: Double? = null
+                if (includePrivateCost) {
+                    val costSnap = runCatching {
+                        doc.reference.collection("private").document("cost").get().await()
+                    }.getOrNull()
+                    if (costSnap != null && costSnap.exists()) {
+                        privateCost = costSnap.getDouble("unitCost")?.takeIf { it >= 0.0 }
+                    }
+                }
+                result.add(mapVariantDocument(doc, storeId, productId, privateCost))
+            }
+            Result.success(result.sortedBy { it.label.lowercase() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, col.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveProductVariantsBatch(
+        storeId: String,
+        productId: String,
+        attributes: List<VariantAttributeDef>,
+        variants: List<ProductVariant>,
+        removedVariantIdsToHardDelete: List<String> = emptyList(),
+        isManager: Boolean = true
+    ): Result<Unit> {
+        val prodRef = db.collection("stores").document(storeId).collection("products").document(productId)
+        if (!isManager) {
+            return Result.failure(SecurityException("Solo dueños o administradores pueden editar variantes."))
+        }
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val cleanAttrs = ProductVariantMath.sanitizeAttributes(attributes)
+            val attrOrder = cleanAttrs.map { it.name }
+            val boundedVariants = variants.take(MAX_PRODUCT_VARIANTS)
+            val activeVariants = boundedVariants.filter { !it.deleted }
+            val totalStock = ProductVariantMath.computeTotalStock(boundedVariants)
+            val batch = db.batch()
+
+            for (v in boundedVariants) {
+                val vid = v.id.trim().take(64).ifBlank { ProductVariantMath.normalizeVariantId(v.attrs, attrOrder) }
+                val varRef = prodRef.collection("variants").document(vid)
+                val cleanAttrMap = v.attrs.entries.take(MAX_VARIANT_ATTRIBUTES).associate { (k, vl) ->
+                    k.trim().take(MAX_VARIANT_ATTR_NAME_CHARS) to vl.trim().take(MAX_VARIANT_VALUE_CHARS)
+                }
+                val varPayload = linkedMapOf<String, Any>(
+                    "storeId" to storeId,
+                    "productId" to productId,
+                    "attrs" to cleanAttrMap,
+                    "label" to v.resolvedLabel(attrOrder).take(MAX_VARIANT_LABEL_CHARS),
+                    "stock" to v.stock.coerceIn(0, 1_000_000),
+                    "visible" to v.visible,
+                    "photoUrl" to v.photoUrl.trim().take(600),
+                    "deleted" to v.deleted,
+                    "deletedAtMs" to if (v.deleted) v.deletedAtMs.coerceAtLeast(0L) else 0L,
+                    "deletedBy" to if (v.deleted) v.deletedBy.trim().take(120) else "",
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                v.minStock?.takeIf { it >= 0 }?.let { varPayload["minStock"] = it.coerceAtMost(1_000_000) }
+                v.priceOverride?.takeIf { it > 0.0 }?.let { varPayload["priceOverride"] = it }
+                batch.set(varRef, varPayload)
+
+                val costRef = varRef.collection("private").document("cost")
+                val costVal = v.unitCostOverride
+                if (costVal != null && costVal >= 0.0) {
+                    batch.set(
+                        costRef,
+                        mapOf(
+                            "unitCost" to costVal,
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else if (v.hasPrivateCostOverride) {
+                    batch.delete(costRef)
+                }
+            }
+
+            removedVariantIdsToHardDelete.distinct().forEach { vid ->
+                val cleanVid = vid.trim()
+                if (cleanVid.isNotBlank()) {
+                    val varRef = prodRef.collection("variants").document(cleanVid)
+                    batch.delete(varRef.collection("private").document("cost"))
+                    batch.delete(varRef)
+                }
+            }
+
+            batch.update(
+                prodRef,
+                mapOf(
+                    "hasVariants" to (activeVariants.isNotEmpty() || cleanAttrs.isNotEmpty()),
+                    "variantAttributes" to cleanAttrs.map { mapOf("name" to it.name, "values" to it.values) },
+                    "variantCount" to activeVariants.size,
+                    "stock" to totalStock,
+                    "inStock" to (totalStock > 0),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, prodRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adjustVariantStockTransaction(
+        storeId: String,
+        productId: String,
+        variantId: String,
+        deltaUnits: Int
+    ): Result<Int> {
+        val prodRef = db.collection("stores").document(storeId).collection("products").document(productId)
+        val varRef = prodRef.collection("variants").document(variantId)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val nextVariantStock = db.runTransaction { tx ->
+                val varSnap = tx.get(varRef)
+                if (!varSnap.exists()) throw IllegalStateException("Variante no encontrada.")
+                val currVar = (varSnap.getLong("stock") ?: 0L).toInt().coerceAtLeast(0)
+                val nextVar = (currVar + deltaUnits).coerceIn(0, 1_000_000)
+                val actualDelta = nextVar - currVar
+                if (actualDelta != 0) {
+                    tx.update(
+                        varRef,
+                        mapOf(
+                            "stock" to FieldValue.increment(actualDelta.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    tx.update(
+                        prodRef,
+                        mapOf(
+                            "stock" to FieldValue.increment(actualDelta.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                nextVar
+            }.await()
+            Result.success(nextVariantStock)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, varRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun softDeleteOrRestoreVariantBatch(
+        storeId: String,
+        productId: String,
+        variant: ProductVariant,
+        restore: Boolean,
+        actorEmail: String
+    ): Result<Unit> {
+        val prodRef = db.collection("stores").document(storeId).collection("products").document(productId)
+        val varRef = prodRef.collection("variants").document(variant.id)
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val stockDelta = if (restore) variant.stock.coerceAtLeast(0) else -variant.stock.coerceAtLeast(0)
+            val countDelta = if (restore) 1L else -1L
+            val batch = db.batch()
+            batch.update(
+                varRef,
+                mapOf(
+                    "deleted" to !restore,
+                    "deletedAtMs" to if (restore) 0L else nowMs,
+                    "deletedBy" to if (restore) "" else actorEmail.trim().lowercase().take(120),
+                    "updatedAtMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                prodRef,
+                buildMap<String, Any> {
+                    if (stockDelta != 0) put("stock", FieldValue.increment(stockDelta.toLong()))
+                    put("variantCount", FieldValue.increment(countDelta))
+                    put("updatedAtMs", nowMs)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, varRef.path)
             Result.failure(e)
         }
     }
@@ -5695,13 +6110,37 @@ class KazitaFirestoreRepository(context: Context) {
             val batch = db.batch()
 
             val qtyByProductId = linkedMapOf<String, Int>()
+            val qtyByVariantKey = linkedMapOf<Pair<String, String>, Int>()
             val prodById = linkedMapOf<String, KazitaProduct>()
+            val lineByVariantKey = linkedMapOf<Pair<String, String>, CartLineItem>()
             cartLines.forEach { line ->
                 if (line.quantity <= 0) {
-                    throw IllegalStateException("Cantidad inválida para ${line.product.name}.")
+                    throw IllegalStateException("Cantidad inválida para ${line.displayName}.")
                 }
                 prodById.putIfAbsent(line.product.id, line.product)
                 qtyByProductId[line.product.id] = (qtyByProductId[line.product.id] ?: 0) + line.quantity
+                if (line.variantId.isNotBlank()) {
+                    val vKey = line.product.id to line.variantId
+                    lineByVariantKey.putIfAbsent(vKey, line)
+                    qtyByVariantKey[vKey] = (qtyByVariantKey[vKey] ?: 0) + line.quantity
+                }
+            }
+            qtyByVariantKey.forEach { (vKey, vQty) ->
+                val (pid, vid) = vKey
+                val sampleLine = lineByVariantKey.getValue(vKey)
+                val vStock = sampleLine.variantStock
+                if (vStock != null && vStock < vQty) {
+                    throw IllegalStateException("Stock insuficiente para ${sampleLine.displayName} (disponible: $vStock).")
+                }
+                val varRef = storeRef.collection("products").document(pid).collection("variants").document(vid)
+                batch.update(
+                    varRef,
+                    mapOf(
+                        "stock" to FieldValue.increment(-vQty.toLong()),
+                        "updatedAtMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
             qtyByProductId.forEach { (pid, totalQty) ->
                 val prod = prodById.getValue(pid)
@@ -5806,6 +6245,12 @@ class KazitaFirestoreRepository(context: Context) {
                     }
                     if (line.commissionAmount > 0.0) {
                         put("commissionAmount", line.commissionAmount.coerceAtLeast(0.0))
+                    }
+                    if (line.variantId.isNotBlank()) {
+                        put("variantId", line.variantId.trim().take(64))
+                    }
+                    if (line.variantLabel.isNotBlank()) {
+                        put("variantLabel", line.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
                     }
                 }
             }
@@ -5967,6 +6412,8 @@ class KazitaFirestoreRepository(context: Context) {
                     put("subtotal", line.subtotal.coerceAtLeast(0.0))
                     if (line.promoId.isNotBlank()) put("promoId", line.promoId.trim().take(120))
                     if (line.promoDiscount > 0.0) put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
+                    if (line.variantId.isNotBlank()) put("variantId", line.variantId.trim().take(64))
+                    if (line.variantLabel.isNotBlank()) put("variantLabel", line.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
                 }
             }
             val nextPromoDiscount = returnCalc.remainingLines.sumOf { it.promoDiscount.coerceAtLeast(0.0) }
@@ -5993,27 +6440,38 @@ class KazitaFirestoreRepository(context: Context) {
 
             if (returnStockToInventory) {
                 val qtyByProd = linkedMapOf<String, Int>()
+                val qtyByVariant = linkedMapOf<Pair<String, String>, Int>()
                 returnCalc.lineSummaries.forEach { summary ->
                     val pid = summary.line.productId.trim()
+                    val vid = summary.line.variantId.trim()
                     if (pid.isNotBlank() && summary.returnQuantity > 0) {
                         qtyByProd[pid] = (qtyByProd[pid] ?: 0) + summary.returnQuantity
+                        if (vid.isNotBlank()) {
+                            val key = pid to vid
+                            qtyByVariant[key] = (qtyByVariant[key] ?: 0) + summary.returnQuantity
+                        }
                     }
                 }
-                qtyByProd.forEach { (pid, addQty) ->
-                    val prodSnap = storeRef.collection("products").document(pid).get().await()
-                    if (prodSnap.exists()) {
-                        val currStock = (prodSnap.getLong("stock") ?: 0L).toInt().coerceAtLeast(0)
-                        val nextStock = (currStock + addQty).coerceIn(0, 1_000_000)
-                        batch.update(
-                            storeRef.collection("products").document(pid),
-                            mapOf(
-                                "stock" to nextStock,
-                                "inStock" to (nextStock > 0),
-                                "updatedAtMs" to nowMs,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                qtyByVariant.forEach { (key, addQty) ->
+                    val (pid, vid) = key
+                    batch.update(
+                        storeRef.collection("products").document(pid).collection("variants").document(vid),
+                        mapOf(
+                            "stock" to FieldValue.increment(addQty.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    }
+                    )
+                }
+                qtyByProd.forEach { (pid, addQty) ->
+                    batch.update(
+                        storeRef.collection("products").document(pid),
+                        mapOf(
+                            "stock" to FieldValue.increment(addQty.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
             }
 
@@ -8915,25 +9373,29 @@ class KazitaFirestoreRepository(context: Context) {
             val batch = db.batch()
 
             val returnLinesPayload = returnRecord.lines.map { rl ->
-                mapOf(
-                    "lineIndex" to rl.lineIndex,
-                    "productId" to rl.productId.take(120),
-                    "productName" to rl.productName.trim().take(100),
-                    "quantity" to rl.quantity.coerceAtLeast(1),
-                    "unitPricePaid" to rl.unitPricePaid.coerceAtLeast(0.0),
-                    "paidSubtotal" to rl.paidSubtotal.coerceAtLeast(0.0),
-                    "commissionReversed" to rl.commissionReversed.coerceAtLeast(0.0),
-                    "returnToStock" to rl.returnToStock
-                )
+                buildMap<String, Any> {
+                    put("lineIndex", rl.lineIndex)
+                    put("productId", rl.productId.take(120))
+                    put("productName", rl.productName.trim().take(100))
+                    put("quantity", rl.quantity.coerceAtLeast(1))
+                    put("unitPricePaid", rl.unitPricePaid.coerceAtLeast(0.0))
+                    put("paidSubtotal", rl.paidSubtotal.coerceAtLeast(0.0))
+                    put("commissionReversed", rl.commissionReversed.coerceAtLeast(0.0))
+                    put("returnToStock", rl.returnToStock)
+                    if (rl.variantId.isNotBlank()) put("variantId", rl.variantId.trim().take(64))
+                    if (rl.variantLabel.isNotBlank()) put("variantLabel", rl.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
+                }
             }
             val exchangeLinesPayload = returnRecord.exchangeLines.map { el ->
-                mapOf(
-                    "productId" to el.productId.take(120),
-                    "productName" to el.productName.trim().take(100),
-                    "quantity" to el.quantity.coerceAtLeast(1),
-                    "unitPrice" to el.unitPrice.coerceAtLeast(0.0),
-                    "subtotal" to el.subtotal.coerceAtLeast(0.0)
-                )
+                buildMap<String, Any> {
+                    put("productId", el.productId.take(120))
+                    put("productName", el.productName.trim().take(100))
+                    put("quantity", el.quantity.coerceAtLeast(1))
+                    put("unitPrice", el.unitPrice.coerceAtLeast(0.0))
+                    put("subtotal", el.subtotal.coerceAtLeast(0.0))
+                    if (el.variantId.isNotBlank()) put("variantId", el.variantId.trim().take(64))
+                    if (el.variantLabel.isNotBlank()) put("variantLabel", el.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
+                }
             }
             val returnPayload = mapOf(
                 "storeId" to storeId,
@@ -8981,6 +9443,8 @@ class KazitaFirestoreRepository(context: Context) {
                     if (line.promoDiscount > 0.0) put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
                     if (line.returnedQuantity > 0) put("returnedQuantity", line.returnedQuantity)
                     if (line.commissionAmount > 0.0) put("commissionAmount", line.commissionAmount.coerceAtLeast(0.0))
+                    if (line.variantId.isNotBlank()) put("variantId", line.variantId.trim().take(64))
+                    if (line.variantLabel.isNotBlank()) put("variantLabel", line.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
                 }
             }
             val saleUpdates = mutableMapOf<String, Any>(
@@ -8997,16 +9461,40 @@ class KazitaFirestoreRepository(context: Context) {
             batch.update(saleRef, saleUpdates)
 
             val netStockDeltaByProduct = linkedMapOf<String, Int>()
+            val netStockDeltaByVariant = linkedMapOf<Pair<String, String>, Int>()
             returnRecord.lines.forEach { rl ->
                 val pid = rl.productId.trim()
+                val vid = rl.variantId.trim()
                 if (rl.returnToStock && pid.isNotBlank() && rl.quantity > 0) {
                     netStockDeltaByProduct[pid] = (netStockDeltaByProduct[pid] ?: 0) + rl.quantity
+                    if (vid.isNotBlank()) {
+                        val key = pid to vid
+                        netStockDeltaByVariant[key] = (netStockDeltaByVariant[key] ?: 0) + rl.quantity
+                    }
                 }
             }
             returnRecord.exchangeLines.forEach { el ->
                 val pid = el.productId.trim()
+                val vid = el.variantId.trim()
                 if (pid.isNotBlank() && el.quantity > 0) {
                     netStockDeltaByProduct[pid] = (netStockDeltaByProduct[pid] ?: 0) - el.quantity
+                    if (vid.isNotBlank()) {
+                        val key = pid to vid
+                        netStockDeltaByVariant[key] = (netStockDeltaByVariant[key] ?: 0) - el.quantity
+                    }
+                }
+            }
+            netStockDeltaByVariant.forEach { (key, delta) ->
+                if (delta != 0) {
+                    val (pid, vid) = key
+                    batch.update(
+                        storeRef.collection("products").document(pid).collection("variants").document(vid),
+                        mapOf(
+                            "stock" to FieldValue.increment(delta.toLong()),
+                            "updatedAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
             }
             netStockDeltaByProduct.forEach { (pid, delta) ->

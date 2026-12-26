@@ -1155,6 +1155,54 @@ object SocialPostGenerator {
             }
         }
 
+        // 6b. Compact variant indicators (sizes & color dots, never exact stock quantities)
+        if (product.hasVariants && product.variantAttributes.isNotEmpty()) {
+            val sizeAttr = product.variantAttributes.firstOrNull {
+                it.name.equals("Talle", ignoreCase = true) || it.name.contains("talle", ignoreCase = true)
+            }
+            val colorAttr = product.variantAttributes.firstOrNull {
+                it.name.equals("Color", ignoreCase = true) || it.name.contains("color", ignoreCase = true)
+            }
+            val badgeTextSize = if (compact) 11f else (minSide * 0.036f).coerceIn(12f, 16f)
+            var pillY = cellRect.top + edgePad + badgeTextSize * 0.6f
+            val pillXStart = cellRect.left + edgePad
+            if (sizeAttr != null && sizeAttr.values.isNotEmpty()) {
+                val sizeLabel = sizeAttr.values.take(6).joinToString(" · ")
+                val szPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = badgeTextSize
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+                val szW = szPaint.measureText(sizeLabel) + 14f
+                val szRect = RectF(pillXStart, pillY - badgeTextSize, pillXStart + szW.coerceAtMost(cellRect.width() * 0.65f), pillY + 6f)
+                val szBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(155, 15, 23, 42) }
+                canvas.drawRoundRect(szRect, 8f, 8f, szBg)
+                canvas.drawText(ellipsize(sizeLabel, szPaint, szRect.width() - 12f), szRect.left + 7f, szRect.bottom - 5f, szPaint)
+                pillY = szRect.bottom + badgeTextSize * 0.9f
+            }
+            if (colorAttr != null && colorAttr.values.isNotEmpty()) {
+                val dotRadius = (badgeTextSize * 0.45f).coerceIn(5f, 8f)
+                var dotX = pillXStart + dotRadius
+                colorAttr.values.take(6).forEach { colorName ->
+                    val hex = com.example.data.model.ProductVariantMath.resolveVariantColorHex(colorName)
+                    if (hex != null) {
+                        val parsed = runCatching { Color.parseColor(hex) }.getOrNull()
+                        if (parsed != null) {
+                            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = parsed }
+                            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.WHITE
+                                style = Paint.Style.STROKE
+                                strokeWidth = 1.6f
+                            }
+                            canvas.drawCircle(dotX, pillY, dotRadius, dotPaint)
+                            canvas.drawCircle(dotX, pillY, dotRadius, ringPaint)
+                            dotX += dotRadius * 2f + 5f
+                        }
+                    }
+                }
+            }
+        }
+
         // 7. Per-cell anti-theft watermark (new StoreBrandingConfig or legacy fallback)
         var nextAutoLightLogo = previousAutoLightLogo
         val activeBranding = request.brandingConfig?.takeIf { it.applyToSocialPosts }

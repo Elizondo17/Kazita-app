@@ -466,6 +466,20 @@
       word-break: break-word;
     }
 
+    .variant-group { margin: 8px 0; }
+    .variant-label { font-size: 12px; font-weight: 800; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.3px; }
+    .variant-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .variant-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      min-height: 40px; padding: 6px 12px; border-radius: 10px;
+      border: 1.5px solid var(--border); background: var(--surface); color: var(--text);
+      font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .variant-chip.active { border-color: var(--accent); background: rgba(15, 118, 110, 0.12); color: var(--accent); }
+    .variant-chip.disabled { opacity: 0.42; text-decoration: line-through; }
+    .variant-dot { width: 12px; height: 12px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.2); flex-shrink: 0; }
+    .variant-badge-count { display: inline-block; font-size: 11px; font-weight: 700; color: var(--muted); margin-top: 2px; }
+
     .price-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
     .prod-price { font-size: 17px; font-weight: 900; color: var(--accent); }
     .price-original { font-size: 12px; font-weight: 600; color: var(--muted); text-decoration: line-through; }
@@ -1143,9 +1157,30 @@
             }
           });
         } else if (cartInput && typeof cartInput === "object") {
-          (itemsList || []).forEach(function (it) {
-            var q = Math.floor(Number(cartInput[it.id] || 0));
-            if (q > 0) cartEntries.push({ item: it, qty: q });
+          Object.keys(cartInput).forEach(function (ckey) {
+            var q = Math.floor(Number(cartInput[ckey] || 0));
+            if (q <= 0) return;
+            var sepIdx = ckey.indexOf(":");
+            var pid = sepIdx > 0 ? ckey.slice(0, sepIdx) : ckey;
+            var vid = sepIdx > 0 ? ckey.slice(sepIdx + 1) : "";
+            var it = itemById[pid];
+            if (!it) return;
+            var vObj = null;
+            if (vid && Array.isArray(it.variants)) {
+              vObj = it.variants.find(function (vv) { return vv && vv.id === vid; }) || null;
+            }
+            var effectiveItem = vObj && Number(vObj.p || 0) > 0
+              ? Object.assign({}, it, { salePrice: Number(vObj.p), originalPrice: 0 })
+              : it;
+            var vLabel = vObj ? String(vObj.l || "").trim() : "";
+            cartEntries.push({
+              item: effectiveItem,
+              qty: q,
+              cartKey: ckey,
+              variantId: vid,
+              variantLabel: vLabel,
+              displayName: vLabel ? (String(it.name || "Producto") + " · " + vLabel) : String(it.name || "Producto")
+            });
           });
         }
 
@@ -1419,6 +1454,10 @@
           return {
             item: entry.item,
             qty: entry.qty,
+            cartKey: entry.cartKey || entry.item.id,
+            variantId: entry.variantId || "",
+            variantLabel: entry.variantLabel || "",
+            displayName: entry.displayName || String(entry.item.name || "Producto"),
             unitPrice: unitDisp,
             subtotal: netSub,
             promoDiscount: pDisc
@@ -1522,9 +1561,10 @@
         var refParts = [];
         (orderLines || []).forEach(function (entry) {
           var pid = String(entry && entry.id || "").trim().replace(/[·\s]/g, "");
+          var vid = String(entry && entry.variantId || "").trim().replace(/[·:\s]/g, "");
           var qty = Math.max(0, Math.floor(Number(entry && entry.qty) || 0));
           if (pid && qty > 0) {
-            refParts.push(pid + "×" + qty);
+            refParts.push((vid ? (pid + ":" + vid) : pid) + "×" + qty);
           }
         });
         var refLine = "";
@@ -1750,6 +1790,56 @@
       var catalogToast = document.getElementById("catalogToast");
       var toastTimer = null;
       var activeDetailDraftQty = 1;
+      var activeDetailSelectedAttrs = {};
+      var VARIANT_COLOR_HEX = {
+        negro:"#18181B", blanco:"#F8FAFC", gris:"#94A3B8", rojo:"#DC2626", azul:"#2563EB",
+        celeste:"#38BDF8", verde:"#16A34A", beige:"#D6C5A9", marron:"#78350F", rosa:"#EC4899",
+        amarillo:"#EAB308", bordo:"#7F1D1D"
+      };
+      function normVarToken(s) {
+        return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+      }
+      function parseCartKeyParts(key) {
+        var idx = String(key || "").indexOf(":");
+        return idx > 0 ? { productId: key.slice(0, idx), variantId: key.slice(idx + 1) } : { productId: String(key || ""), variantId: "" };
+      }
+      function buildCartKey(productId, variantId) {
+        return variantId ? (productId + ":" + variantId) : productId;
+      }
+      function itemHasVariants(item) {
+        return !!(item && item.hasVariants && Array.isArray(item.variants) && item.variants.length > 0);
+      }
+      function getVariantAttrsList(item) {
+        if (!itemHasVariants(item)) return [];
+        if (Array.isArray(item.variantAttributes) && item.variantAttributes.length > 0) {
+          return item.variantAttributes;
+        }
+        var keys = [];
+        var map = {};
+        item.variants.forEach(function (v) {
+          if (!v || !v.a) return;
+          Object.keys(v.a).forEach(function (k) {
+            if (!map[k]) { map[k] = []; keys.push(k); }
+            var val = v.a[k];
+            if (val && map[k].indexOf(val) === -1) map[k].push(val);
+          });
+        });
+        return keys.map(function (k) { return { name: k, values: map[k] }; });
+      }
+      function findMatchingVariant(item, selAttrs) {
+        if (!itemHasVariants(item)) return null;
+        return item.variants.find(function (v) {
+          if (!v || !v.a) return false;
+          return Object.keys(selAttrs).every(function (k) { return v.a[k] === selAttrs[k]; });
+        }) || null;
+      }
+      function totalCartQtyForProduct(pid) {
+        var sum = 0;
+        Object.keys(cart).forEach(function (k) {
+          if (k === pid || k.indexOf(pid + ":") === 0) sum += (cart[k] || 0);
+        });
+        return sum;
+      }
       var orderModal = document.getElementById("orderModal");
       var orderItemsList = document.getElementById("orderItemsList");
       var orderTotalText = document.getElementById("orderTotalText");
@@ -2585,15 +2675,16 @@
           var subLabel = entry.promoDiscount > 0
             ? formatMoney(entry.unitPrice) + ' c/u · Promo −' + formatMoney(entry.promoDiscount) + ' · Subtotal ' + formatMoney(entry.subtotal)
             : formatMoney(entry.unitPrice) + ' c/u · Subtotal ' + formatMoney(entry.subtotal);
+          var ckey = entry.cartKey || entry.item.id;
           return '<div class="order-item">' +
             '<div class="order-item-info">' +
-              '<div class="order-item-name">' + escapeHtml(entry.item.name || "Producto") + '</div>' +
+              '<div class="order-item-name">' + escapeHtml(entry.displayName || entry.item.name || "Producto") + '</div>' +
               '<div class="order-item-sub">' + subLabel + '</div>' +
             '</div>' +
             '<div class="stepper">' +
-              '<button type="button" class="step-btn" data-act="dec" data-id="' + escapeHtml(entry.item.id) + '" aria-label="Quitar uno">−</button>' +
+              '<button type="button" class="step-btn" data-act="dec" data-id="' + escapeHtml(ckey) + '" aria-label="Quitar uno">−</button>' +
               '<span class="step-qty">' + entry.qty + '</span>' +
-              '<button type="button" class="step-btn" data-act="inc" data-id="' + escapeHtml(entry.item.id) + '" aria-label="Sumar uno">+</button>' +
+              '<button type="button" class="step-btn" data-act="inc" data-id="' + escapeHtml(ckey) + '" aria-label="Sumar uno">+</button>' +
             '</div>' +
           '</div>';
         }).join("");
@@ -2660,28 +2751,39 @@
         return Math.max(0, rawStock - (reservedByOthers[targetItem.id] || 0));
       }
 
-      function updateCartQuantity(id, delta) {
-        var targetItem = allItems.find(function (x) { return x.id === id; });
+      function updateCartQuantity(cartKey, delta) {
+        var parts = parseCartKeyParts(cartKey);
+        var targetItem = allItems.find(function (x) { return x.id === parts.productId; });
         if (!targetItem) return;
+        var vObj = parts.variantId && itemHasVariants(targetItem)
+          ? targetItem.variants.find(function (v) { return v && v.id === parts.variantId; })
+          : null;
         if (delta > 0) {
-          var maxAllowed = computeMaxAllowedQuantity(targetItem);
-          if (maxAllowed <= (cart[id] || 0)) return;
-          cart[id] = Math.min(maxAllowed, (cart[id] || 0) + delta);
+          var maxAllowed = vObj
+            ? (targetItem.allowPreOrderWithoutStock && Number(vObj.s || 0) <= 0 ? 50 : Math.max(0, Math.floor(Number(vObj.s || 0))))
+            : computeMaxAllowedQuantity(targetItem);
+          if (maxAllowed <= (cart[cartKey] || 0)) return;
+          cart[cartKey] = Math.min(maxAllowed, (cart[cartKey] || 0) + delta);
         } else {
-          var next = Math.max(0, (cart[id] || 0) + delta);
-          if (next === 0) delete cart[id];
-          else cart[id] = next;
+          var next = Math.max(0, (cart[cartKey] || 0) + delta);
+          if (next === 0) delete cart[cartKey];
+          else cart[cartKey] = next;
         }
         renderProducts();
         renderCart();
-        if (activeDetailItemId === id && detailModal.classList.contains("visible")) {
+        if (activeDetailItemId === parts.productId && detailModal.classList.contains("visible") && !vObj) {
           openDetailSheet(targetItem);
         }
       }
 
       function buildActionControlHtml(item, status) {
-        if (status === "AGOTADO") {
+        if (status === "AGOTADO" && !itemHasVariants(item)) {
           return '<button type="button" class="add-btn" style="background:#0F766E;color:#fff;font-size:12.5px;" data-act="waitlist" data-id="' + escapeHtml(item.id) + '">🔔 Avisame cuando llegue</button>';
+        }
+        if (itemHasVariants(item)) {
+          var tQty = totalCartQtyForProduct(item.id);
+          return '<button type="button" class="add-btn" data-act="open-detail" data-id="' + escapeHtml(item.id) + '">' +
+            (tQty > 0 ? ('Elegir (' + tQty + ' en pedido)') : 'Elegir opción') + '</button>';
         }
         var qty = cart[item.id] || 0;
         if (qty <= 0) {
@@ -2717,25 +2819,38 @@
         activeDetailItemId = null;
       }
 
-      function setCartQuantity(id, nextQty) {
-        var targetItem = allItems.find(function (x) { return x.id === id; });
+      function setCartQuantity(cartKey, nextQty) {
+        var parts = parseCartKeyParts(cartKey);
+        var targetItem = allItems.find(function (x) { return x.id === parts.productId; });
         if (!targetItem) return;
-        var maxAllowed = computeMaxAllowedQuantity(targetItem);
+        var vObj = parts.variantId && itemHasVariants(targetItem)
+          ? targetItem.variants.find(function (v) { return v && v.id === parts.variantId; })
+          : null;
+        var maxAllowed = vObj
+          ? (targetItem.allowPreOrderWithoutStock && Number(vObj.s || 0) <= 0 ? 50 : Math.max(0, Math.floor(Number(vObj.s || 0))))
+          : computeMaxAllowedQuantity(targetItem);
         var clamped = Math.max(0, Math.min(maxAllowed, Math.floor(Number(nextQty || 0))));
-        if (clamped <= 0) delete cart[id];
-        else cart[id] = clamped;
+        if (clamped <= 0) delete cart[cartKey];
+        else cart[cartKey] = clamped;
         renderProducts();
         renderCart();
       }
 
       function updateDetailActionUi(item) {
         if (!item) return;
-        var inCart = (cart[item.id] || 0) > 0;
+        var vObj = itemHasVariants(item) ? findMatchingVariant(item, activeDetailSelectedAttrs) : null;
+        var ckey = vObj ? buildCartKey(item.id, vObj.id) : item.id;
+        var inCart = (cart[ckey] || 0) > 0;
         var minQty = inCart ? 0 : 1;
-        var maxAllowed = computeMaxAllowedQuantity(item);
+        var maxAllowed = vObj
+          ? (item.allowPreOrderWithoutStock && Number(vObj.s || 0) <= 0 ? 50 : Math.max(0, Math.floor(Number(vObj.s || 0))))
+          : computeMaxAllowedQuantity(item);
         var clamped = Math.max(minQty, Math.min(maxAllowed, activeDetailDraftQty));
         activeDetailDraftQty = clamped;
-        var priceInfo = resolveCatalogItemPrice(item);
+        var priceItem = vObj && Number(vObj.p || 0) > 0
+          ? Object.assign({}, item, { salePrice: Number(vObj.p), originalPrice: 0 })
+          : item;
+        var priceInfo = resolveCatalogItemPrice(priceItem);
         var qtyEl = document.getElementById("detailStepQty");
         var decBtn = detailBody.querySelector('button[data-act="detail-dec"]');
         var incBtn = detailBody.querySelector('button[data-act="detail-inc"]');
@@ -2749,35 +2864,48 @@
         }
       }
 
-      function buildDetailActionHtml(item, status, priceInfo) {
-        var maxAllowed = computeMaxAllowedQuantity(item);
+      function buildDetailActionHtml(item, status, priceInfo, selectedVar) {
+        var ckey = selectedVar ? buildCartKey(item.id, selectedVar.id) : item.id;
+        var maxAllowed = selectedVar
+          ? (item.allowPreOrderWithoutStock && Number(selectedVar.s || 0) <= 0 ? 50 : Math.max(0, Math.floor(Number(selectedVar.s || 0))))
+          : computeMaxAllowedQuantity(item);
+        if (itemHasVariants(item) && !selectedVar) {
+          return '<div class="detail-desc" style="color:var(--muted);">Elegí una combinación disponible.</div>';
+        }
         if (status === "AGOTADO" || maxAllowed <= 0) {
           return buildActionControlHtml(item, "AGOTADO");
         }
-        var inCart = (cart[item.id] || 0) > 0;
+        var inCart = (cart[ckey] || 0) > 0;
         var minQty = inCart ? 0 : 1;
-        var initialQty = inCart ? cart[item.id] : 1;
+        var initialQty = inCart ? cart[ckey] : 1;
         activeDetailDraftQty = Math.max(minQty, Math.min(maxAllowed, initialQty));
-        var safeId = escapeHtml(item.id);
+        var safeKey = escapeHtml(ckey);
         var isRemove = activeDetailDraftQty <= 0 && inCart;
         return '<div class="stepper">' +
-            '<button type="button" class="step-btn" data-act="detail-dec" data-id="' + safeId + '" aria-label="Quitar uno"' + (activeDetailDraftQty <= minQty ? ' disabled' : '') + '>−</button>' +
+            '<button type="button" class="step-btn" data-act="detail-dec" data-id="' + safeKey + '" aria-label="Quitar uno"' + (activeDetailDraftQty <= minQty ? ' disabled' : '') + '>−</button>' +
             '<span class="step-qty" id="detailStepQty">' + activeDetailDraftQty + '</span>' +
-            '<button type="button" class="step-btn" data-act="detail-inc" data-id="' + safeId + '" aria-label="Sumar uno"' + (activeDetailDraftQty >= maxAllowed ? ' disabled' : '') + '>+</button>' +
+            '<button type="button" class="step-btn" data-act="detail-inc" data-id="' + safeKey + '" aria-label="Sumar uno"' + (activeDetailDraftQty >= maxAllowed ? ' disabled' : '') + '>+</button>' +
           '</div>' +
-          '<button type="button" id="detailConfirmBtn" class="detail-confirm-btn' + (isRemove ? ' is-remove' : '') + '" data-act="detail-confirm" data-id="' + safeId + '">' +
+          '<button type="button" id="detailConfirmBtn" class="detail-confirm-btn' + (isRemove ? ' is-remove' : '') + '" data-act="detail-confirm" data-id="' + safeKey + '">' +
             escapeHtml(buildDetailConfirmLabel(activeDetailDraftQty, priceInfo.effectivePrice, inCart)) +
           '</button>';
       }
 
-      function openDetailSheet(item) {
-        if (!item) return;
-        activeDetailItemId = item.id;
-        var status = resolveItemStatus(item);
-        var priceInfo = resolveCatalogItemPrice(item);
-        var safeName = escapeHtml(item.name || "Producto");
+      function renderDetailSheetContent(item) {
+        var hasVars = itemHasVariants(item);
+        var attrsList = hasVars ? getVariantAttrsList(item) : [];
+        var selectedVar = hasVars ? findMatchingVariant(item, activeDetailSelectedAttrs) : null;
+        var vStock = selectedVar ? Math.max(0, Math.floor(Number(selectedVar.s || 0))) : null;
+        var status = hasVars
+          ? (!selectedVar ? "AGOTADO" : (vStock <= 0 ? (item.allowPreOrderWithoutStock ? "POR_ENCARGO" : "AGOTADO") : (vStock <= 2 ? "POCO_STOCK" : "DISPONIBLE")))
+          : resolveItemStatus(item);
+        var effItem = selectedVar && Number(selectedVar.p || 0) > 0
+          ? Object.assign({}, item, { salePrice: Number(selectedVar.p), originalPrice: 0 })
+          : item;
+        var priceInfo = resolveCatalogItemPrice(effItem);
+        var photoItem = selectedVar && selectedVar.ph ? Object.assign({}, item, { photoUrl: selectedVar.ph, photoRef: null }) : item;
         var safeCat = escapeHtml(item.category || "General");
-        var imgHtml = buildProductPhotoSlotHtml(item, 480);
+        var imgHtml = buildProductPhotoSlotHtml(photoItem, 480);
         var badgeCls = status === "DISPONIBLE" ? "badge-ok" : (status === "POCO_STOCK" ? "badge-low" : (status === "POR_ENCARGO" ? "badge-pre" : "badge-out"));
         var promoTagText = item.isCombo ? "COMBO" : String(item.promoTag || "").trim();
         var promoPill = promoTagText ? '<span class="badge badge-ok" style="background:#0F766E;color:#fff;margin-right:6px;">' + escapeHtml(promoTagText) + '</span>' : '';
@@ -2785,6 +2913,26 @@
         var comboHtml = comboSummary ? '<div class="combo-parts" style="font-size:13px;margin:4px 0 8px;">' + escapeHtml(comboSummary) + '</div>' : '';
         var descText = String(item.description || "").trim();
         var descHtml = descText ? '<div class="detail-desc">' + escapeHtml(descText) + '</div>' : '';
+        var variantsHtml = "";
+        if (hasVars) {
+          variantsHtml = attrsList.map(function (attr) {
+            var isColor = normVarToken(attr.name).indexOf("color") >= 0;
+            var chips = (attr.values || []).map(function (val) {
+              var isSelected = activeDetailSelectedAttrs[attr.name] === val;
+              var probe = Object.assign({}, activeDetailSelectedAttrs);
+              probe[attr.name] = val;
+              var hasAvail = item.variants.some(function (v) {
+                if (!v || !v.a || v.a[attr.name] !== val) return false;
+                return Object.keys(probe).every(function (pk) { return pk === attr.name || v.a[pk] === probe[pk]; }) &&
+                  (Number(v.s || 0) > 0 || item.allowPreOrderWithoutStock);
+              });
+              var dotHex = isColor ? VARIANT_COLOR_HEX[normVarToken(val)] : null;
+              var dotHtml = dotHex ? '<span class="variant-dot" style="background:' + dotHex + ';"></span>' : '';
+              return '<button type="button" class="variant-chip' + (isSelected ? ' active' : '') + (!hasAvail ? ' disabled' : '') + '" data-act="select-var" data-attr="' + escapeHtml(attr.name) + '" data-val="' + escapeHtml(val) + '">' + dotHtml + escapeHtml(val) + '</button>';
+            }).join("");
+            return '<div class="variant-group"><div class="variant-label">' + escapeHtml(attr.name) + '</div><div class="variant-chips">' + chips + '</div></div>';
+          }).join("");
+        }
         var priceHtml = priceInfo.hasActiveOffer
           ? '<div class="price-row"><span class="price-original">' + formatMoney(priceInfo.originalPrice) + '</span><span class="prod-price" style="font-size:22px;">' + formatMoney(priceInfo.effectivePrice) + '</span><span class="badge badge-pre">-' + priceInfo.discountPercent + '%' + (!item.isCombo && priceInfo.offerLabel ? ' ' + escapeHtml(priceInfo.offerLabel) : '') + '</span></div>'
           : '<div class="price-row"><span class="prod-price" style="font-size:22px;">' + formatMoney(priceInfo.effectivePrice) + '</span></div>';
@@ -2795,11 +2943,24 @@
           '<div class="prod-cat" style="font-size:13px;">' + safeCat + '</div>' +
           comboHtml +
           descHtml +
+          variantsHtml +
           priceHtml +
           '<div style="margin:8px 0 14px;">' + promoPill + '<span class="badge ' + badgeCls + '">' + statusBadgeLabel(status) + '</span></div>' +
-          buildDetailActionHtml(item, status, priceInfo);
-        detailBody.scrollTop = 0;
+          buildDetailActionHtml(item, status, priceInfo, selectedVar);
         attachPhotoObservers(detailBody);
+      }
+
+      function openDetailSheet(item) {
+        if (!item) return;
+        activeDetailItemId = item.id;
+        if (itemHasVariants(item)) {
+          var firstAvail = item.variants.find(function (v) { return v && Number(v.s || 0) > 0; }) || item.variants[0];
+          activeDetailSelectedAttrs = firstAvail && firstAvail.a ? Object.assign({}, firstAvail.a) : {};
+        } else {
+          activeDetailSelectedAttrs = {};
+        }
+        renderDetailSheetContent(item);
+        detailBody.scrollTop = 0;
         detailModal.classList.add("visible");
       }
 
@@ -2929,8 +3090,20 @@
           var id = actBtn.getAttribute("data-id");
           if (act === "inc") updateCartQuantity(id, 1);
           else if (act === "dec") updateCartQuantity(id, -1);
-          else if (act === "detail-inc" || act === "detail-dec") {
-            var detailItem = allItems.find(function (x) { return x.id === id; });
+          else if (act === "open-detail") {
+            var openIt = allItems.find(function (x) { return x.id === id; });
+            if (openIt) openDetailSheet(openIt);
+          } else if (act === "select-var") {
+            var vAttr = actBtn.getAttribute("data-attr");
+            var vVal = actBtn.getAttribute("data-val");
+            var curItem = allItems.find(function (x) { return x.id === activeDetailItemId; });
+            if (curItem && vAttr && vVal !== null) {
+              activeDetailSelectedAttrs[vAttr] = vVal;
+              renderDetailSheetContent(curItem);
+            }
+          } else if (act === "detail-inc" || act === "detail-dec") {
+            var detParts = parseCartKeyParts(id);
+            var detailItem = allItems.find(function (x) { return x.id === detParts.productId; });
             if (detailItem) {
               activeDetailDraftQty += (act === "detail-inc" ? 1 : -1);
               updateDetailActionUi(detailItem);
@@ -3030,7 +3203,13 @@
         var summary = computeCartLines();
         if (summary.lines.length === 0) return;
         var orderLines = summary.lines.map(function (entry) {
-          return { id: entry.item.id, qty: entry.qty, name: entry.item.name, subtotal: entry.subtotal };
+          return {
+            id: entry.item.id,
+            variantId: entry.variantId || "",
+            qty: entry.qty,
+            name: entry.displayName || entry.item.name,
+            subtotal: entry.subtotal
+          };
         });
         var promoLabels = summary.appliedPromotions.map(function (ap) { return ap.label; });
         var effectiveCode = summary.allowDiscountCode ? cartPromoCode.value : "";

@@ -542,7 +542,10 @@ data class PublicCatalogSnapshotItem(
     val isCombo: Boolean = false,
     val comboPromoId: String = "",
     val comboComponents: List<PromotionComboItem> = emptyList(),
-    val promoTag: String = ""
+    val promoTag: String = "",
+    val hasVariants: Boolean = false,
+    val variantAttributes: List<VariantAttributeDef> = emptyList(),
+    val variants: List<PublicCatalogVariantItem> = emptyList()
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = availabilityStatus == "POCO_STOCK"
@@ -644,7 +647,10 @@ data class KazitaProduct(
     val deletedAtMs: Long = 0L,
     val deletedBy: String = "",
     val effectsReverted: TrashEffectsReverted? = null,
-    val effectsSummary: String = ""
+    val effectsSummary: String = "",
+    val hasVariants: Boolean = false,
+    val variantAttributes: List<VariantAttributeDef> = emptyList(),
+    val variantCount: Int = 0
 ) {
     val isOutOfStock: Boolean get() = stock <= 0
     val isLowStock: Boolean get() = stock in 1..minStock
@@ -731,9 +737,15 @@ data class SaleReceiptLine(
     val promoId: String = "",
     val promoDiscount: Double = 0.0,
     val returnedQuantity: Int = 0,
-    val commissionAmount: Double = 0.0
+    val commissionAmount: Double = 0.0,
+    val variantId: String = "",
+    val variantLabel: String = ""
 ) {
     fun remainingReturnableQuantity(): Int = (quantity - returnedQuantity).coerceAtLeast(0)
+    fun displayNameWithVariant(): String =
+        if (variantLabel.isNotBlank() && !productName.contains(variantLabel, ignoreCase = true)) {
+            ProductVariantMath.formatProductWithVariant(productName, variantLabel)
+        } else productName
 }
 
 @Keep
@@ -1074,10 +1086,25 @@ sealed class AppUpdateGateState {
 
 data class CartLineItem(
     val product: KazitaProduct,
-    val quantity: Int
+    val quantity: Int,
+    val variantId: String = "",
+    val variantLabel: String = "",
+    val variantPriceOverride: Double? = null,
+    val variantPhotoUrl: String = "",
+    val variantStock: Int? = null
 ) {
-    fun effectiveUnitPrice(nowMs: Long = System.currentTimeMillis()): Double =
-        product.effectiveSalePrice(nowMs)
+    val cartKey: String get() = if (variantId.isBlank()) product.id else "${product.id}:$variantId"
+
+    val displayName: String
+        get() = ProductVariantMath.formatProductWithVariant(product.name, variantLabel)
+
+    val availableStock: Int
+        get() = variantStock ?: product.stock
+
+    fun effectiveUnitPrice(nowMs: Long = System.currentTimeMillis()): Double {
+        val base = variantPriceOverride?.takeIf { it > 0.0 } ?: product.salePrice
+        return resolveEffectivePriceForOffer(base, product.offer, nowMs).effectivePrice
+    }
 
     val subtotal: Double get() = effectiveUnitPrice() * quantity
     val sellerProfitSubtotal: Double get() = product.effectiveSellerProfitPerUnit() * quantity
@@ -2035,7 +2062,9 @@ data class PendingOfflineSaleLine(
     val productName: String,
     val quantity: Int,
     val unitPrice: Double,
-    val sellerProfitPerUnit: Double
+    val sellerProfitPerUnit: Double,
+    val variantId: String = "",
+    val variantLabel: String = ""
 ) {
     val subtotal: Double get() = unitPrice * quantity
 }
@@ -2771,7 +2800,9 @@ enum class PromotionScope(val label: String) {
 data class PromotionComboItem(
     val productId: String = "",
     val quantity: Int = 1,
-    val productName: String = ""
+    val productName: String = "",
+    val variantId: String = "",
+    val variantLabel: String = ""
 )
 
 @Keep
@@ -2950,14 +2981,16 @@ data class CartPricingSummary(
                 .coerceAtLeast(0.0)
             SaleReceiptLine(
                 productId = priced.line.product.id,
-                productName = priced.line.product.name,
+                productName = priced.line.displayName,
                 quantity = priced.line.quantity,
                 unitPrice = priced.prePromoUnitPrice,
                 subtotal = priced.netSubtotalBeforeCode,
                 promoId = priced.promoId,
                 promoDiscount = priced.promoDiscount,
                 returnedQuantity = 0,
-                commissionAmount = lineCommission
+                commissionAmount = lineCommission,
+                variantId = priced.line.variantId,
+                variantLabel = priced.line.variantLabel
             )
         }
     }
@@ -3017,8 +3050,8 @@ fun evaluateCartPricing(
 
     val units = mutableListOf<CartUnit>()
     cartLines.forEachIndexed { lineIdx, line ->
-        val eff = line.product.resolveEffectivePrice(nowMs)
-        val baseP = line.product.salePrice.coerceAtLeast(0.0)
+        val baseP = (line.variantPriceOverride?.takeIf { it > 0.0 } ?: line.product.salePrice).coerceAtLeast(0.0)
+        val eff = resolveEffectivePriceForOffer(baseP, line.product.offer, nowMs)
         val offerP = eff.effectivePrice.coerceAtLeast(0.0)
         repeat(line.quantity.coerceAtLeast(0)) {
             units += CartUnit(
@@ -3951,6 +3984,7 @@ enum class StockFilterOption(val label: String) {
     ALL("Todos"),
     LOW_STOCK("Poco stock"),
     OUT_OF_STOCK("Sin stock"),
+    WITH_VARIANTS("Con variantes"),
     HIDDEN("Ocultos")
 }
 
@@ -3968,7 +4002,8 @@ fun filterAndSortStockProducts(
     categoryFilter: String = "",
     sort: StockSortOption = StockSortOption.NAME,
     includeHiddenFilter: Boolean = true,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    variantsByProductId: Map<String, List<ProductVariant>> = emptyMap()
 ): List<KazitaProduct> {
     val q = query.trim()
     val cat = categoryFilter.trim()
@@ -3979,15 +4014,25 @@ fun filterAndSortStockProducts(
     }
     return products
         .filter { prod ->
+            val cachedVars = variantsByProductId[prod.id].orEmpty().filterNot { it.deleted }
             val matchesQuery = q.isBlank() ||
                 prod.name.contains(q, ignoreCase = true) ||
                 prod.category.contains(q, ignoreCase = true) ||
-                prod.detectedColors.any { it.contains(q, ignoreCase = true) }
+                prod.detectedColors.any { it.contains(q, ignoreCase = true) } ||
+                prod.variantAttributes.any { attr ->
+                    attr.name.contains(q, ignoreCase = true) ||
+                        attr.values.any { it.contains(q, ignoreCase = true) }
+                } ||
+                cachedVars.any { v ->
+                    v.label.contains(q, ignoreCase = true) ||
+                        v.attrs.values.any { it.contains(q, ignoreCase = true) }
+                }
             val matchesCategory = cat.isBlank() || prod.category.trim().equals(cat, ignoreCase = true)
             val matchesFilter = when (effectiveFilter) {
                 StockFilterOption.ALL -> true
                 StockFilterOption.LOW_STOCK -> prod.isLowStock
                 StockFilterOption.OUT_OF_STOCK -> prod.isOutOfStock
+                StockFilterOption.WITH_VARIANTS -> prod.hasVariants
                 StockFilterOption.HIDDEN -> !prod.visible
             }
             matchesQuery && matchesCategory && matchesFilter
@@ -4681,7 +4726,10 @@ enum class ProductImportField(val label: String) {
     MIN_STOCK("Stock mínimo"),
     VISIBLE("Visible"),
     ALLOW_PREORDER("Encargo sin stock"),
-    PHOTO_URL("Foto URL")
+    PHOTO_URL("Foto URL"),
+    SIZE("Talle"),
+    COLOR("Color"),
+    VARIANT("Variante")
 }
 
 enum class ProductImportMode(val label: String, val subtitle: String) {
@@ -4736,7 +4784,10 @@ data class ParsedProductValues(
     val minStock: Int,
     val visible: Boolean,
     val allowPreOrderWithoutStock: Boolean,
-    val photoUrl: String
+    val photoUrl: String,
+    val size: String = "",
+    val color: String = "",
+    val variantLabel: String = ""
 )
 
 data class ProductImportRowPreview(
@@ -4766,7 +4817,9 @@ data class ProductImportPreparedItem(
     val rowNumber: Int,
     val product: KazitaProduct,
     val isNew: Boolean,
-    val updateStockAndPricesOnly: Boolean
+    val updateStockAndPricesOnly: Boolean,
+    val variantAttributes: List<VariantAttributeDef> = emptyList(),
+    val variants: List<ProductVariant> = emptyList()
 )
 
 data class ProductImportChunk(
@@ -4886,6 +4939,15 @@ private val IMPORT_HEADER_SYNONYMS: List<Pair<ProductImportField, List<String>>>
     ),
     ProductImportField.PHOTO_URL to listOf(
         "foto", "foto url", "url foto", "imagen", "url imagen", "link foto", "url"
+    ),
+    ProductImportField.SIZE to listOf(
+        "talle", "talla", "size", "numero", "medida"
+    ),
+    ProductImportField.COLOR to listOf(
+        "color", "colour", "tono"
+    ),
+    ProductImportField.VARIANT to listOf(
+        "variante", "variant", "opcion"
     )
 )
 
@@ -5687,7 +5749,7 @@ fun evaluateProductImportPreview(
         return row.getOrNull(idx)?.trim().orEmpty()
     }
 
-    val seenFileNormNames = mutableSetOf<String>()
+    val seenFileKeys = mutableSetOf<String>()
     val previews = mutableListOf<ProductImportRowPreview>()
 
     sheet.rows.forEachIndexed { idx, rawRow ->
@@ -5701,6 +5763,9 @@ fun evaluateProductImportPreview(
         val rawVisible = cellFor(rawRow, ProductImportField.VISIBLE).trim()
         val rawPreOrder = cellFor(rawRow, ProductImportField.ALLOW_PREORDER).trim()
         val rawPhoto = cellFor(rawRow, ProductImportField.PHOTO_URL).trim()
+        val rawSize = cellFor(rawRow, ProductImportField.SIZE).trim().take(MAX_VARIANT_VALUE_CHARS)
+        val rawColor = cellFor(rawRow, ProductImportField.COLOR).trim().take(MAX_VARIANT_VALUE_CHARS)
+        val rawVariant = cellFor(rawRow, ProductImportField.VARIANT).trim().take(MAX_VARIANT_LABEL_CHARS)
 
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -5710,8 +5775,14 @@ fun evaluateProductImportPreview(
         }
 
         val normName = normalizeProductLookupKey(rawName)
+        val hasVariantValues = rawSize.isNotBlank() || rawColor.isNotBlank() || rawVariant.isNotBlank()
+        val variantDedupKey = if (hasVariantValues) {
+            "$normName|${normalizeProductLookupKey(rawSize)}|${normalizeProductLookupKey(rawColor)}|${normalizeProductLookupKey(rawVariant)}"
+        } else {
+            normName
+        }
         val matchedExisting = if (normName.isNotBlank()) existingByNormName[normName] else null
-        val isDuplicateInFile = normName.isNotBlank() && !seenFileNormNames.add(normName)
+        val isDuplicateInFile = normName.isNotBlank() && !seenFileKeys.add(variantDedupKey)
 
         // Price evaluation
         val parsedPrice: Double = if (rawPrice.isBlank()) {
@@ -5848,8 +5919,18 @@ fun evaluateProductImportPreview(
         } else if (matchedExisting == null && action == ImportRowAction.SKIP) {
             warnings += "No existe en la tienda (se omitirá)"
         }
+        val variantDisplayParts = listOfNotNull(
+            rawColor.takeIf { it.isNotBlank() },
+            rawSize.takeIf { it.isNotBlank() },
+            rawVariant.takeIf { it.isNotBlank() }
+        )
+        val variantSummaryText = variantDisplayParts.joinToString(" · ")
         if (isDuplicateInFile && errors.isEmpty() && action != ImportRowAction.SKIP) {
-            warnings += "Nombre repetido en el archivo (no se duplicará)"
+            warnings += if (hasVariantValues) {
+                "Variante repetida en el archivo ($variantSummaryText)"
+            } else {
+                "Nombre repetido en el archivo (no se duplicará)"
+            }
         }
 
         val severity = when {
@@ -5860,6 +5941,8 @@ fun evaluateProductImportPreview(
         val statusMsg = when {
             errors.isNotEmpty() -> errors.joinToString(" · ")
             warnings.isNotEmpty() -> warnings.joinToString(" · ")
+            hasVariantValues && action == ImportRowAction.CREATE -> "Variante $variantSummaryText (se agrupa)"
+            hasVariantValues && action == ImportRowAction.UPDATE -> "Variante $variantSummaryText (actualiza)"
             action == ImportRowAction.CREATE -> "Listo para crear"
             action == ImportRowAction.UPDATE -> "Listo para actualizar"
             else -> "Omitido"
@@ -5877,7 +5960,10 @@ fun evaluateProductImportPreview(
                 minStock = parsedMinStock,
                 visible = parsedVisible,
                 allowPreOrderWithoutStock = resolvedAllowPreOrder,
-                photoUrl = resolvedPhotoUrl
+                photoUrl = resolvedPhotoUrl,
+                size = rawSize,
+                color = rawColor,
+                variantLabel = rawVariant
             ),
             action = action,
             severity = severity,
@@ -5903,15 +5989,31 @@ fun buildProductImportChunks(
 ): List<ProductImportChunk> {
     if (items.isEmpty()) return emptyList()
     val safeLimit = maxOpsPerBatch.coerceIn(2, MAX_PRODUCT_IMPORT_BATCH_OPS)
-    val opsPerProduct = 2 // products/{id} + products/{id}/private/data
-    val maxItemsPerBatch = (safeLimit / opsPerProduct).coerceAtLeast(1)
-    val grouped = items.chunked(maxItemsPerBatch)
+    val grouped = mutableListOf<Pair<List<ProductImportPreparedItem>, Int>>()
+    var currentItems = mutableListOf<ProductImportPreparedItem>()
+    var currentOps = 0
+    items.forEach { item ->
+        val variantOps = item.variants.sumOf { v ->
+            if (v.unitCostOverride != null && v.unitCostOverride >= 0.0) 2 else 1
+        }
+        val opsForItem = (2 + variantOps).coerceAtLeast(2)
+        if (currentItems.isNotEmpty() && currentOps + opsForItem > safeLimit) {
+            grouped += currentItems to currentOps
+            currentItems = mutableListOf()
+            currentOps = 0
+        }
+        currentItems += item
+        currentOps += opsForItem
+    }
+    if (currentItems.isNotEmpty()) {
+        grouped += currentItems to currentOps
+    }
     val total = grouped.size
-    return grouped.mapIndexed { idx, group ->
+    return grouped.mapIndexed { idx, (group, ops) ->
         ProductImportChunk(
             chunkIndex = idx,
             totalChunks = total,
-            estimatedOps = group.size * opsPerProduct,
+            estimatedOps = ops,
             items = group
         )
     }
@@ -5925,11 +6027,13 @@ private fun escapeCsvSemicolonCell(value: String): String {
 
 fun buildImportTemplateCsv(): ByteArray {
     val sb = StringBuilder("\uFEFF")
-    sb.append("Nombre;Categoría;Precio de venta;Costo;Stock;Stock mínimo;Visible;Encargo sin stock;Foto URL\r\n")
+    sb.append("Nombre;Categoría;Precio de venta;Costo;Stock;Stock mínimo;Visible;Encargo sin stock;Foto URL;Talle;Color\r\n")
     val sampleRows = listOf(
-        listOf("Remera Oversize Algodón", "Indumentaria", "18500", "9200", "15", "3", "Sí", "No", ""),
-        listOf("Gorra Gabardina Clásica", "Accesorios", "12.500", "5.800", "24", "5", "Sí", "Sí", ""),
-        listOf("Buzo Canguro Friza", "Indumentaria", "34.900,50", "19.500", "8", "2", "Sí", "No", "")
+        listOf("Remera Oversize Algodón", "Indumentaria", "18500", "9200", "6", "3", "Sí", "No", "", "M", "Negro"),
+        listOf("Remera Oversize Algodón", "Indumentaria", "18500", "9200", "4", "3", "Sí", "No", "", "L", "Negro"),
+        listOf("Remera Oversize Algodón", "Indumentaria", "18500", "9200", "5", "3", "Sí", "No", "", "M", "Blanco"),
+        listOf("Gorra Gabardina Clásica", "Accesorios", "12.500", "5.800", "24", "5", "Sí", "Sí", "", "", ""),
+        listOf("Buzo Canguro Friza", "Indumentaria", "34.900,50", "19.500", "8", "2", "Sí", "No", "", "", "")
     )
     sampleRows.forEach { row ->
         sb.append(row.joinToString(";") { escapeCsvSemicolonCell(it) }).append("\r\n")
@@ -6709,7 +6813,9 @@ data class WhatsappParsedOrderLine(
     val matchedProductId: String? = null,
     val matchStatus: WhatsappLineMatchStatus = WhatsappLineMatchStatus.UNRECOGNIZED,
     val suggestionProductIds: List<String> = emptyList(),
-    val destination: WhatsappLineDestination = WhatsappLineDestination.SALE
+    val destination: WhatsappLineDestination = WhatsappLineDestination.SALE,
+    val variantId: String = "",
+    val variantLabel: String = ""
 )
 
 data class WhatsappParsedOrder(
@@ -7170,7 +7276,8 @@ fun parseWhatsappCatalogOrder(
 
     val resultingLines = if (refPairs.isNotEmpty()) {
         val usedFragmentIndices = mutableSetOf<Int>()
-        refPairs.mapIndexed { idx, (pid, qty) ->
+        refPairs.mapIndexed { idx, (rawPidToken, qty) ->
+            val (pid, vid) = ProductVariantMath.parseRefTokenWithVariant(rawPidToken)
             val matchedById = activeProducts.firstOrNull { it.id == pid }
             val matchedFragmentIdx = if (matchedById != null) {
                 val targetNorm = normalizeProductLookupKey(matchedById.name)
@@ -7190,7 +7297,7 @@ fun parseWhatsappCatalogOrder(
             }
             if (matchedById != null) {
                 WhatsappParsedOrderLine(
-                    localKey = "ref_${idx}_${matchedById.id}",
+                    localKey = if (vid.isNotBlank()) "ref_${idx}_${matchedById.id}_$vid" else "ref_${idx}_${matchedById.id}",
                     rawLine = fragment?.rawLine ?: "$qty × ${matchedById.name}",
                     parsedName = fragment?.name ?: matchedById.name,
                     parsedQty = qty,
@@ -7203,7 +7310,11 @@ fun parseWhatsappCatalogOrder(
                         WhatsappLineDestination.PRE_ORDER
                     } else {
                         WhatsappLineDestination.SALE
-                    }
+                    },
+                    variantId = vid,
+                    variantLabel = if (vid.isNotBlank()) {
+                        fragment?.name?.substringAfter("·", "")?.trim().orEmpty()
+                    } else ""
                 )
             } else {
                 val fallbackMatch = fragment?.let { matchWhatsappProductByName(it.name, activeProducts) }
@@ -7342,7 +7453,9 @@ data class KazitaReturnLine(
     val unitPricePaid: Double = 0.0,
     val paidSubtotal: Double = 0.0,
     val commissionReversed: Double = 0.0,
-    val returnToStock: Boolean = true
+    val returnToStock: Boolean = true,
+    val variantId: String = "",
+    val variantLabel: String = ""
 )
 
 @Keep
@@ -7352,7 +7465,9 @@ data class KazitaExchangeLine(
     val productName: String = "",
     val quantity: Int = 1,
     val unitPrice: Double = 0.0,
-    val subtotal: Double = unitPrice * quantity
+    val subtotal: Double = unitPrice * quantity,
+    val variantId: String = "",
+    val variantLabel: String = ""
 )
 
 @Keep

@@ -1827,11 +1827,14 @@ fun PreOrdersScreen(
 
     val targetReturnSale = returnTargetSale
     if (targetReturnSale != null && (isManager || canSellerRegisterReturn)) {
+        val variantsByProductId by viewModel.variantsByProductId.collectAsState()
         SaleReturnOrExchangeDialog(
             sale = targetReturnSale,
             products = products,
             returnWindowDays = store?.returnWindowDays ?: 30,
             showCommissionAdjustment = showCommissionInReturnDialog,
+            variantsByProductId = variantsByProductId,
+            onRequestLoadVariants = { pid -> viewModel.loadProductVariantsIfNeeded(pid, includeDeleted = false) },
             onDismiss = { returnTargetSale = null },
             onConfirm = { returnedQtyMap, returnToStockMap, resolution, exchangeItems, paymentMethod, reason, reasonNote ->
                 val created = viewModel.registerSaleReturnOrExchange(
@@ -1840,7 +1843,15 @@ fun PreOrdersScreen(
                     returnToStockByLineIndex = returnToStockMap,
                     resolution = resolution,
                     exchangeCartLines = exchangeItems.mapNotNull { ex ->
-                        products.firstOrNull { it.id == ex.productId }?.let { CartLineItem(it, ex.quantity) }
+                        products.firstOrNull { it.id == ex.productId }?.let {
+                            CartLineItem(
+                                product = it,
+                                quantity = ex.quantity,
+                                variantId = ex.variantId,
+                                variantLabel = ex.variantLabel,
+                                variantPriceOverride = if (ex.variantId.isNotBlank()) ex.unitPrice else null
+                            )
+                        }
                     },
                     paymentMethod = paymentMethod,
                     reason = reason,

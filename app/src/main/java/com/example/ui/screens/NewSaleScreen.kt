@@ -169,6 +169,8 @@ fun NewSaleScreen(
     val pendingEditCart by viewModel.pendingEditSaleCart.collectAsState()
     val discountCodes by viewModel.activeStoreDiscountCodes.collectAsState()
     val promotions by viewModel.activeStorePromotions.collectAsState()
+    val variantsByProductId by viewModel.variantsByProductId.collectAsState()
+    val variantsLoadingIds by viewModel.variantsLoadingIds.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val isAdmin = session?.role?.isStoreManager == true
@@ -181,13 +183,19 @@ fun NewSaleScreen(
     var selectedCategory by rememberSaveable { mutableStateOf("") }
     var cartQtyEncoded by rememberSaveable { mutableStateOf("") }
     val cartQtyMap = remember(cartQtyEncoded) { decodeCartQtyMap(cartQtyEncoded) }
+    var variantSelectorProduct by remember { mutableStateOf<KazitaProduct?>(null) }
 
-    fun setCartQty(productId: String, qty: Int) {
+    fun totalQtyForProduct(productId: String): Int =
+        cartQtyMap.entries.sumOf { (k, v) ->
+            if (k == productId || k.startsWith("$productId:")) v else 0
+        }
+
+    fun setCartQty(cartKey: String, qty: Int) {
         val next = cartQtyMap.toMutableMap()
         if (qty <= 0) {
-            next.remove(productId)
+            next.remove(cartKey)
         } else {
-            next[productId] = qty
+            next[cartKey] = qty
         }
         cartQtyEncoded = encodeCartQtyMap(next)
     }
@@ -249,9 +257,18 @@ fun NewSaleScreen(
         val consumed = viewModel.consumePendingEditSaleCart() ?: return@LaunchedEffect
         val restored = LinkedHashMap<String, Int>()
         consumed.lines.forEach { line ->
-            val maxStock = products.firstOrNull { it.id == line.productId }?.stock ?: line.quantity
+            val prod = products.firstOrNull { it.id == line.productId }
+            val maxStock = if (line.variantId.isNotBlank()) {
+                variantsByProductId[line.productId]?.firstOrNull { it.id == line.variantId }?.stock ?: (prod?.stock ?: line.quantity)
+            } else {
+                prod?.stock ?: line.quantity
+            }
             if (maxStock > 0) {
-                restored[line.productId] = line.quantity.coerceAtMost(maxStock)
+                val key = if (line.variantId.isNotBlank()) "${line.productId}:${line.variantId}" else line.productId
+                restored[key] = line.quantity.coerceAtMost(maxStock)
+            }
+            if (line.variantId.isNotBlank()) {
+                viewModel.loadProductVariantsIfNeeded(line.productId, includeDeleted = false)
             }
         }
         cartQtyEncoded = encodeCartQtyMap(restored)
@@ -302,12 +319,38 @@ fun NewSaleScreen(
         )
     }
 
-    val cartLines = products.mapNotNull { prod ->
-        val qty = cartQtyMap[prod.id] ?: 0
-        if (qty > 0 && !prod.isOutOfStock) {
-            val maxQty = prod.stock.coerceAtLeast(0)
-            CartLineItem(prod, qty.coerceAtMost(maxQty))
-        } else null
+    val cartLines = remember(products, cartQtyMap, variantsByProductId) {
+        val byProdId = products.associateBy { it.id }
+        cartQtyMap.entries.mapNotNull { (key, qty) ->
+            if (qty <= 0) return@mapNotNull null
+            val colonIdx = key.indexOf(':')
+            val pid = if (colonIdx > 0) key.substring(0, colonIdx) else key
+            val vid = if (colonIdx > 0) key.substring(colonIdx + 1) else ""
+            val prod = byProdId[pid] ?: return@mapNotNull null
+            if (prod.isOutOfStock) return@mapNotNull null
+            if (vid.isNotBlank()) {
+                val v = variantsByProductId[pid]?.firstOrNull { it.id == vid && !it.deleted }
+                if (v != null) {
+                    val maxQty = v.stock.coerceAtLeast(0)
+                    if (maxQty <= 0 && !prod.allowPreOrderWithoutStock) return@mapNotNull null
+                    val safeQty = if (maxQty > 0) qty.coerceAtMost(maxQty) else qty
+                    CartLineItem(
+                        product = prod,
+                        quantity = safeQty,
+                        variantId = v.id,
+                        variantLabel = v.resolvedLabel(prod.variantAttributes.map { it.name }),
+                        variantPriceOverride = v.priceOverride,
+                        variantPhotoUrl = v.photoUrl,
+                        variantStock = v.stock
+                    )
+                } else {
+                    CartLineItem(prod, qty.coerceAtMost(prod.stock.coerceAtLeast(1)), variantId = vid)
+                }
+            } else {
+                val maxQty = prod.stock.coerceAtLeast(0)
+                CartLineItem(prod, qty.coerceAtMost(maxQty))
+            }
+        }
     }
     LaunchedEffect(cartLines.isNotEmpty()) {
         onCartActiveChanged(cartLines.isNotEmpty())
@@ -885,12 +928,16 @@ fun NewSaleScreen(
             } else {
 
             items(availableProducts, key = { it.id }) { prod ->
-                val qty = cartQtyMap[prod.id] ?: 0
+                val qty = totalQtyForProduct(prod.id)
                 val maxQty = prod.stock.coerceAtLeast(0)
                 val outOfStock = prod.isOutOfStock
                 val unitProfit = prod.effectiveSellerProfitPerUnit()
                 val priceInfo = prod.resolveEffectivePrice()
-                val stockBadge = formatCompactSaleStockLabel(prod.stock, prod.minStock, prod.allowPreOrderWithoutStock)
+                val stockBadge = if (prod.hasVariants) {
+                    "${prod.variantCount} var. • $maxQty u."
+                } else {
+                    formatCompactSaleStockLabel(prod.stock, prod.minStock, prod.allowPreOrderWithoutStock)
+                }
                 val amberText = brand.warningAmber
 
                 Card(
@@ -904,10 +951,13 @@ fun NewSaleScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(if (outOfStock) 0.68f else 1f)
+                        .alpha(if (outOfStock && !prod.allowPreOrderWithoutStock) 0.68f else 1f)
                         .combinedClickable(
                             onClick = {
-                                if (!outOfStock && qty < maxQty) {
+                                if (prod.hasVariants) {
+                                    viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false)
+                                    variantSelectorProduct = prod
+                                } else if (!outOfStock && qty < maxQty) {
                                     setCartQty(prod.id, qty + 1)
                                 } else if (outOfStock) {
                                     viewModel.notifyFeedbackMessage("Sin stock disponible para '${prod.name}'.")
@@ -916,7 +966,12 @@ fun NewSaleScreen(
                                 }
                             },
                             onLongClick = {
-                                if (!outOfStock) qtyDialogProduct = prod
+                                if (prod.hasVariants) {
+                                    viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false)
+                                    variantSelectorProduct = prod
+                                } else if (!outOfStock) {
+                                    qtyDialogProduct = prod
+                                }
                             }
                         )
                         .testTag("sale_product_card_${prod.id}")
@@ -1017,7 +1072,7 @@ fun NewSaleScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                if (qty > 0) {
+                                if (qty > 0 && !prod.hasVariants) {
                                     IconButton(
                                         onClick = { setCartQty(prod.id, qty - 1) },
                                         modifier = Modifier
@@ -1026,12 +1081,21 @@ fun NewSaleScreen(
                                     ) {
                                         Icon(Icons.Default.Remove, contentDescription = "Restar unidad", tint = brand.secondaryContent)
                                     }
+                                }
+                                if (qty > 0) {
                                     Surface(
                                         color = brand.accent,
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
                                             .heightIn(min = 36.dp)
-                                            .clickable { qtyDialogProduct = prod }
+                                            .clickable {
+                                                if (prod.hasVariants) {
+                                                    viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false)
+                                                    variantSelectorProduct = prod
+                                                } else {
+                                                    qtyDialogProduct = prod
+                                                }
+                                            }
                                             .testTag("sale_qty_badge_${prod.id}")
                                     ) {
                                         Text(
@@ -1045,19 +1109,22 @@ fun NewSaleScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        if (qty < maxQty) {
+                                        if (prod.hasVariants) {
+                                            viewModel.loadProductVariantsIfNeeded(prod.id, includeDeleted = false)
+                                            variantSelectorProduct = prod
+                                        } else if (qty < maxQty) {
                                             setCartQty(prod.id, qty + 1)
                                         }
                                     },
-                                    enabled = qty < maxQty,
+                                    enabled = prod.hasVariants || qty < maxQty,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("sale_plus_${prod.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = "Sumar unidad",
-                                        tint = if (qty < maxQty) brand.accent else brand.textMuted.copy(alpha = 0.4f)
+                                        contentDescription = if (prod.hasVariants) "Elegir variante" else "Sumar unidad",
+                                        tint = if (prod.hasVariants || qty < maxQty) brand.accent else brand.textMuted.copy(alpha = 0.4f)
                                     )
                                 }
                             }
@@ -1132,7 +1199,7 @@ fun NewSaleScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = line.product.name,
+                                    text = line.displayName,
                                     color = brand.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
@@ -1150,7 +1217,7 @@ fun NewSaleScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { setCartQty(line.product.id, line.quantity - 1) },
+                                onClick = { setCartQty(line.cartKey, line.quantity - 1) },
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Remove, contentDescription = "Restar", tint = brand.secondaryContent, modifier = Modifier.size(16.dp))
@@ -1160,15 +1227,17 @@ fun NewSaleScreen(
                                 color = brand.textPrimary,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.sp,
-                                modifier = Modifier.clickable { qtyDialogProduct = line.product }
+                                modifier = Modifier.clickable {
+                                    if (line.variantId.isBlank()) qtyDialogProduct = line.product
+                                }
                             )
                             IconButton(
                                 onClick = {
-                                    if (line.quantity < line.product.stock) {
-                                        setCartQty(line.product.id, line.quantity + 1)
+                                    if (line.quantity < line.availableStock) {
+                                        setCartQty(line.cartKey, line.quantity + 1)
                                     }
                                 },
-                                enabled = line.quantity < line.product.stock,
+                                enabled = line.quantity < line.availableStock,
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = "Sumar", tint = brand.accent, modifier = Modifier.size(16.dp))
@@ -1938,6 +2007,28 @@ fun NewSaleScreen(
                 if (viewModel.addWaitlistEntry(prodId, prodName, custName, custPhone, qty, cliId, note)) {
                     waitlistTargetProduct = null
                 }
+            }
+        )
+    }
+
+    val varTarget = variantSelectorProduct
+    if (varTarget != null) {
+        val loadedVariants = variantsByProductId[varTarget.id].orEmpty()
+        VariantSaleSelectorSheet(
+            product = varTarget,
+            variants = loadedVariants,
+            isLoading = varTarget.id in variantsLoadingIds,
+            onDismiss = { variantSelectorProduct = null },
+            onAddLines = { addedLines ->
+                val next = cartQtyMap.toMutableMap()
+                addedLines.forEach { line ->
+                    val key = line.cartKey
+                    val prev = next[key] ?: 0
+                    val cap = if (line.availableStock > 0) line.availableStock else (prev + line.quantity)
+                    next[key] = (prev + line.quantity).coerceAtMost(cap)
+                }
+                cartQtyEncoded = encodeCartQtyMap(next)
+                variantSelectorProduct = null
             }
         )
     }

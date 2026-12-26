@@ -785,7 +785,7 @@ service cloud.firestore {
     }
 
     function isValidProductDoc(data, storeId) {
-      return hasKeysOpt(data, ['storeId', 'name', 'category', 'photoUrl', 'detectedColors', 'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit', 'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'], ['description', 'photoVersion', 'galleryPhotos', 'preOrderDepositAmount', 'offer', 'importId', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
+      return hasKeysOpt(data, ['storeId', 'name', 'category', 'photoUrl', 'detectedColors', 'stock', 'inStock', 'minStock', 'salePrice', 'commission', 'fixedSellerProfit', 'visible', 'allowPreOrderWithoutStock', 'lowStockAlertSent', 'active', 'updatedAtMs', 'createdAt', 'updatedAt'], ['description', 'photoVersion', 'galleryPhotos', 'preOrderDepositAmount', 'offer', 'importId', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary', 'hasVariants', 'variantAttributes', 'variantCount']) &&
              isValidTrashFields(data) &&
              data.storeId is string && data.storeId == storeId &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
@@ -804,6 +804,9 @@ service cloud.firestore {
              (!('preOrderDepositAmount' in data) || (isNnn(data.preOrderDepositAmount))) &&
              (!('offer' in data) || isValidProductOfferMap(data.offer, data.salePrice)) &&
              (!('importId' in data) || (data.importId is string && data.importId.size() <= 80)) &&
+             (!('hasVariants' in data) || data.hasVariants is bool) &&
+             (!('variantAttributes' in data) || (data.variantAttributes is list && data.variantAttributes.size() <= 3)) &&
+             (!('variantCount' in data) || (isNni(data.variantCount) && data.variantCount <= 60)) &&
              data.visible is bool &&
              data.allowPreOrderWithoutStock is bool &&
              data.lowStockAlertSent is bool &&
@@ -811,6 +814,26 @@ service cloud.firestore {
              isNni(data.updatedAtMs) &&
              isPastTs(data.createdAt) &&
              isPastTs(data.updatedAt);
+    }
+
+    function isValidVariantDoc(data, storeId, productId) {
+      return hasKeysOpt(data, ['storeId', 'productId', 'attrs', 'label', 'stock', 'visible', 'photoUrl', 'deleted', 'deletedAtMs', 'deletedBy', 'updatedAtMs', 'updatedAt'], ['minStock', 'priceOverride', 'createdAt']) &&
+             data.storeId is string && data.storeId == storeId &&
+             data.productId is string && data.productId == productId &&
+             data.attrs is map && data.attrs.size() <= 3 &&
+             isStrMax(data.label, 60) &&
+             isNni(data.stock) && data.stock <= 1000000 &&
+             (!('minStock' in data) || (isNni(data.minStock) && data.minStock <= 1000000)) &&
+             data.visible is bool &&
+             (!('priceOverride' in data) || (isNnn(data.priceOverride) && data.priceOverride > 0)) &&
+             isStrMax(data.photoUrl, 600) &&
+             data.deleted is bool &&
+             isNni(data.deletedAtMs) &&
+             isStrMax(data.deletedBy, 120) &&
+             isNni(data.updatedAtMs) &&
+             (!('createdAt' in data) || isPastTs(data.createdAt)) &&
+             isPastTs(data.updatedAt) &&
+             !data.keys().hasAny(['unitCost', 'cost', 'unitCostOverride']);
     }
 
     function isValidProductPrivateDoc(data) {
@@ -948,6 +971,9 @@ service cloud.firestore {
              (!('lqip' in it) ||
               (isStrMax(it.lqip, 1200) &&
                (it.lqip == '' || it.lqip.matches('^data:image/(webp|jpeg|png);base64,.+$')))) &&
+             (!('hasVariants' in it) || it.hasVariants is bool) &&
+             (!('variantAttributes' in it) || (it.variantAttributes is list && it.variantAttributes.size() <= 3)) &&
+             (!('variants' in it) || (it.variants is list && it.variants.size() <= 60)) &&
              !it.keys().hasAny(['unitCost', 'stockValue', 'commission', 'fixedSellerProfit']);
     }
 
@@ -1779,6 +1805,59 @@ service cloud.firestore {
                             (isActiveStoreManager(storeId) &&
                              get(/databases/$(database)/documents/stores/$(storeId)/products/$(productId)).data.deleted == true));
         }
+
+        match /variants/{variantId} {
+          allow get, list: if isSuper() ||
+                              isActiveStoreManager(storeId) ||
+                              (isActiveStoreSellerList(storeId) && resource.data.visible == true);
+          allow create: if isValidId(productId) && isValidId(variantId) &&
+                           (isSuper() || isActiveStoreManager(storeId)) &&
+                           isValidVariantDoc(request.resource.data, storeId, productId);
+          allow update: if isValidId(productId) && isValidId(variantId) &&
+                           canUpdateVariantDoc(storeId, productId);
+          allow delete: if isValidId(productId) && isValidId(variantId) &&
+                           (isSuper() || isActiveStoreManager(storeId));
+
+          match /private/{docId} {
+            allow get: if isSuper() ||
+                          (isValidId(productId) && isValidId(variantId) && docId == 'cost' && isActiveStoreManager(storeId));
+            allow list: if isSuper();
+            allow create, update: if isValidId(productId) && isValidId(variantId) && docId == 'cost' &&
+                                     (isSuper() || isActiveStoreManager(storeId)) &&
+                                     isValidProductPrivateDoc(request.resource.data);
+            allow delete: if isValidId(productId) && isValidId(variantId) && docId == 'cost' &&
+                             (isSuper() || isActiveStoreManager(storeId));
+          }
+        }
+      }
+
+      function canUpdateVariantDoc(storeId, productId) {
+        let next = request.resource.data;
+        let prev = resource.data;
+        let changed = next.diff(prev).affectedKeys();
+        let isStock = changed.hasOnly(['stock', 'updatedAt', 'updatedAtMs']) &&
+                      changed.hasAll(['stock', 'updatedAt']) &&
+                      isNni(next.stock) && next.stock <= 1000000 &&
+                      (!('updatedAtMs' in changed) || isNni(next.updatedAtMs)) &&
+                      isPastTs(next.updatedAt);
+        let isDel = !isStock &&
+                    changed.hasOnly(['deleted', 'deletedAtMs', 'deletedBy', 'updatedAt', 'updatedAtMs']) &&
+                    next.deleted is bool && isNni(next.deletedAtMs) &&
+                    isStrMax(next.deletedBy, 120) && isPastTs(next.updatedAt);
+        let prodBefore = get(/databases/$(database)/documents/stores/$(storeId)/products/$(productId)).data;
+        let prodAfter = getAfter(/databases/$(database)/documents/stores/$(storeId)/products/$(productId)).data;
+        return (isStock && (
+                  isSuper() ||
+                  isActiveStoreManager(storeId) ||
+                  (isActiveStoreSellerList(storeId) && prodBefore.visible == true && (
+                    (next.stock < prev.stock && (prodAfter.stock - prodBefore.stock) <= (next.stock - prev.stock)) ||
+                    (('sellersCanRegisterReturns' in storeDoc(storeId)) &&
+                     storeDoc(storeId).sellersCanRegisterReturns == true &&
+                     isNni(prodAfter.stock))
+                  ))
+               )) ||
+               ((isSuper() || isActiveStoreManager(storeId)) &&
+                (isDel || isValidVariantDoc(next, storeId, productId)));
       }
 
 

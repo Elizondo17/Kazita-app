@@ -607,9 +607,13 @@ fun StoreCardScreen(
                                 val next = if (isPicked) {
                                     draft.featuredProducts.filterNot { it.productId == prod.id }
                                 } else if (draft.featuredProducts.size < STORE_CARD_MAX_FEATURED_PRODUCTS) {
+                                    val varInfo = if (prod.hasVariants && prod.variantAttributes.isNotEmpty()) {
+                                        val s = com.example.data.model.ProductVariantMath.formatCompactAttributesSummary(prod.variantAttributes)
+                                        if (s.isNotBlank()) " ($s)" else ""
+                                    } else ""
                                     draft.featuredProducts + StoreFeaturedProduct(
                                         productId = prod.id,
-                                        name = prod.name.take(100),
+                                        name = (prod.name + varInfo).take(100),
                                         price = prod.resolveEffectivePrice().effectivePrice,
                                         photoUrl = sanitizeHttpsUrl(prod.photoUrl)
                                     )
