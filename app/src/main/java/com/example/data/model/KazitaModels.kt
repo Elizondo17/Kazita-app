@@ -592,6 +592,7 @@ data class PublicCatalogSnapshot(
     val watermarkEnabled: Boolean = false,
     val publicLogo: String = "",
     val watermark: Map<String, Any?> = emptyMap(),
+    val paymentBenefits: List<PublicPaymentBenefit> = emptyList(),
     val updatedAtMs: Long = 0L,
     val isFromLegacySubcollection: Boolean = false
 )
@@ -739,7 +740,8 @@ data class SaleReceiptLine(
     val returnedQuantity: Int = 0,
     val commissionAmount: Double = 0.0,
     val variantId: String = "",
-    val variantLabel: String = ""
+    val variantLabel: String = "",
+    val lineAdjustment: Double = 0.0
 ) {
     fun remainingReturnableQuantity(): Int = (quantity - returnedQuantity).coerceAtLeast(0)
     fun displayNameWithVariant(): String =
@@ -790,7 +792,10 @@ data class KazitaSale(
     val effectsSummary: String = "",
     val installmentPlan: InstallmentPlan? = null,
     val giftCardCode: String = "",
-    val giftCardAppliedAmount: Double = 0.0
+    val giftCardAppliedAmount: Double = 0.0,
+    val paymentMethodId: String = "",
+    val paymentMethodLabel: String = "",
+    val paymentAdjustment: Double = 0.0
 ) {
     fun resolvedPaymentMethod(): SalePaymentMethod = SalePaymentMethod.fromRaw(paymentMethodRaw)
     fun resolvedReturnStatus(): KazitaReturnStatus = KazitaReturnStatus.fromRaw(returnStatusRaw)
@@ -2102,7 +2107,9 @@ data class PendingOfflineSaleRecord(
 fun buildSaleReceiptWhatsappText(
     sale: KazitaSale,
     storeName: String,
-    fallbackAttendant: String = "equipo"
+    fallbackAttendant: String = "equipo",
+    paymentInfo: StorePaymentInfo? = null,
+    bankInfoVisibility: ReceiptBankInfoVisibility = ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING
 ): String {
     val cleanStore = storeName.trim().ifBlank { "Kazita" }
     val firstName = extractAttendantFirstName(sale.sellerName, fallback = fallbackAttendant)
@@ -2135,8 +2142,19 @@ fun buildSaleReceiptWhatsappText(
         val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
         sb.append("Descuento (").append(codeLabel).append("): -").append(formatCurrency(sale.discountAmount)).append("\n")
     }
+    val methodLabel = sale.paymentMethodLabel.trim().ifBlank { sale.resolvedPaymentMethod().label }
+    if (kotlin.math.abs(sale.paymentAdjustment) >= 0.5) {
+        val lower = methodLabel.lowercase()
+        if (sale.paymentAdjustment < 0.0) {
+            sb.append("Descuento por ").append(lower).append(": −")
+                .append(formatCurrency(kotlin.math.abs(sale.paymentAdjustment))).append("\n")
+        } else {
+            sb.append("Recargo por ").append(lower).append(": +")
+                .append(formatCurrency(sale.paymentAdjustment)).append("\n")
+        }
+    }
     sb.append("Total: *").append(formatCurrency(sale.totalAmount)).append("*\n")
-    sb.append("Forma de pago: ").append(sale.resolvedPaymentMethod().label).append("\n")
+    sb.append("Forma de pago: ").append(methodLabel).append("\n")
     if (pending > 0.01) {
         sb.append("Pagado: ").append(formatCurrency(paid))
             .append(" • Saldo pendiente: *").append(formatCurrency(pending)).append("*\n")
@@ -2155,6 +2173,13 @@ fun buildSaleReceiptWhatsappText(
         sb.append("Vale ").append(sale.giftCardCode).append(": -")
             .append(formatCurrency(sale.giftCardAppliedAmount)).append("\n")
     }
+    if (paymentInfo != null && shouldShowBankInfoOnReceipt(bankInfoVisibility, pending, paymentInfo)) {
+        sb.append("\n*Datos para transferir:*\n")
+        if (paymentInfo.alias.isNotBlank()) sb.append("Alias: ").append(paymentInfo.alias.trim()).append("\n")
+        if (paymentInfo.holderName.isNotBlank()) sb.append("Titular: ").append(paymentInfo.holderName.trim()).append("\n")
+        if (paymentInfo.bankName.isNotBlank()) sb.append("Banco: ").append(paymentInfo.bankName.trim()).append("\n")
+        if (paymentInfo.cbuCvu.isNotBlank()) sb.append("CBU/CVU: ").append(paymentInfo.cbuCvu.trim()).append("\n")
+    }
     sb.append("Te atendió: ").append(firstName)
     return sb.toString().trim()
 }
@@ -2162,20 +2187,31 @@ fun buildSaleReceiptWhatsappText(
 fun buildDebtReminderWhatsappText(
     clientName: String,
     pendingBalance: Double,
-    storeName: String
+    storeName: String,
+    bankAlias: String = "",
+    holderName: String = ""
 ): String {
     val cleanStore = storeName.trim().ifBlank { "Kazita" }
     val firstName = extractAttendantFirstName(clientName, fallback = "ahí")
-    return "¡Hola $firstName! 😊 Te recuerdo que tenés un saldo de ${formatCurrency(pendingBalance)} en *$cleanStore*. ¿Cuándo coordinamos?"
+    val bankPart = buildString {
+        if (bankAlias.trim().isNotBlank()) {
+            append(" Podés transferir al alias *").append(bankAlias.trim()).append("*")
+            if (holderName.trim().isNotBlank()) append(" (").append(holderName.trim()).append(")")
+            append(".")
+        }
+    }
+    return "¡Hola $firstName! 😊 Te recuerdo que tenés un saldo de ${formatCurrency(pendingBalance)} en *$cleanStore*.$bankPart ¿Cuándo coordinamos?"
 }
 
 fun buildDebtReminderWhatsappUrl(
     rawPhone: String,
     clientName: String,
     pendingBalance: Double,
-    storeName: String
+    storeName: String,
+    bankAlias: String = "",
+    holderName: String = ""
 ): String {
-    val text = buildDebtReminderWhatsappText(clientName, pendingBalance, storeName)
+    val text = buildDebtReminderWhatsappText(clientName, pendingBalance, storeName, bankAlias, holderName)
     val encoded = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20")
     val digits = sanitizeWhatsappNumber(rawPhone)
     return if (hasValidWhatsappNumber(digits)) {
@@ -2312,7 +2348,9 @@ data class DailyClosingSummary(
     val totalReturns: Double = 0.0,
     val netSales: Double = totalSold,
     val giftCardsSoldCount: Int = 0,
-    val giftCardsSoldTotal: Double = 0.0
+    val giftCardsSoldTotal: Double = 0.0,
+    val paymentMethodDiscountsTotal: Double = 0.0,
+    val paymentMethodSurchargesTotal: Double = 0.0
 )
 
 fun computeDailyClosingSummary(
@@ -2369,6 +2407,8 @@ fun computeDailyClosingSummary(
     var productSalesCount = 0
     var giftCardsSoldCount = 0
     var giftCardsSoldTotal = 0.0
+    var paymentMethodDiscountsTotal = 0.0
+    var paymentMethodSurchargesTotal = 0.0
 
     periodSales.forEach { sale ->
         val soldAmt = sale.totalAmount.coerceAtLeast(0.0)
@@ -2388,6 +2428,11 @@ fun computeDailyClosingSummary(
         totalCollected += paidAmt
         totalOnCredit += pendingAmt
         totalSellerCommissions += sale.sellerProfitEarned.coerceAtLeast(0.0)
+        if (sale.paymentAdjustment < -0.01) {
+            paymentMethodDiscountsTotal += kotlin.math.abs(sale.paymentAdjustment)
+        } else if (sale.paymentAdjustment > 0.01) {
+            paymentMethodSurchargesTotal += sale.paymentAdjustment
+        }
         if (sale.giftCardAppliedAmount > 0.01) {
             val valePart = minOf(paidAmt, sale.giftCardAppliedAmount)
             val otherPart = (paidAmt - valePart).coerceAtLeast(0.0)
@@ -2546,7 +2591,9 @@ fun computeDailyClosingSummary(
         totalReturns = totalReturns,
         netSales = netSales,
         giftCardsSoldCount = giftCardsSoldCount,
-        giftCardsSoldTotal = giftCardsSoldTotal
+        giftCardsSoldTotal = giftCardsSoldTotal,
+        paymentMethodDiscountsTotal = paymentMethodDiscountsTotal,
+        paymentMethodSurchargesTotal = paymentMethodSurchargesTotal
     )
 }
 
@@ -7662,7 +7709,14 @@ fun computeSaleReturnOrExchange(
         updatedLines += line.copy(returnedQuantity = nextReturnedQty)
 
         if (reqQty > 0) {
-            val linePaidTotal = (line.subtotal.coerceAtLeast(0.0) * codeRatio).coerceAtLeast(0.0)
+            val baseLinePaid = if (linesSubtotal > 0.01 && sale.discountAmount > 0.01) {
+                line.subtotal.coerceAtLeast(0.0) * codeRatio
+            } else if (kotlin.math.abs(sale.paymentAdjustment) >= 0.5) {
+                line.subtotal.coerceAtLeast(0.0)
+            } else {
+                line.subtotal.coerceAtLeast(0.0) * codeRatio
+            }
+            val linePaidTotal = (baseLinePaid + line.lineAdjustment).coerceAtLeast(0.0)
             val paidForQty = if (nextReturnedQty == origQty && alreadyRet == 0) {
                 kotlin.math.round(linePaidTotal)
             } else {

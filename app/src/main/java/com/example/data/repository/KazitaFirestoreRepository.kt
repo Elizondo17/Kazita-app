@@ -3360,6 +3360,7 @@ class KazitaFirestoreRepository(context: Context) {
         watermarkEnabled: Boolean = false,
         watermarkMap: Map<String, Any> = emptyMap(),
         publicLogoDataUri: String = "",
+        paymentBenefits: List<com.example.data.model.PublicPaymentBenefit> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): Pair<Map<String, Any>, CatalogPublishResult> {
         val cleanName = store.name.trim().ifBlank { "Kazita" }.take(60)
@@ -3491,6 +3492,14 @@ class KazitaFirestoreRepository(context: Context) {
             if (publicLogoDataUri.isNotBlank()) {
                 put("publicLogo", publicLogoDataUri)
             }
+            if (paymentBenefits.isNotEmpty()) {
+                put(
+                    "paymentBenefits",
+                    paymentBenefits
+                        .take(com.example.data.model.MAX_PAYMENT_BENEFITS_PUBLIC)
+                        .map { it.toFirestoreMap() }
+                )
+            }
             if (previousCodes.isNotEmpty()) {
                 put("previousCodes", previousCodes.take(MAX_PREVIOUS_STORE_CODES))
             }
@@ -3553,6 +3562,7 @@ class KazitaFirestoreRepository(context: Context) {
             watermarkEnabled = watermarkEnabled,
             publicLogo = publicLogoDataUri,
             watermark = watermarkMap,
+            paymentBenefits = paymentBenefits.take(com.example.data.model.MAX_PAYMENT_BENEFITS_PUBLIC),
             updatedAtMs = nowMs,
             isFromLegacySubcollection = false
         )
@@ -3576,6 +3586,7 @@ class KazitaFirestoreRepository(context: Context) {
         reducedQuality: Boolean = false,
         watermarkEnabled: Boolean = false,
         brandingConfig: com.example.data.model.StoreBrandingConfig? = null,
+        paymentBenefits: List<com.example.data.model.PublicPaymentBenefit> = emptyList(),
         forceReencodeAll: Boolean = false,
         batchLimit: Int? = null,
         resumeStartIndex: Int = 0,
@@ -3768,6 +3779,7 @@ class KazitaFirestoreRepository(context: Context) {
                 watermarkEnabled = resolvedWatermarkEnabled,
                 watermarkMap = resolvedWatermarkMap,
                 publicLogoDataUri = "",
+                paymentBenefits = paymentBenefits,
                 nowMs = nowMs
             )
             val safePublicLogo = com.example.data.model.shouldEmbedPublicLogoInCatalog(
@@ -3787,6 +3799,7 @@ class KazitaFirestoreRepository(context: Context) {
                     watermarkEnabled = resolvedWatermarkEnabled,
                     watermarkMap = resolvedWatermarkMap,
                     publicLogoDataUri = safePublicLogo,
+                    paymentBenefits = paymentBenefits,
                     nowMs = nowMs
                 )
             } else {
@@ -4013,6 +4026,10 @@ class KazitaFirestoreRepository(context: Context) {
                     publicLogo = snap.getString("publicLogo").orEmpty(),
                     watermark = (snap.get("watermark") as? Map<*, *>)?.entries
                         ?.associate { (k, v) -> k.toString() to v }
+                        .orEmpty(),
+                    paymentBenefits = (snap.get("paymentBenefits") as? List<*>)
+                        ?.mapNotNull { com.example.data.model.PublicPaymentBenefit.fromFirestoreMap(it) }
+                        ?.take(com.example.data.model.MAX_PAYMENT_BENEFITS_PUBLIC)
                         .orEmpty(),
                     updatedAtMs = snap.getLong("updatedAtMs") ?: 0L,
                     isFromLegacySubcollection = isLegacy
@@ -6252,6 +6269,9 @@ class KazitaFirestoreRepository(context: Context) {
                     if (line.variantLabel.isNotBlank()) {
                         put("variantLabel", line.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
                     }
+                    if (kotlin.math.abs(line.lineAdjustment) >= 0.01) {
+                        put("lineAdjustment", line.lineAdjustment)
+                    }
                 }
             }
 
@@ -6325,6 +6345,15 @@ class KazitaFirestoreRepository(context: Context) {
             }
             if (sale.giftCardAppliedAmount > 0.0) {
                 salePayload["giftCardAppliedAmount"] = sale.giftCardAppliedAmount.coerceAtLeast(0.0)
+            }
+            if (sale.paymentMethodId.isNotBlank()) {
+                salePayload["paymentMethodId"] = sale.paymentMethodId.trim().take(24)
+            }
+            if (sale.paymentMethodLabel.isNotBlank()) {
+                salePayload["paymentMethodLabel"] = sale.paymentMethodLabel.trim().take(com.example.data.model.MAX_PAYMENT_METHOD_NAME_CHARS)
+            }
+            if (kotlin.math.abs(sale.paymentAdjustment) >= 0.01) {
+                salePayload["paymentAdjustment"] = sale.paymentAdjustment
             }
             sale.installmentPlan?.let { plan ->
                 salePayload["installmentPlan"] = plan.toFirestoreMap()
@@ -6414,6 +6443,7 @@ class KazitaFirestoreRepository(context: Context) {
                     if (line.promoDiscount > 0.0) put("promoDiscount", line.promoDiscount.coerceAtLeast(0.0))
                     if (line.variantId.isNotBlank()) put("variantId", line.variantId.trim().take(64))
                     if (line.variantLabel.isNotBlank()) put("variantLabel", line.variantLabel.trim().take(MAX_VARIANT_LABEL_CHARS))
+                    if (kotlin.math.abs(line.lineAdjustment) >= 0.01) put("lineAdjustment", line.lineAdjustment)
                 }
             }
             val nextPromoDiscount = returnCalc.remainingLines.sumOf { it.promoDiscount.coerceAtLeast(0.0) }
@@ -9872,6 +9902,56 @@ class KazitaFirestoreRepository(context: Context) {
             }
             val parsed = if (snap != null && snap.exists()) {
                 com.example.data.model.StorePaymentInfo.fromFirestoreMap(storeId, snap.data)
+            } else {
+                null
+            }
+            trySend(parsed)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun savePaymentMethodsSettings(
+        storeId: String,
+        settings: com.example.data.model.PaymentMethodsSettings
+    ): Result<com.example.data.model.PaymentMethodsSettings> {
+        val docPath = "stores/$storeId/settings/${com.example.data.model.STORE_PAYMENT_METHODS_DOC_ID}"
+        return try {
+            requireUserId()
+            val nowMs = System.currentTimeMillis()
+            val clean = settings.copy(
+                storeId = storeId,
+                methods = settings.methods.take(com.example.data.model.MAX_PAYMENT_METHODS_CONFIG).map { it.normalized() },
+                updatedAtMs = nowMs
+            )
+            val payload = clean.toFirestoreMap(storeId).toMutableMap().apply {
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(docPath).set(payload).await()
+            Result.success(clean)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observePaymentMethodsSettings(storeId: String): Flow<com.example.data.model.PaymentMethodsSettings?> = callbackFlow {
+        val uid = currentFirebaseUser()?.uid
+        if (uid.isNullOrBlank() || storeId.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val docPath = "stores/$storeId/settings/${com.example.data.model.STORE_PAYMENT_METHODS_DOC_ID}"
+        val reg = db.document(docPath).addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.GET, docPath)
+                trySend(null)
+                return@addSnapshotListener
+            }
+            val parsed = if (snap != null && snap.exists()) {
+                com.example.data.model.PaymentMethodsSettings.fromFirestoreMap(storeId, snap.data)
             } else {
                 null
             }

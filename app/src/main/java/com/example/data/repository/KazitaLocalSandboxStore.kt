@@ -601,6 +601,7 @@ class KazitaLocalSandboxStore(context: Context) {
                                 if (li.promoDiscount > 0.0) put("promoDiscount", li.promoDiscount)
                                 if (li.returnedQuantity > 0) put("returnedQuantity", li.returnedQuantity)
                                 if (li.commissionAmount > 0.0) put("commissionAmount", li.commissionAmount)
+                                if (kotlin.math.abs(li.lineAdjustment) >= 0.01) put("lineAdjustment", li.lineAdjustment)
                             })
                         }
                     })
@@ -630,6 +631,9 @@ class KazitaLocalSandboxStore(context: Context) {
                     writeTrashFields(this, sa.deleted, sa.deletedAtMs, sa.deletedBy, sa.effectsReverted, sa.effectsSummary)
                     if (sa.giftCardCode.isNotBlank()) put("giftCardCode", sa.giftCardCode)
                     if (sa.giftCardAppliedAmount > 0.0) put("giftCardAppliedAmount", sa.giftCardAppliedAmount)
+                    if (sa.paymentMethodId.isNotBlank()) put("paymentMethodId", sa.paymentMethodId)
+                    if (sa.paymentMethodLabel.isNotBlank()) put("paymentMethodLabel", sa.paymentMethodLabel)
+                    if (kotlin.math.abs(sa.paymentAdjustment) >= 0.01) put("paymentAdjustment", sa.paymentAdjustment)
                     sa.installmentPlan?.let { plan ->
                         put("installmentPlan", JSONObject().apply {
                             put("count", plan.count)
@@ -1183,7 +1187,8 @@ class KazitaLocalSandboxStore(context: Context) {
                     promoId = lo.optString("promoId", ""),
                     promoDiscount = lo.optDouble("promoDiscount", 0.0),
                     returnedQuantity = lo.optInt("returnedQuantity", 0),
-                    commissionAmount = lo.optDouble("commissionAmount", 0.0)
+                    commissionAmount = lo.optDouble("commissionAmount", 0.0),
+                    lineAdjustment = lo.optDouble("lineAdjustment", 0.0)
                 )
             }
             val createdMs = o.optLong("createdAtMs", 0L)
@@ -1245,7 +1250,10 @@ class KazitaLocalSandboxStore(context: Context) {
                     )
                 },
                 giftCardCode = o.optString("giftCardCode", ""),
-                giftCardAppliedAmount = o.optDouble("giftCardAppliedAmount", 0.0)
+                giftCardAppliedAmount = o.optDouble("giftCardAppliedAmount", 0.0),
+                paymentMethodId = o.optString("paymentMethodId", ""),
+                paymentMethodLabel = o.optString("paymentMethodLabel", ""),
+                paymentAdjustment = o.optDouble("paymentAdjustment", 0.0)
             )
         }
 
@@ -2381,6 +2389,77 @@ class KazitaUserPreferencesDataStore(context: Context) {
         }
         appContext.kazitaUserPrefsDataStore.edit { prefs ->
             prefs[paymentInfoKey(storeId)] = json.toString()
+        }
+    }
+
+    private fun paymentMethodsSettingsKey(storeId: String): Preferences.Key<String> =
+        stringPreferencesKey("store_payment_methods_${sanitizeKeyPart(storeId)}")
+
+    suspend fun loadPaymentMethodsSettings(storeId: String): com.example.data.model.PaymentMethodsSettings? {
+        if (storeId.isBlank()) return null
+        val raw = appContext.kazitaUserPrefsDataStore.data.first()[paymentMethodsSettingsKey(storeId)]
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("methods") ?: JSONArray()
+            val methods = (0 until arr.length()).mapNotNull { idx ->
+                val mo = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val id = mo.optString("id", "").trim()
+                if (id.isBlank()) return@mapNotNull null
+                com.example.data.model.PaymentMethodRule(
+                    id = id,
+                    name = mo.optString("name", ""),
+                    baseMethodRaw = mo.optString("baseMethodRaw", SalePaymentMethod.OTRO.name),
+                    enabled = mo.optBoolean("enabled", true),
+                    adjustmentTypeRaw = mo.optString("adjustmentTypeRaw", com.example.data.model.PaymentAdjustmentType.NONE.name),
+                    percent = mo.optDouble("percent", 0.0),
+                    minPurchase = mo.optDouble("minPurchase", 0.0),
+                    label = mo.optString("label", ""),
+                    stackableWithPromos = mo.optBoolean("stackableWithPromos", true)
+                ).normalized()
+            }.take(com.example.data.model.MAX_PAYMENT_METHODS_CONFIG)
+            com.example.data.model.PaymentMethodsSettings(
+                storeId = o.optString("storeId", storeId),
+                methods = methods.ifEmpty { com.example.data.model.defaultPaymentMethodRules() },
+                includeAdjustmentInCommission = o.optBoolean("includeAdjustmentInCommission", false),
+                receiptBankInfoVisibilityRaw = o.optString(
+                    "receiptBankInfoVisibilityRaw",
+                    com.example.data.model.ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING.name
+                ),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        }.getOrNull()
+    }
+
+    suspend fun savePaymentMethodsSettings(
+        storeId: String,
+        settings: com.example.data.model.PaymentMethodsSettings
+    ) {
+        if (storeId.isBlank()) return
+        val json = JSONObject().apply {
+            put("storeId", storeId)
+            put("includeAdjustmentInCommission", settings.includeAdjustmentInCommission)
+            put("receiptBankInfoVisibilityRaw", settings.receiptBankInfoVisibility.name)
+            put("updatedAtMs", settings.updatedAtMs)
+            put("methods", JSONArray().apply {
+                settings.methods.take(com.example.data.model.MAX_PAYMENT_METHODS_CONFIG).forEach { r ->
+                    val c = r.normalized()
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("name", c.name)
+                        put("baseMethodRaw", c.baseMethodRaw)
+                        put("enabled", c.enabled)
+                        put("adjustmentTypeRaw", c.adjustmentType.name)
+                        put("percent", c.percent)
+                        put("minPurchase", c.minPurchase)
+                        put("label", c.label)
+                        put("stackableWithPromos", c.stackableWithPromos)
+                    })
+                }
+            })
+        }
+        appContext.kazitaUserPrefsDataStore.edit { prefs ->
+            prefs[paymentMethodsSettingsKey(storeId)] = json.toString()
         }
     }
 

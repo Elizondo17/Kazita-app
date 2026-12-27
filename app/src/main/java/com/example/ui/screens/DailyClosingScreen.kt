@@ -560,6 +560,42 @@ fun DailyClosingScreen(
                                         }
                                     }
                                 }
+                                if (summary.paymentMethodDiscountsTotal > 0.01) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.closing_payment_discounts_label),
+                                            color = brand.positiveGreen,
+                                            fontSize = 12.5.sp
+                                        )
+                                        Text(
+                                            text = "−${formatCurrency(summary.paymentMethodDiscountsTotal)}",
+                                            color = brand.positiveGreen,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                }
+                                if (summary.paymentMethodSurchargesTotal > 0.01) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            stringResource(R.string.closing_payment_surcharges_label),
+                                            color = brand.accent,
+                                            fontSize = 12.5.sp
+                                        )
+                                        Text(
+                                            text = "+${formatCurrency(summary.paymentMethodSurchargesTotal)}",
+                                            color = brand.accent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

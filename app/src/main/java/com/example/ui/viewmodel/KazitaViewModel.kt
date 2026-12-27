@@ -373,6 +373,9 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
     private val _activeStorePaymentInfo = MutableStateFlow(com.example.data.model.StorePaymentInfo())
     val activeStorePaymentInfo: StateFlow<com.example.data.model.StorePaymentInfo> = _activeStorePaymentInfo.asStateFlow()
 
+    private val _activeStorePaymentMethodsSettings = MutableStateFlow(com.example.data.model.PaymentMethodsSettings())
+    val activeStorePaymentMethodsSettings: StateFlow<com.example.data.model.PaymentMethodsSettings> = _activeStorePaymentMethodsSettings.asStateFlow()
+
     private val _giftCards = MutableStateFlow<List<com.example.data.model.GiftCardRecord>>(emptyList())
     val activeStoreGiftCards: StateFlow<List<com.example.data.model.GiftCardRecord>> = _giftCards.asStateFlow()
 
@@ -2810,6 +2813,20 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
             launch {
+                val localPm = runCatching { userPrefsStore.loadPaymentMethodsSettings(storeId) }.getOrNull()
+                _activeStorePaymentMethodsSettings.value = localPm?.copy(storeId = storeId)
+                    ?: com.example.data.model.PaymentMethodsSettings(storeId = storeId)
+                cloudRepo.observePaymentMethodsSettings(storeId)
+                    .catch { }
+                    .collect { settings ->
+                        if (settings != null) {
+                            val clean = settings.copy(storeId = storeId)
+                            _activeStorePaymentMethodsSettings.value = clean
+                            runCatching { userPrefsStore.savePaymentMethodsSettings(storeId, clean) }
+                        }
+                    }
+            }
+            launch {
                 val localCards = runCatching { userPrefsStore.loadGiftCards(storeId) }.getOrDefault(emptyList())
                 if (localCards.isNotEmpty()) {
                     _giftCards.value = _giftCards.value.filterNot { it.storeId == storeId } + localCards
@@ -4968,6 +4985,46 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             _actionFeedback.value = "Datos de cobro guardados en este dispositivo."
+        }
+        return true
+    }
+
+    fun savePaymentMethodsSettings(settings: com.example.data.model.PaymentMethodsSettings): Boolean {
+        val user = _sessionUser.value ?: return false
+        val store = resolveActiveUnblockedStore() ?: return false
+        if (!user.role.isStoreManager) {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.payment_methods_readonly_notice)
+            return false
+        }
+        val validationError = com.example.data.model.validatePaymentMethodsSettings(settings)
+        if (validationError != null) {
+            _actionFeedback.value = validationError
+            return false
+        }
+        val nowMs = System.currentTimeMillis()
+        val clean = settings.copy(
+            storeId = store.id,
+            methods = settings.methods.take(com.example.data.model.MAX_PAYMENT_METHODS_CONFIG).map { it.normalized() },
+            updatedAtMs = nowMs
+        )
+        val prev = _activeStorePaymentMethodsSettings.value
+        _activeStorePaymentMethodsSettings.value = clean
+        viewModelScope.launch {
+            runCatching { userPrefsStore.savePaymentMethodsSettings(store.id, clean) }
+        }
+        if (user.isCloudAuthenticated) {
+            viewModelScope.launch {
+                val res = cloudRepo.savePaymentMethodsSettings(store.id, clean)
+                if (res.isFailure) {
+                    _activeStorePaymentMethodsSettings.value = prev
+                    _actionFeedback.value = res.exceptionOrNull()?.message
+                        ?: "No se pudieron guardar los medios de pago."
+                } else {
+                    _actionFeedback.value = getApplication<Application>().getString(R.string.payment_methods_saved_feedback)
+                }
+            }
+        } else {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.payment_methods_saved_feedback)
         }
         return true
     }
@@ -7997,7 +8054,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         source: String = "",
         sourceRef: String = "",
         giftCardCode: String = "",
-        giftCardAppliedAmount: Double = 0.0
+        giftCardAppliedAmount: Double = 0.0,
+        paymentMethodId: String = "",
+        paymentMethodLabel: String = "",
+        paymentAdjustment: Double = 0.0,
+        lineAdjustments: List<Double> = emptyList()
     ): Boolean {
         val store = resolveActiveUnblockedStore() ?: return false
         val user = _sessionUser.value ?: return false
@@ -8047,7 +8108,15 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val promoSummaryText = pricing.appliedPromotions
             .joinToString(" · ") { "${it.promo.name} (−${formatCurrency(it.discountAmount)})" }
             .take(160)
-        val total = pricing.finalTotal.coerceAtLeast(0.0)
+        val baseTotalBeforeMethod = pricing.finalTotal.coerceAtLeast(0.0)
+        val pmSettings = _activeStorePaymentMethodsSettings.value
+        val resolvedRule = if (paymentMethodId.isNotBlank()) pmSettings.findRule(paymentMethodId) else null
+        val maxAllowedAdjustment = baseTotalBeforeMethod * (com.example.data.model.MAX_PAYMENT_METHOD_PERCENT / 100.0) + 1.0
+        val cleanPaymentAdjustment = if (kotlin.math.abs(paymentAdjustment) >= 0.5) {
+            val roundedAdj = kotlin.math.round(paymentAdjustment)
+            roundedAdj.coerceIn(-minOf(maxAllowedAdjustment, kotlin.math.round(baseTotalBeforeMethod)), maxAllowedAdjustment)
+        } else 0.0
+        val total = (baseTotalBeforeMethod + cleanPaymentAdjustment).coerceAtLeast(0.0)
 
         val selectedClient = clientId?.takeIf { it.isNotBlank() }?.let { cid ->
             _clients.value.firstOrNull { it.id == cid && it.storeId == store.id }
@@ -8070,9 +8139,51 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             else -> SalePaymentStatus.PARCIAL
         }
 
-        val sellerProfit = computeProratedSellerProfit(pricing)
+        val baseSellerProfit = computeProratedSellerProfit(pricing)
+        val sellerProfit = if (
+            pmSettings.includeAdjustmentInCommission &&
+            baseTotalBeforeMethod > 0.01 &&
+            kotlin.math.abs(cleanPaymentAdjustment) >= 0.5
+        ) {
+            val ratio = (total / baseTotalBeforeMethod).coerceAtLeast(0.0)
+            (kotlin.math.round(baseSellerProfit * ratio * 100.0) / 100.0).coerceAtLeast(0.0)
+        } else {
+            baseSellerProfit
+        }
         val summary = cartLines.joinToString(" • ") { "${it.quantity}x ${it.displayName}" }
-        val receiptLines = pricing.toReceiptLines()
+        val baseReceiptLines = pricing.toReceiptLines()
+        val effectiveLineAdjustments = if (
+            lineAdjustments.size == baseReceiptLines.size &&
+            kotlin.math.abs(cleanPaymentAdjustment) >= 0.5
+        ) {
+            lineAdjustments
+        } else if (kotlin.math.abs(cleanPaymentAdjustment) >= 0.5) {
+            com.example.data.model.prorateLineAdjustments(
+                baseReceiptLines.map { it.subtotal },
+                cleanPaymentAdjustment
+            )
+        } else {
+            List(baseReceiptLines.size) { 0.0 }
+        }
+        val receiptLines = baseReceiptLines.mapIndexed { idx, line ->
+            val adj = effectiveLineAdjustments.getOrElse(idx) { 0.0 }
+            val adjComm = if (
+                pmSettings.includeAdjustmentInCommission &&
+                baseTotalBeforeMethod > 0.01 &&
+                kotlin.math.abs(cleanPaymentAdjustment) >= 0.5
+            ) {
+                (kotlin.math.round(line.commissionAmount * (total / baseTotalBeforeMethod) * 100.0) / 100.0)
+                    .coerceAtLeast(0.0)
+            } else line.commissionAmount
+            line.copy(lineAdjustment = adj, commissionAmount = adjComm)
+        }
+        val resolvedMethodLabel = paymentMethodLabel.trim()
+            .ifBlank { resolvedRule?.name.orEmpty() }
+            .ifBlank { paymentMethod.label }
+            .take(com.example.data.model.MAX_PAYMENT_METHOD_NAME_CHARS)
+        val resolvedMethodId = paymentMethodId.trim()
+            .ifBlank { resolvedRule?.id.orEmpty() }
+            .take(24)
         val qtyMap = cartLines.groupBy { it.product.id }.mapValues { (_, list) -> list.sumOf { it.quantity } }
         val variantQtyMap = cartLines.filter { it.variantId.isNotBlank() }
             .groupBy { it.product.id to it.variantId }
@@ -8139,7 +8250,10 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             createdAtMs = now,
             updatedAtMs = now,
             giftCardCode = cleanGiftCode,
-            giftCardAppliedAmount = cleanGiftAmt
+            giftCardAppliedAmount = cleanGiftAmt,
+            paymentMethodId = resolvedMethodId,
+            paymentMethodLabel = resolvedMethodLabel,
+            paymentAdjustment = cleanPaymentAdjustment
         )
         if (cleanGiftCode.isNotBlank() && cleanGiftAmt > 0.01) {
             val redemptionId = "red_${UUID.randomUUID().toString().take(8)}"
@@ -9222,7 +9336,8 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     existingSnapshot = _publishedCatalogSnapshot.value?.takeIf { it.storeId == store.id },
                     reducedQuality = reducedQuality,
                     watermarkEnabled = watermarkEnabled,
-                    brandingConfig = activeBranding
+                    brandingConfig = activeBranding,
+                    paymentBenefits = com.example.data.model.buildPublicPaymentBenefits(_activeStorePaymentMethodsSettings.value)
                 )
                 if (res.isSuccess) {
                     val publishResult = res.getOrNull()
@@ -9319,6 +9434,7 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
                     reducedQuality = reducedQuality,
                     watermarkEnabled = effectiveBrandingForStore(store).let { it.applyToWebCatalog && it.mode != BrandingMode.NONE },
                     brandingConfig = effectiveBrandingForStore(store),
+                    paymentBenefits = com.example.data.model.buildPublicPaymentBenefits(_activeStorePaymentMethodsSettings.value),
                     forceReencodeAll = reducedQuality && !resume,
                     batchLimit = if (localCount > 0) batchSize else null,
                     resumeStartIndex = startIndex,
@@ -10004,6 +10120,12 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             append("• Producto: ${preOrder.quantity}x ${preOrder.productName} (${formatCurrency(preOrder.unitPrice)} c/u)\n")
             append("• Total del encargo: ${formatCurrency(preOrder.totalOrderAmount)}\n")
             append("• Seña a abonar: *${formatCurrency(preOrder.depositAmount)}*\n")
+            val payInfo = _activeStorePaymentInfo.value
+            if (payInfo.alias.isNotBlank()) {
+                append("• Alias para transferir: *${payInfo.alias}*")
+                if (payInfo.holderName.isNotBlank()) append(" (${payInfo.holderName})")
+                append("\n")
+            }
             append("• Saldo restante al retirar: ${formatCurrency(preOrder.remainingBalance)}\n")
             append("• Cliente: ${preOrder.customerName} (${preOrder.customerPhone})\n")
             if (preOrder.notes.isNotBlank()) {
@@ -10217,13 +10339,18 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "No encontramos esa venta."
             return false
         }
-        return cleanupPendingItems(
+        val ok = cleanupPendingItems(
             preOrderIds = emptyList(),
             cloudSaleIds = listOf(saleId),
             failedOfflineSaleIds = emptyList(),
             depositDisposition = PreOrderDepositDisposition.RETURN_TO_CLIENT,
             returnStockToInventory = returnStockToInventory
         )
+        val issuedCode = _giftCards.value.firstOrNull { it.storeId == store.id && it.originSaleId == saleId }?.code
+        if (ok && issuedCode != null) {
+            _actionFeedback.value = getApplication<Application>().getString(R.string.gift_card_trash_origin_warning, issuedCode)
+        }
+        return ok
     }
 
     fun returnSaleItems(
@@ -13097,6 +13224,11 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             }
             TrashItemType.SALE -> {
                 if (prevSales.none { it.storeId == store.id && it.id == cleanId && it.deleted }) return false
+                val protectedCard = findProtectedGiftCardForSale(store.id, cleanId)
+                if (protectedCard != null) {
+                    _actionFeedback.value = getApplication<Application>().getString(R.string.gift_card_trash_origin_guard, protectedCard.code)
+                    return false
+                }
                 _sales.value = prevSales.filterNot { it.storeId == store.id && it.id == cleanId && it.deleted }
                 _salePayments.value = prevSalePayments.filterNot { it.storeId == store.id && it.saleId == cleanId }
             }
@@ -13147,9 +13279,19 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
             _actionFeedback.value = "Escribí $TRASH_CONFIRM_KEYWORD para confirmar."
             return false
         }
-        val targets = activeStoreTrashItems.value.map { it.type to it.id }
+        val rawTargets = activeStoreTrashItems.value.map { it.type to it.id }
+        val protectedSaleIds = rawTargets
+            .filter { (t, id) -> t == TrashItemType.SALE && hasProtectedGiftCardForSale(store.id, id) }
+            .map { it.second }
+            .toSet()
+        val targets = rawTargets.filterNot { (t, id) -> t == TrashItemType.SALE && id in protectedSaleIds }
         if (targets.isEmpty()) {
-            _actionFeedback.value = "La papelera ya está vacía."
+            val firstProtected = protectedSaleIds.firstNotNullOfOrNull { findProtectedGiftCardForSale(store.id, it)?.code }
+            _actionFeedback.value = if (firstProtected != null) {
+                getApplication<Application>().getString(R.string.gift_card_trash_origin_guard, firstProtected)
+            } else {
+                "La papelera ya está vacía."
+            }
             return false
         }
         val prevProducts = _products.value
@@ -13161,11 +13303,14 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         val prevCodes = _discountCodes.value
         val prevExpenses = _expenses.value
 
-        val deletedSaleIds = prevSales.filter { it.storeId == store.id && it.deleted }.map { it.id }.toSet()
+        val deletedSaleIds = prevSales
+            .filter { it.storeId == store.id && it.deleted && it.id !in protectedSaleIds }
+            .map { it.id }
+            .toSet()
         _products.value = prevProducts.filterNot { it.storeId == store.id && it.deleted }
         _clients.value = prevClients.filterNot { it.storeId == store.id && it.deleted }
         _preOrders.value = prevPreOrders.filterNot { it.storeId == store.id && it.deleted }
-        _sales.value = prevSales.filterNot { it.storeId == store.id && it.deleted }
+        _sales.value = prevSales.filterNot { it.storeId == store.id && it.deleted && it.id !in protectedSaleIds }
         if (deletedSaleIds.isNotEmpty()) {
             _salePayments.value = prevSalePayments.filterNot { it.storeId == store.id && it.saleId in deletedSaleIds }
         }
@@ -13195,6 +13340,23 @@ class KazitaViewModel(application: Application) : AndroidViewModel(application) 
         }
         return true
     }
+
+    fun hasGiftCardIssuedBySale(storeId: String, saleId: String): Boolean {
+        if (storeId.isBlank() || saleId.isBlank()) return false
+        return _giftCards.value.any { it.storeId == storeId && it.originSaleId == saleId }
+    }
+
+    fun findProtectedGiftCardForSale(storeId: String, saleId: String): com.example.data.model.GiftCardRecord? {
+        if (storeId.isBlank() || saleId.isBlank()) return null
+        return _giftCards.value.firstOrNull { card ->
+            card.storeId == storeId &&
+                card.originSaleId == saleId &&
+                (card.balance > 0.01 || card.balance < card.amount - 0.01 || card.rawStatus == com.example.data.model.GiftCardStatus.USED)
+        }
+    }
+
+    fun hasProtectedGiftCardForSale(storeId: String, saleId: String): Boolean =
+        findProtectedGiftCardForSale(storeId, saleId) != null
 }
 
 

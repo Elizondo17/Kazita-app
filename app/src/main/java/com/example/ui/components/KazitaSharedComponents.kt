@@ -884,6 +884,8 @@ fun ShareReceiptDialog(
     sale: KazitaSale,
     storeName: String,
     kazitaBrandHidden: Boolean = false,
+    paymentInfo: com.example.data.model.StorePaymentInfo? = null,
+    bankInfoVisibility: com.example.data.model.ReceiptBankInfoVisibility = com.example.data.model.ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -915,7 +917,13 @@ fun ShareReceiptDialog(
     ) {
         Button(
             onClick = {
-                SaleReceiptGenerator.shareReceiptWhatsappText(context, sale, storeName)
+                SaleReceiptGenerator.shareReceiptWhatsappText(
+                    context = context,
+                    sale = sale,
+                    storeName = storeName,
+                    paymentInfo = paymentInfo,
+                    bankInfoVisibility = bankInfoVisibility
+                )
                 onDismiss()
             },
             colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
@@ -948,13 +956,22 @@ fun ShareReceiptDialog(
                                     context = context,
                                     sale = sale,
                                     storeName = storeName,
-                                    kazitaBrandHidden = kazitaBrandHidden
+                                    kazitaBrandHidden = kazitaBrandHidden,
+                                    paymentInfo = paymentInfo,
+                                    bankInfoVisibility = bankInfoVisibility
                                 )
                             }
                         }
                         isGeneratingPdf = false
                         res.onSuccess { pdfFile ->
-                            SaleReceiptGenerator.shareReceiptPdf(context, pdfFile, sale, storeName)
+                            SaleReceiptGenerator.shareReceiptPdf(
+                                context = context,
+                                pdfFile = pdfFile,
+                                sale = sale,
+                                storeName = storeName,
+                                paymentInfo = paymentInfo,
+                                bankInfoVisibility = bankInfoVisibility
+                            )
                             onDismiss()
                         }.onFailure { err ->
                             Toast.makeText(

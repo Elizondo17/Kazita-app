@@ -7633,6 +7633,133 @@ test("48. Product variants: manager CRUD, private cost isolation, concurrent mul
   await assertFails(mismatchBatch.commit());
 });
 
+test('49. Payment methods settings, sale adjustment bounds, and public_catalog paymentBenefits', async () => {
+  const storeId = 'store_moda';
+  const now = Date.now();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection('stores').doc(storeId).set(buildStoreDoc(storeId));
+  });
+
+  const ownerDb = testEnv.authenticatedContext('uid-owner', { email: OWNER_MODA_EMAIL, email_verified: true }).firestore();
+  const sellerDb = testEnv.authenticatedContext('uid-s1', { email: SELLER_MODA_EMAIL, email_verified: true }).firestore();
+  const pmRef = (db) => db.doc(`stores/${storeId}/settings/paymentMethods`);
+
+  const validMethods = [
+    {
+      id: 'EFECTIVO',
+      name: 'Efectivo',
+      baseMethodRaw: 'EFECTIVO',
+      enabled: true,
+      adjustmentTypeRaw: 'DISCOUNT',
+      percent: 10,
+      minPurchase: 0,
+      label: '10% off en efectivo',
+      stackableWithPromos: true,
+    },
+    {
+      id: 'CREDITO',
+      name: 'Credito',
+      baseMethodRaw: 'TARJETA',
+      enabled: true,
+      adjustmentTypeRaw: 'SURCHARGE',
+      percent: 15,
+      minPurchase: 0,
+      label: '15% recargo credito',
+      stackableWithPromos: true,
+    },
+  ];
+  const validDoc = {
+    storeId,
+    methods: validMethods,
+    includeAdjustmentInCommission: false,
+    receiptBankInfoVisibilityRaw: 'ONLY_IF_BALANCE_PENDING',
+    updatedAtMs: now,
+    updatedAt: pastDate(2),
+  };
+
+  // Owner can save valid paymentMethods
+  await assertSucceeds(pmRef(ownerDb).set(validDoc));
+  // Seller can read, CANNOT write
+  await assertSucceeds(pmRef(sellerDb).get());
+  await assertFails(pmRef(sellerDb).set(validDoc));
+  // Reject percent > 50
+  await assertFails(
+    pmRef(ownerDb).set({
+      ...validDoc,
+      methods: [{ ...validMethods[0], percent: 55 }],
+    })
+  );
+  // Reject > 10 methods
+  await assertFails(
+    pmRef(ownerDb).set({
+      ...validDoc,
+      methods: Array.from({ length: 11 }, (_, idx) => ({ ...validMethods[0], id: `M${idx}` })),
+    })
+  );
+
+  // Valid sale with 10% cash discount (10000 - 1000 = 9000)
+  const baseSale = {
+    storeId,
+    sellerId: 'm_s1',
+    sellerEmail: SELLER_MODA_EMAIL,
+    sellerName: 'Vende PM',
+    itemsSummary: '1x Remera',
+    paymentMethodRaw: 'EFECTIVO',
+    paymentStatusRaw: 'PAGADA',
+    sellerProfitEarned: 500,
+    createdAtMs: now,
+    updatedAtMs: now,
+    createdAt: pastDate(2),
+    updatedAt: pastDate(2),
+  };
+  await assertSucceeds(
+    ownerDb.doc(`stores/${storeId}/sales/s_ok`).set({
+      ...baseSale,
+      totalAmount: 9000,
+      amountPaid: 9000,
+      balancePending: 0,
+      paymentMethodId: 'EFECTIVO',
+      paymentMethodLabel: 'Efectivo',
+      paymentAdjustment: -1000,
+    })
+  );
+  // Reject sale discount exceeding configured 10% (base 10000, adj -2500 = 25%)
+  await assertFails(
+    ownerDb.doc(`stores/${storeId}/sales/s_bad_disc`).set({
+      ...baseSale,
+      totalAmount: 7500,
+      amountPaid: 7500,
+      balancePending: 0,
+      paymentMethodId: 'EFECTIVO',
+      paymentMethodLabel: 'Efectivo',
+      paymentAdjustment: -2500,
+    })
+  );
+
+  // public_catalog paymentBenefits <= 6 allowed, > 6 denied
+  const basePub = {
+    storeId,
+    storeCode: 'MODA01',
+    name: 'Tienda PM',
+    active: true,
+    expiresAtMs: now + 86400000,
+    publicSellers: {},
+    ownerWhatsapp: '',
+    items: [],
+    updatedAtMs: now,
+    updatedAt: pastDate(2),
+  };
+  const benefit = { id: 'EFECTIVO', method: 'Efectivo', type: 'DISCOUNT', percent: 10, label: '10% off efectivo' };
+  await assertSucceeds(ownerDb.doc(`public_catalog/${storeId}`).set({ ...basePub, paymentBenefits: [benefit] }));
+  await assertFails(
+    ownerDb.doc(`public_catalog/${storeId}`).set({
+      ...basePub,
+      paymentBenefits: Array.from({ length: 7 }, () => benefit),
+    })
+  );
+});
+
 
 
 

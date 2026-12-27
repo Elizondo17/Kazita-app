@@ -365,6 +365,7 @@ fun InstallmentsSectionContent(
     sales: List<KazitaSale>,
     allPayments: List<SalePaymentRecord>,
     storeName: String,
+    bankAlias: String = "",
     filter: InstallmentFilter,
     onFilterChange: (InstallmentFilter) -> Unit,
     onCollectSale: (KazitaSale) -> Unit,
@@ -453,7 +454,8 @@ fun InstallmentsSectionContent(
                             totalInstallments = entry.totalInstallments,
                             dueAtMs = entry.installment.item.dueAtMs,
                             amount = entry.installment.remainingAmount,
-                            storeName = storeName
+                            storeName = storeName,
+                            bankAlias = bankAlias
                         )
                         openSafeExternalUrl(context, url)
                     }

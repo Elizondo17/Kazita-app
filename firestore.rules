@@ -978,7 +978,7 @@ service cloud.firestore {
     }
 
     function isValidPublicCatalogStore(data, storeId) {
-      return hasKeysOpt(data, ['storeId', 'storeCode', 'name', 'active', 'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'updatedAtMs', 'updatedAt'], ['blockedReason', 'publicCatalogEnabled', 'promotions', 'previousCodes', 'watermarkEnabled', 'publicLogo', 'watermark']) &&
+      return hasKeysOpt(data, ['storeId', 'storeCode', 'name', 'active', 'expiresAtMs', 'publicSellers', 'ownerWhatsapp', 'items', 'updatedAtMs', 'updatedAt'], ['blockedReason', 'publicCatalogEnabled', 'promotions', 'previousCodes', 'watermarkEnabled', 'publicLogo', 'watermark', 'paymentBenefits']) &&
              data.storeId is string && data.storeId == storeId &&
              isValidStoreCode(data.storeCode) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
@@ -990,6 +990,15 @@ service cloud.firestore {
               (isStrMax(data.publicLogo, 42000) &&
                (data.publicLogo == '' || data.publicLogo.matches('^data:image/(webp|png);base64,.+$')))) &&
              (!('watermark' in data) || isValidPublicWatermarkMap(data.watermark)) &&
+             (!('paymentBenefits' in data) ||
+              (data.paymentBenefits is list && data.paymentBenefits.size() <= 6 &&
+               (data.paymentBenefits.size() == 0 ||
+                (data.paymentBenefits[0] is map &&
+                 isStrMax(data.paymentBenefits[0].method, 32) &&
+                 isStrMax(data.paymentBenefits[0].label, 40) &&
+                 data.paymentBenefits[0].percent is number &&
+                 data.paymentBenefits[0].percent >= 0 &&
+                 data.paymentBenefits[0].percent <= 50)))) &&
              isNni(data.expiresAtMs) &&
              data.publicSellers is map &&
              isStrMax(data.ownerWhatsapp, 20) &&
@@ -1038,8 +1047,57 @@ service cloud.firestore {
              isInstSumOk(p.items, p.count, (bal - p.downPayment) + p.surchargeAmount);
     }
 
+    function isValidPmRuleEntry(r) {
+      return r is map &&
+             isStrMax(r.id, 24) && r.id.size() >= 1 &&
+             isStrMax(r.name, 32) && r.name.size() >= 1 &&
+             isPayMethod(r.baseMethodRaw) &&
+             r.enabled is bool &&
+             r.adjustmentTypeRaw in ['NONE', 'DISCOUNT', 'SURCHARGE'] &&
+             r.percent is number && r.percent >= 0 && r.percent <= 50 &&
+             r.minPurchase is number && r.minPurchase >= 0 &&
+             isStrMax(r.label, 40) &&
+             r.stackableWithPromos is bool;
+    }
+
+    function pmRuleMatchesAdj(ms, i, adjId, adj, base) {
+      return ms.size() > i &&
+             ms[i].id == adjId &&
+             ms[i].enabled == true &&
+             ((ms[i].adjustmentTypeRaw == 'DISCOUNT' && adj <= 0 && -adj <= base * (ms[i].percent / 100.0) + 1.0) ||
+              (ms[i].adjustmentTypeRaw == 'SURCHARGE' && adj >= 0 && adj <= base * (ms[i].percent / 100.0) + 1.0));
+    }
+
+    function pmAnyRuleMatchesAdj(pmPath, adjId, adj, base) {
+      let ms = get(pmPath).data.methods;
+      return pmRuleMatchesAdj(ms, 0, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 1, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 2, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 3, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 4, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 5, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 6, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 7, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 8, adjId, adj, base) ||
+             pmRuleMatchesAdj(ms, 9, adjId, adj, base);
+    }
+
+    function isValidSalePaymentAdj(data, storeId) {
+      let adj = data.paymentAdjustment;
+      let base = data.totalAmount - adj;
+      let absAdj = adj < 0 ? -adj : adj;
+      let pmPath = /databases/$(database)/documents/stores/$(storeId)/settings/paymentMethods;
+      return adj is number &&
+             base >= 0 &&
+             absAdj <= base * 0.50 + 1.0 &&
+             (absAdj < 0.01 ||
+              !exists(pmPath) ||
+              (('paymentMethodId' in data) &&
+               pmAnyRuleMatchesAdj(pmPath, data.paymentMethodId, adj, base)));
+    }
+
     function isValidSaleDoc(data, storeId) {
-      return hasKeysOpt(data, ['storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary', 'totalAmount', 'sellerProfitEarned', 'createdAtMs', 'createdAt', 'updatedAt'], ['lineItems', 'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending', 'clientId', 'clientName', 'clientPhone', 'discountCode', 'discountAmount', 'promoDiscountAmount', 'promoSummary', 'source', 'sourceRef', 'installmentPlan', 'giftCardCode', 'giftCardAppliedAmount', 'returnedTotal', 'returnStatusRaw', 'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs', 'updatedAtMs', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
+      return hasKeysOpt(data, ['storeId', 'sellerId', 'sellerEmail', 'sellerName', 'itemsSummary', 'totalAmount', 'sellerProfitEarned', 'createdAtMs', 'createdAt', 'updatedAt'], ['lineItems', 'paymentMethodRaw', 'paymentStatusRaw', 'amountPaid', 'balancePending', 'clientId', 'clientName', 'clientPhone', 'discountCode', 'discountAmount', 'promoDiscountAmount', 'promoSummary', 'source', 'sourceRef', 'installmentPlan', 'giftCardCode', 'giftCardAppliedAmount', 'paymentMethodId', 'paymentMethodLabel', 'paymentAdjustment', 'returnedTotal', 'returnStatusRaw', 'commissionTotal', 'hasCommissionSnapshot', 'commissionPayoutId', 'commissionPaidAtMs', 'updatedAtMs', 'deleted', 'deletedAtMs', 'deletedBy', 'effectsReverted', 'effectsSummary']) &&
              isValidTrashFields(data) &&
              !('unitCost' in data) &&
              !('costo' in data) &&
@@ -1075,6 +1133,9 @@ service cloud.firestore {
              (!('sourceRef' in data) || isStrMax(data.sourceRef, 120)) &&
              (!('giftCardCode' in data) || isStrMax(data.giftCardCode, 20)) &&
              (!('giftCardAppliedAmount' in data) || isNumRange(data.giftCardAppliedAmount, 0, data.totalAmount + 0.01)) &&
+             (!('paymentMethodId' in data) || isStrMax(data.paymentMethodId, 24)) &&
+             (!('paymentMethodLabel' in data) || isStrMax(data.paymentMethodLabel, 32)) &&
+             (!('paymentAdjustment' in data) || isValidSalePaymentAdj(data, storeId)) &&
              (!('installmentPlan' in data) || data.installmentPlan == null || isValidInstallmentPlanMap(data.installmentPlan, ('balancePending' in data && data.balancePending is number) ? data.balancePending : data.totalAmount)) &&
              (!('returnedTotal' in data) || (isNnn(data.returnedTotal) && data.returnedTotal <= data.totalAmount + 0.01)) &&
              (!('returnStatusRaw' in data) || data.returnStatusRaw in ['NINGUNA', 'PARCIAL', 'TOTAL']) &&
@@ -2341,15 +2402,37 @@ service cloud.firestore {
                isPastTs(data.updatedAt);
       }
 
+      function isValidPaymentMethodsSettingsDoc(data, storeId) {
+        let ms = data.methods;
+        return hasExactKeys(data, ['storeId', 'methods', 'includeAdjustmentInCommission', 'receiptBankInfoVisibilityRaw', 'updatedAtMs', 'updatedAt']) &&
+               data.storeId == storeId &&
+               ms is list && ms.size() >= 1 && ms.size() <= 10 &&
+               isValidPmRuleEntry(ms[0]) &&
+               (ms.size() < 2 || isValidPmRuleEntry(ms[1])) &&
+               (ms.size() < 3 || isValidPmRuleEntry(ms[2])) &&
+               (ms.size() < 4 || isValidPmRuleEntry(ms[3])) &&
+               (ms.size() < 5 || isValidPmRuleEntry(ms[4])) &&
+               (ms.size() < 6 || isValidPmRuleEntry(ms[5])) &&
+               (ms.size() < 7 || isValidPmRuleEntry(ms[6])) &&
+               (ms.size() < 8 || isValidPmRuleEntry(ms[7])) &&
+               (ms.size() < 9 || isValidPmRuleEntry(ms[8])) &&
+               (ms.size() < 10 || isValidPmRuleEntry(ms[9])) &&
+               data.includeAdjustmentInCommission is bool &&
+               data.receiptBankInfoVisibilityRaw in ['ALWAYS', 'ONLY_IF_BALANCE_PENDING', 'NEVER'] &&
+               isNni(data.updatedAtMs) &&
+               isPastTs(data.updatedAt);
+      }
+
       match /settings/{docId} {
-        allow get: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo') &&
+        allow get: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo' || docId == 'paymentMethods') &&
                       (isSuper() || isActiveStoreTeamMember(storeId));
         allow list: if isSuper();
         allow create, update: if (isSuper() || isActiveStoreManager(storeId)) &&
                                  ((docId == 'poster' && isValidPosterSettingsDoc(request.resource.data, storeId)) ||
                                   (docId == 'branding' && isValidBrandingSettingsDoc(request.resource.data, storeId)) ||
-                                  (docId == 'paymentInfo' && isValidPaymentInfoSettingsDoc(request.resource.data, storeId)));
-        allow delete: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo') && isSuper();
+                                  (docId == 'paymentInfo' && isValidPaymentInfoSettingsDoc(request.resource.data, storeId)) ||
+                                  (docId == 'paymentMethods' && isValidPaymentMethodsSettingsDoc(request.resource.data, storeId)));
+        allow delete: if (docId == 'poster' || docId == 'branding' || docId == 'paymentInfo' || docId == 'paymentMethods') && isSuper();
       }
 
       match /gift_cards/{code} {

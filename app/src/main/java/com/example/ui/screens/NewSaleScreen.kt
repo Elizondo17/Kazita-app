@@ -218,6 +218,16 @@ fun NewSaleScreen(
     var discountFeedbackError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val paymentInfo by viewModel.activeStorePaymentInfo.collectAsState()
+    val paymentMethodsSettings by viewModel.activeStorePaymentMethodsSettings.collectAsState()
+    val enabledPaymentRules = remember(paymentMethodsSettings) {
+        paymentMethodsSettings.enabledMethods().ifEmpty { com.example.data.model.defaultPaymentMethodRules().filter { it.enabled } }
+    }
+    var selectedPaymentRuleId by rememberSaveable { mutableStateOf("") }
+    val selectedPaymentRule = remember(enabledPaymentRules, selectedPaymentRuleId, selectedPaymentMethod) {
+        enabledPaymentRules.firstOrNull { it.id == selectedPaymentRuleId }
+            ?: enabledPaymentRules.firstOrNull { it.baseMethod == selectedPaymentMethod }
+            ?: enabledPaymentRules.firstOrNull()
+    }
     val validatedGiftCardCheck by viewModel.validatedGiftCardCheck.collectAsState()
     val isValidatingGiftCard by viewModel.isValidatingGiftCard.collectAsState()
 
@@ -365,8 +375,25 @@ fun NewSaleScreen(
     val cartSubtotal = cartPricing.prePromoSubtotal
     val appliedDiscountEval = if (appliedDiscountCodeStr.isBlank()) null else cartPricing.discountEvaluation
     val appliedDiscountAmount = cartPricing.codeDiscountAmount
-    val totalAmount = cartPricing.finalTotal
-    val totalSellerProfit = remember(cartPricing) { computeProratedSellerProfit(cartPricing) }
+    val subtotalBeforeMethod = cartPricing.finalTotal
+    val hasPromosOrCodeApplied = cartPricing.appliedPromotions.isNotEmpty() || cartPricing.codeDiscountAmount > 0.01
+    val paymentAdjustment = remember(subtotalBeforeMethod, selectedPaymentRule, hasPromosOrCodeApplied) {
+        com.example.data.model.computePaymentAdjustment(
+            subtotalAfterPromos = subtotalBeforeMethod,
+            rule = selectedPaymentRule,
+            hasPromosOrCodeApplied = hasPromosOrCodeApplied
+        )
+    }
+    val paymentAdjustmentLine = remember(selectedPaymentRule, paymentAdjustment) {
+        com.example.data.model.formatPaymentAdjustmentLine(selectedPaymentRule, paymentAdjustment)
+    }
+    val totalAmount = (subtotalBeforeMethod + paymentAdjustment).coerceAtLeast(0.0)
+    val totalSellerProfit = remember(cartPricing, paymentMethodsSettings.includeAdjustmentInCommission, subtotalBeforeMethod, totalAmount, paymentAdjustment) {
+        val base = computeProratedSellerProfit(cartPricing)
+        if (paymentMethodsSettings.includeAdjustmentInCommission && subtotalBeforeMethod > 0.01 && kotlin.math.abs(paymentAdjustment) >= 0.5) {
+            (kotlin.math.round(base * (totalAmount / subtotalBeforeMethod) * 100.0) / 100.0).coerceAtLeast(0.0)
+        } else base
+    }
     val partialAllocation = computePartialPaymentAllocation(
         totalAmount = totalAmount,
         paidAmount = partialAmountText.toDoubleOrNull() ?: 0.0
@@ -384,6 +411,10 @@ fun NewSaleScreen(
         val giftAmtToApply = if (selectedPaymentMethod == SalePaymentMethod.VALE && validGift != null) {
             minOf(validGift.card.balance, totalAmount)
         } else 0.0
+        val lineAdjustments = com.example.data.model.prorateLineAdjustments(
+            cartPricing.lines.map { it.netSubtotalBeforeCode },
+            paymentAdjustment
+        )
         if (viewModel.completeSale(
                 cartLines = cartLines,
                 sellerId = selectedSellerId,
@@ -395,11 +426,16 @@ fun NewSaleScreen(
                 source = pendingSaleSource,
                 sourceRef = pendingSaleSourceRef,
                 giftCardCode = giftCodeToApply,
-                giftCardAppliedAmount = giftAmtToApply
+                giftCardAppliedAmount = giftAmtToApply,
+                paymentMethodId = selectedPaymentRule?.id.orEmpty(),
+                paymentMethodLabel = selectedPaymentRule?.name.orEmpty(),
+                paymentAdjustment = paymentAdjustment,
+                lineAdjustments = lineAdjustments
             )
         ) {
             clearCart()
             selectedPaymentMethod = SalePaymentMethod.EFECTIVO
+            selectedPaymentRuleId = ""
             selectedPaymentStatus = SalePaymentStatus.PAGADA
             partialAmountText = ""
             selectedClientId = null
@@ -1310,21 +1346,54 @@ fun NewSaleScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SalePaymentMethod.entries.forEach { method ->
+                    enabledPaymentRules.forEach { rule ->
+                        val isSelected = selectedPaymentRule?.id == rule.id
+                        val pctBadge = if (rule.adjustmentType != com.example.data.model.PaymentAdjustmentType.NONE && rule.percent > 0.0) {
+                            val sign = if (rule.adjustmentType == com.example.data.model.PaymentAdjustmentType.DISCOUNT) "−" else "+"
+                            " ($sign${com.example.data.model.formatAdjustmentPercent(rule.percent)}%)"
+                        } else ""
                         FilterChip(
-                            selected = selectedPaymentMethod == method,
+                            selected = isSelected,
                             onClick = {
-                                selectedPaymentMethod = method
-                                if (method != SalePaymentMethod.VALE) {
+                                selectedPaymentRuleId = rule.id
+                                selectedPaymentMethod = rule.baseMethod
+                                if (rule.baseMethod != SalePaymentMethod.VALE) {
                                     viewModel.clearValidatedGiftCard()
                                 }
                             },
-                            label = { Text(method.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                            label = { Text("${rule.name}$pctBadge", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = brand.primary,
                                 selectedLabelColor = brand.onPrimary
                             ),
-                            modifier = Modifier.testTag("sale_payment_method_${method.name.lowercase()}")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sale_payment_method_${rule.id.lowercase()}")
+                        )
+                    }
+                }
+                if (paymentAdjustmentLine.isNotBlank()) {
+                    Surface(
+                        color = if (paymentAdjustment < 0.0) {
+                            brand.positiveGreen.copy(alpha = 0.12f)
+                        } else {
+                            brand.accent.copy(alpha = 0.12f)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (paymentAdjustment < 0.0) brand.positiveGreen.copy(alpha = 0.45f) else brand.accent.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sale_payment_adjustment_banner")
+                    ) {
+                        Text(
+                            text = paymentAdjustmentLine,
+                            color = if (paymentAdjustment < 0.0) brand.positiveGreen else brand.accent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }
                 }
@@ -1992,6 +2061,8 @@ fun NewSaleScreen(
             sale = targetReceipt,
             storeName = store?.name.orEmpty(),
             kazitaBrandHidden = store?.kazitaBrandHidden == true,
+            paymentInfo = paymentInfo,
+            bankInfoVisibility = paymentMethodsSettings.receiptBankInfoVisibility,
             onDismiss = { receiptDialogSale = null }
         )
     }
@@ -2034,15 +2105,25 @@ fun NewSaleScreen(
     }
 
     if (showQuickPayDialog) {
+        val quickPayRule = enabledPaymentRules.firstOrNull {
+            it.id == "TRANSFERENCIA" || it.baseMethod == SalePaymentMethod.TRANSFERENCIA
+        }
+        val quickPayAdj = com.example.data.model.computePaymentAdjustment(
+            subtotalAfterPromos = subtotalBeforeMethod,
+            rule = quickPayRule,
+            hasPromosOrCodeApplied = hasPromosOrCodeApplied
+        )
+        val quickPayTotal = (subtotalBeforeMethod + quickPayAdj).coerceAtLeast(0.0)
         QuickPayFullscreenDialog(
             paymentInfo = paymentInfo,
             storeName = store?.name.orEmpty(),
-            amount = totalAmount,
+            amount = quickPayTotal,
             referenceLabel = "Venta (${cartTotalUnits} u.)",
             clientPhone = selectedClient?.contact.orEmpty(),
             onDismiss = { showQuickPayDialog = false },
             onMarkPaid = {
                 selectedPaymentMethod = SalePaymentMethod.TRANSFERENCIA
+                selectedPaymentRuleId = quickPayRule?.id ?: "TRANSFERENCIA"
                 viewModel.clearValidatedGiftCard()
                 showQuickPayDialog = false
             }

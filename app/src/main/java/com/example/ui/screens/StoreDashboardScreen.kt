@@ -185,6 +185,8 @@ fun StoreDashboardScreen(
     }
     val closingRangeSales by viewModel.closingRangeSales.collectAsState()
     val publishedCatalogSnapshot by viewModel.publishedCatalogSnapshot.collectAsState()
+    val paymentInfo by viewModel.activeStorePaymentInfo.collectAsState()
+    val paymentMethodsSettings by viewModel.activeStorePaymentMethodsSettings.collectAsState()
 
     var receiptDialogSale by remember { mutableStateOf<KazitaSale?>(null) }
     var collectionTargetSale by remember { mutableStateOf<KazitaSale?>(null) }
@@ -1404,6 +1406,8 @@ fun StoreDashboardScreen(
             sale = targetReceipt,
             storeName = store?.name.orEmpty(),
             kazitaBrandHidden = store?.kazitaBrandHidden == true,
+            paymentInfo = paymentInfo,
+            bankInfoVisibility = paymentMethodsSettings.receiptBankInfoVisibility,
             onDismiss = { receiptDialogSale = null }
         )
     }

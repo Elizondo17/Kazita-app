@@ -878,6 +878,7 @@
           <h1 id="storeTitle">Catálogo Kazita</h1>
           <p class="hero-subtitle" id="storeSubtitle">Actualizado: --</p>
           <span id="sellerGreeting" class="seller-pill" style="display:none;"></span>
+          <div id="paymentBenefitsBar" style="display:none;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
         </div>
         <button type="button" id="themeToggleBtn" class="theme-btn" aria-label="Cambiar modo claro u oscuro">🌙 Oscuro</button>
       </div>
@@ -928,6 +929,7 @@
         <span>Total estimado</span>
         <span id="orderTotalText">$0</span>
       </div>
+      <div id="orderPaymentBenefitNote" style="display:none;margin-top:6px;font-size:13px;font-weight:700;color:#047857;"></div>
       <label class="field-label" for="cartBuyerName">Tu nombre</label>
       <input class="input-field" id="cartBuyerName" placeholder="Ej: Sofía" autocomplete="name">
       <label class="field-label" for="cartBuyerPhone">Tu WhatsApp / teléfono (opcional)</label>
@@ -1535,7 +1537,32 @@
         };
       }
 
-      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName, storeCode, promoSummaryLines) {
+      function findBestDiscountBenefit(total, benefitsList) {
+        var safeTotal = Number(total) || 0;
+        if (safeTotal <= 0 || !Array.isArray(benefitsList)) return null;
+        var best = null;
+        benefitsList.forEach(function (b) {
+          if (!b || String(b.type || "").toUpperCase() !== "DISCOUNT") return;
+          var pct = Math.max(0, Math.min(50, Number(b.percent) || 0));
+          if (pct <= 0) return;
+          var minP = Math.max(0, Number(b.minPurchase) || 0);
+          if (minP > 0 && safeTotal + 0.01 < minP) return;
+          var savings = Math.round(safeTotal * (pct / 100));
+          if (savings <= 0) return;
+          if (!best || savings > best.savings) {
+            best = {
+              method: String(b.method || "").trim(),
+              label: String(b.label || "").trim(),
+              percent: pct,
+              savings: savings,
+              finalTotal: Math.max(0, Math.round(safeTotal - savings))
+            };
+          }
+        });
+        return best;
+      }
+
+      function buildOrderWhatsappMessage(orderLines, total, buyerName, buyerPhone, promoCode, note, seller, storeName, storeCode, promoSummaryLines, paymentBenefitLine) {
         var attendantName = extractAttendantFirstName(seller);
         var cleanBuyer = String(buyerName || "").trim();
         var cleanPhone = String(buyerPhone || "").trim();
@@ -1558,6 +1585,7 @@
         if (cleanCode) extras.push("Código: " + cleanCode);
         if (cleanNote) extras.push("Nota: " + cleanNote);
         var extraBlock = extras.length > 0 ? "\n\n" + extras.join("\n") : "";
+        var benefitSuffix = paymentBenefitLine ? ("\n" + String(paymentBenefitLine).trim()) : "";
         var refParts = [];
         (orderLines || []).forEach(function (entry) {
           var pid = String(entry && entry.id || "").trim().replace(/[·\s]/g, "");
@@ -1574,7 +1602,7 @@
             refLine += "·D:" + cleanCode;
           }
         }
-        return intro + "\n\n" + bullets + extraBlock + "\n\n*Total estimado: " + formatMoney(total) + "*\n¿Confirmamos disponibilidad?" + refLine;
+        return intro + "\n\n" + bullets + extraBlock + "\n\n*Total estimado: " + formatMoney(total) + "*" + benefitSuffix + "\n¿Confirmamos disponibilidad?" + refLine;
       }
 
       function buildConsultWhatsappMessage(seller, storeName) {
@@ -1860,6 +1888,9 @@
       var activeSeller = null;
       var allItems = [];
       var allPromotions = [];
+      var allPaymentBenefits = [];
+      var paymentBenefitsBar = document.getElementById("paymentBenefitsBar");
+      var orderPaymentBenefitNote = document.getElementById("orderPaymentBenefitNote");
       var cart = {};
       var selectedCategory = initialCatParam || "Todos";
       var searchQuery = initialQParam || "";
@@ -2600,6 +2631,23 @@
           activeSeller = null;
           sellerGreeting.style.display = "none";
         }
+        if (paymentBenefitsBar) {
+          if (allPaymentBenefits.length > 0) {
+            paymentBenefitsBar.innerHTML = allPaymentBenefits.map(function (b) {
+              var lbl = String(b && (b.label || b.method) || "").trim();
+              if (!lbl) return "";
+              var isDisc = String(b.type || "").toUpperCase() === "DISCOUNT";
+              var bg = isDisc ? "#ECFDF5" : "#FFF7ED";
+              var fg = isDisc ? "#065F46" : "#9A3412";
+              var bd = isDisc ? "#A7F3D0" : "#FED7AA";
+              return '<span style="display:inline-block;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;background:' + bg + ';color:' + fg + ';border:1px solid ' + bd + ';">' + escapeHtml(lbl) + '</span>';
+            }).join("");
+            paymentBenefitsBar.style.display = paymentBenefitsBar.innerHTML ? "flex" : "none";
+          } else {
+            paymentBenefitsBar.innerHTML = "";
+            paymentBenefitsBar.style.display = "none";
+          }
+        }
       }
 
       function renderCategoryChips() {
@@ -2665,6 +2713,17 @@
       function renderOrderSheet() {
         var summary = computeCartLines();
         orderTotalText.textContent = formatMoney(summary.total);
+        if (orderPaymentBenefitNote) {
+          var bestBenefit = findBestDiscountBenefit(summary.total, allPaymentBenefits);
+          if (summary.lines.length > 0 && bestBenefit) {
+            var methodText = bestBenefit.method ? bestBenefit.method.toLowerCase() : "medio de beneficio";
+            orderPaymentBenefitNote.textContent = "Con " + methodText + " (" + bestBenefit.percent + "% off): " + formatMoney(bestBenefit.finalTotal);
+            orderPaymentBenefitNote.style.display = "block";
+          } else {
+            orderPaymentBenefitNote.textContent = "";
+            orderPaymentBenefitNote.style.display = "none";
+          }
+        }
         if (summary.lines.length === 0) {
           orderItemsList.innerHTML = '<p style="padding:14px 0;color:var(--muted);">Tu pedido está vacío.</p>';
           orderPromoSummary.innerHTML = "";
@@ -3060,6 +3119,7 @@
 
         allItems = Array.isArray(activeStore.items) ? activeStore.items : [];
         allPromotions = Array.isArray(activeStore.promotions) ? activeStore.promotions : [];
+        allPaymentBenefits = Array.isArray(activeStore.paymentBenefits) ? activeStore.paymentBenefits.slice(0, 6) : [];
         renderHeaderMeta();
         renderCategoryChips();
         renderProducts();
@@ -3213,6 +3273,10 @@
         });
         var promoLabels = summary.appliedPromotions.map(function (ap) { return ap.label; });
         var effectiveCode = summary.allowDiscountCode ? cartPromoCode.value : "";
+        var bestBenefitWa = findBestDiscountBenefit(summary.total, allPaymentBenefits);
+        var benefitWaLine = bestBenefitWa
+          ? ("Con " + (bestBenefitWa.method ? bestBenefitWa.method.toLowerCase() : "beneficio") + " (" + bestBenefitWa.percent + "% off): " + formatMoney(bestBenefitWa.finalTotal))
+          : "";
         var msg = buildOrderWhatsappMessage(
           orderLines,
           summary.total,
@@ -3223,7 +3287,8 @@
           activeSeller,
           activeStore && activeStore.name,
           (activeStore && activeStore.storeCode) || storeCode,
-          promoLabels
+          promoLabels,
+          benefitWaLine
         );
         openWhatsappOrShare(msg);
       });

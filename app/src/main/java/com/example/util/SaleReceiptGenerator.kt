@@ -45,7 +45,9 @@ object SaleReceiptGenerator {
         context: Context,
         sale: KazitaSale,
         storeName: String,
-        kazitaBrandHidden: Boolean = false
+        kazitaBrandHidden: Boolean = false,
+        paymentInfo: com.example.data.model.StorePaymentInfo? = null,
+        bankInfoVisibility: com.example.data.model.ReceiptBankInfoVisibility = com.example.data.model.ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING
     ): File {
         val outDir = File(context.cacheDir, "receipt_pdfs").apply { mkdirs() }
         val shortCode = sale.shortReceiptCode()
@@ -60,18 +62,26 @@ object SaleReceiptGenerator {
         val lines = sale.resolvedLineItems()
         val pendingBalance = sale.resolvedBalancePending()
         val paidAmount = sale.resolvedAmountPaid()
+        val showBankInfo = paymentInfo != null && com.example.data.model.shouldShowBankInfoOnReceipt(
+            visibility = bankInfoVisibility,
+            pendingBalance = pendingBalance,
+            paymentInfo = paymentInfo
+        )
+        val hasPaymentAdj = kotlin.math.abs(sale.paymentAdjustment) >= 0.5
 
         val rowHeight = 30f
         val extraClientHeight = if (sale.clientName.isNotBlank()) 20f else 0f
         val extraPromoHeight = if (sale.promoDiscountAmount > 0.01) 18f else 0f
         val extraDiscountHeight = if (sale.discountAmount > 0.01) 18f else 0f
+        val extraPayAdjHeight = if (hasPaymentAdj) 18f else 0f
         val extraPendingHeight = if (pendingBalance > 0.01) 42f else 0f
         val planRows = sale.installmentPlan?.items?.size ?: 0
         val extraPlanHeight = if (planRows > 0) 32f + (planRows.coerceAtMost(24) * 14f) else 0f
         val extraGiftHeight = if (sale.giftCardCode.isNotBlank() && sale.giftCardAppliedAmount > 0.01) 18f else 0f
-        val calculatedHeight = (306f + extraClientHeight + extraPromoHeight + extraDiscountHeight + extraPendingHeight + extraPlanHeight + extraGiftHeight + (lines.size.coerceAtLeast(1) * rowHeight))
+        val extraBankHeight = if (showBankInfo) 72f else 0f
+        val calculatedHeight = (306f + extraClientHeight + extraPromoHeight + extraDiscountHeight + extraPayAdjHeight + extraPendingHeight + extraPlanHeight + extraGiftHeight + extraBankHeight + (lines.size.coerceAtLeast(1) * rowHeight))
             .toInt()
-            .coerceIn(390, 1800)
+            .coerceIn(390, 1900)
 
         val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#064E3B")
@@ -225,7 +235,8 @@ object SaleReceiptGenerator {
                 y += 4f
                 val promoExtraBox = if (sale.promoDiscountAmount > 0.01) 18f else 0f
                 val discountExtraBox = if (sale.discountAmount > 0.01) 18f else 0f
-                val boxHeight = (if (pendingBalance > 0.01) 82f else 54f) + promoExtraBox + discountExtraBox
+                val payAdjExtraBox = if (hasPaymentAdj) 18f else 0f
+                val boxHeight = (if (pendingBalance > 0.01) 82f else 54f) + promoExtraBox + discountExtraBox + payAdjExtraBox
                 val totalRect = RectF(MARGIN_H, y, rightX, y + boxHeight)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBoxPaint)
                 canvas.drawRoundRect(totalRect, 8f, 8f, totalBorderPaint)
@@ -243,11 +254,27 @@ object SaleReceiptGenerator {
                     canvas.drawText("-${formatCurrency(sale.discountAmount)}", rightX - 12f, innerY + 18f, amountPaint)
                     innerY += 18f
                 }
+                val displayMethodLabel = sale.paymentMethodLabel.trim().ifBlank { sale.resolvedPaymentMethod().label }
+                if (hasPaymentAdj) {
+                    val adjTitle = if (sale.paymentAdjustment < 0.0) {
+                        "Descuento por $displayMethodLabel"
+                    } else {
+                        "Recargo por $displayMethodLabel"
+                    }
+                    val adjVal = if (sale.paymentAdjustment < 0.0) {
+                        "-${formatCurrency(kotlin.math.abs(sale.paymentAdjustment))}"
+                    } else {
+                        "+${formatCurrency(sale.paymentAdjustment)}"
+                    }
+                    canvas.drawText(ellipsizeText(adjTitle, labelPaint, contentWidth - 105f), MARGIN_H + 12f, innerY + 18f, labelPaint)
+                    canvas.drawText(adjVal, rightX - 12f, innerY + 18f, amountPaint)
+                    innerY += 18f
+                }
 
                 canvas.drawText("TOTAL", MARGIN_H + 12f, innerY + 24f, boldBodyPaint)
                 canvas.drawText(formatCurrency(sale.totalAmount), rightX - 12f, innerY + 25f, totalPaint)
                 canvas.drawText(
-                    "Forma de pago: ${sale.resolvedPaymentMethod().label}",
+                    "Forma de pago: $displayMethodLabel",
                     MARGIN_H + 12f,
                     innerY + 42f,
                     labelPaint
@@ -306,6 +333,35 @@ object SaleReceiptGenerator {
                     y += 10f
                 }
 
+                if (showBankInfo && paymentInfo != null) {
+                    canvas.drawLine(MARGIN_H, y - 6f, rightX, y - 6f, dividerPaint)
+                    y += 10f
+                    canvas.drawText(
+                        context.getString(R.string.receipt_bank_info_header),
+                        MARGIN_H,
+                        y,
+                        boldBodyPaint
+                    )
+                    y += 14f
+                    if (paymentInfo.alias.isNotBlank()) {
+                        canvas.drawText(ellipsizeText("Alias: ${paymentInfo.alias}", bodyPaint, contentWidth), MARGIN_H + 6f, y, bodyPaint)
+                        y += 13f
+                    }
+                    if (paymentInfo.holderName.isNotBlank()) {
+                        canvas.drawText(ellipsizeText("Titular: ${paymentInfo.holderName}", labelPaint, contentWidth), MARGIN_H + 6f, y, labelPaint)
+                        y += 13f
+                    }
+                    if (paymentInfo.bankName.isNotBlank()) {
+                        canvas.drawText(ellipsizeText("Banco / Billetera: ${paymentInfo.bankName}", labelPaint, contentWidth), MARGIN_H + 6f, y, labelPaint)
+                        y += 13f
+                    }
+                    if (paymentInfo.cbuCvu.isNotBlank()) {
+                        canvas.drawText(ellipsizeText("CBU/CVU: ${paymentInfo.cbuCvu}", labelPaint, contentWidth), MARGIN_H + 6f, y, labelPaint)
+                        y += 13f
+                    }
+                    y += 8f
+                }
+
                 canvas.drawText("¡Gracias por tu compra en $cleanStore!", PAGE_WIDTH / 2f, y, footerPaint)
                 if (!kazitaBrandHidden) {
                     val kazitaStampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -344,7 +400,8 @@ object SaleReceiptGenerator {
                 paidAmount = paidAmount,
                 pendingBalance = pendingBalance,
                 kazitaBrandHidden = kazitaBrandHidden,
-                kazitaStampLabel = context.getString(R.string.made_with_kazita_stamp)
+                kazitaStampLabel = context.getString(R.string.made_with_kazita_stamp),
+                paymentInfo = if (showBankInfo) paymentInfo else null
             )
         }
         return outFile
@@ -759,7 +816,8 @@ object SaleReceiptGenerator {
         paidAmount: Double,
         pendingBalance: Double,
         kazitaBrandHidden: Boolean,
-        kazitaStampLabel: String
+        kazitaStampLabel: String,
+        paymentInfo: com.example.data.model.StorePaymentInfo? = null
     ) {
         val textLines = buildList {
             add(storeName)
@@ -781,9 +839,24 @@ object SaleReceiptGenerator {
                 val codeLabel = sale.discountCode.trim().ifBlank { "PROMO" }
                 add("Descuento ($codeLabel): -${formatCurrency(sale.discountAmount)}")
             }
-            add("Total: ${formatCurrency(sale.totalAmount)} (${sale.resolvedPaymentMethod().label})")
+            val displayMethod = sale.paymentMethodLabel.trim().ifBlank { sale.resolvedPaymentMethod().label }
+            if (kotlin.math.abs(sale.paymentAdjustment) >= 0.5) {
+                if (sale.paymentAdjustment < 0.0) {
+                    add("Descuento por $displayMethod: -${formatCurrency(kotlin.math.abs(sale.paymentAdjustment))}")
+                } else {
+                    add("Recargo por $displayMethod: +${formatCurrency(sale.paymentAdjustment)}")
+                }
+            }
+            add("Total: ${formatCurrency(sale.totalAmount)} ($displayMethod)")
             if (pendingBalance > 0.01) {
                 add("Pagado: ${formatCurrency(paidAmount)} - Saldo: ${formatCurrency(pendingBalance)}")
+            }
+            if (paymentInfo != null) {
+                add("Datos para transferir:")
+                if (paymentInfo.alias.isNotBlank()) add("Alias: ${paymentInfo.alias}")
+                if (paymentInfo.holderName.isNotBlank()) add("Titular: ${paymentInfo.holderName}")
+                if (paymentInfo.bankName.isNotBlank()) add("Banco: ${paymentInfo.bankName}")
+                if (paymentInfo.cbuCvu.isNotBlank()) add("CBU/CVU: ${paymentInfo.cbuCvu}")
             }
             add("Gracias por tu compra!")
             if (!kazitaBrandHidden) {
@@ -832,12 +905,16 @@ object SaleReceiptGenerator {
     fun shareReceiptWhatsappText(
         context: Context,
         sale: KazitaSale,
-        storeName: String
+        storeName: String,
+        paymentInfo: com.example.data.model.StorePaymentInfo? = null,
+        bankInfoVisibility: com.example.data.model.ReceiptBankInfoVisibility = com.example.data.model.ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING
     ) {
         val message = buildSaleReceiptWhatsappText(
             sale = sale,
             storeName = storeName,
-            fallbackAttendant = context.getString(R.string.catalog_attendant_fallback_name)
+            fallbackAttendant = context.getString(R.string.catalog_attendant_fallback_name),
+            paymentInfo = paymentInfo,
+            bankInfoVisibility = bankInfoVisibility
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -853,7 +930,9 @@ object SaleReceiptGenerator {
         context: Context,
         pdfFile: File,
         sale: KazitaSale,
-        storeName: String
+        storeName: String,
+        paymentInfo: com.example.data.model.StorePaymentInfo? = null,
+        bankInfoVisibility: com.example.data.model.ReceiptBankInfoVisibility = com.example.data.model.ReceiptBankInfoVisibility.ONLY_IF_BALANCE_PENDING
     ) {
         val uri = FileProvider.getUriForFile(
             context,
@@ -865,7 +944,9 @@ object SaleReceiptGenerator {
         val summaryText = buildSaleReceiptWhatsappText(
             sale = sale,
             storeName = storeName,
-            fallbackAttendant = context.getString(R.string.catalog_attendant_fallback_name)
+            fallbackAttendant = context.getString(R.string.catalog_attendant_fallback_name),
+            paymentInfo = paymentInfo,
+            bankInfoVisibility = bankInfoVisibility
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"

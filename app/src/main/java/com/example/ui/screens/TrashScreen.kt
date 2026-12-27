@@ -78,6 +78,7 @@ fun TrashScreen(
     onBack: () -> Unit = {}
 ) {
     val brand = LocalKazitaBrand.current
+    val store by viewModel.activeStore.collectAsStateWithLifecycle()
     val trashItems by viewModel.activeStoreTrashItems.collectAsStateWithLifecycle()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -291,11 +292,15 @@ fun TrashScreen(
                     items = filteredItems,
                     key = { "${it.type.name}:${it.id}" }
                 ) { entry ->
+                    val protectedGiftCode = if (entry.type == TrashItemType.SALE) {
+                        store?.id?.let { sid -> viewModel.findProtectedGiftCardForSale(sid, entry.id)?.code }
+                    } else null
                     TrashItemCard(
                         entry = entry,
                         formattedDate = if (entry.deletedAtMs > 0L) {
                             dateFormatter.format(Date(entry.deletedAtMs))
                         } else "-",
+                        protectedGiftCardCode = protectedGiftCode,
                         onRestore = {
                             val outcome = viewModel.restoreTrashItem(entry.type, entry.id)
                             if (outcome is TrashRestoreOutcome.Blocked) {
@@ -471,6 +476,7 @@ fun TrashScreen(
 private fun TrashItemCard(
     entry: TrashEntryItem,
     formattedDate: String,
+    protectedGiftCardCode: String? = null,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit
 ) {
@@ -566,6 +572,15 @@ private fun TrashItemCard(
                             text = entry.effectsSummary,
                             style = MaterialTheme.typography.labelSmall,
                             color = brand.textPrimary
+                        )
+                    }
+                    if (!protectedGiftCardCode.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(R.string.gift_card_trash_origin_guard, protectedGiftCardCode),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("trash_gift_card_guard_${entry.id}")
                         )
                     }
                     Spacer(modifier = Modifier.height(2.dp))

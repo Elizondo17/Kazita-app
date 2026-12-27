@@ -1418,11 +1418,14 @@ fun PreOrdersScreen(
                 OutlinedButton(
                     onClick = {
                         if (pendingBalance > 0.01 && receivableRow != null) {
+                            val payInfo = viewModel.activeStorePaymentInfo.value
                             val url = buildDebtReminderWhatsappUrl(
                                 storeName = store?.name.orEmpty(),
                                 clientName = targetClient.name,
                                 rawPhone = targetClient.contact,
-                                pendingBalance = pendingBalance
+                                pendingBalance = pendingBalance,
+                                bankAlias = payInfo.alias,
+                                holderName = payInfo.holderName
                             )
                             if (!url.isNullOrBlank()) {
                                 openSafeExternalUrl(context, url)

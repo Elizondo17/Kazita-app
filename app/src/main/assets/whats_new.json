@@ -1,5 +1,20 @@
 [
   {
+    "releaseSeq": 17,
+    "versionName": "1.5.0",
+    "fecha": "2026-12-26",
+    "important": true,
+    "entries": [
+      {
+        "icon": "payments",
+        "title": "Descuento o recargo por medio de pago",
+        "text": "Configurá descuentos o recargos por efectivo, transferencia o tarjeta, visibles en ventas, comprobantes, catálogo y tarjeta digital.",
+        "audience": "ALL",
+        "destination": "SETTINGS"
+      }
+    ]
+  },
+  {
     "releaseSeq": 16,
     "versionName": "1.5.0",
     "fecha": "2026-12-25",

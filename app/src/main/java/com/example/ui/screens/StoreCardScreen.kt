@@ -104,6 +104,10 @@ fun StoreCardScreen(
     val store by viewModel.activeStore.collectAsState()
     val products by viewModel.activeStoreProducts.collectAsState()
     val savedProfile by viewModel.activeStorePublicProfile.collectAsState()
+    val paymentMethodsSettings by viewModel.activeStorePaymentMethodsSettings.collectAsState()
+    val publicPaymentBenefits = remember(paymentMethodsSettings) {
+        com.example.data.model.buildPublicPaymentBenefits(paymentMethodsSettings)
+    }
 
     val isManager = session?.role?.isStoreManager == true
     val currentStore = store ?: return
@@ -244,6 +248,34 @@ fun StoreCardScreen(
                                     Text(
                                         text = method,
                                         color = brand.textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (publicPaymentBenefits.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.store_card_payment_benefits_title),
+                            color = brand.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            publicPaymentBenefits.forEach { benefit ->
+                                val isDisc = benefit.type == com.example.data.model.PaymentAdjustmentType.DISCOUNT.name
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isDisc) brand.positiveGreen.copy(alpha = 0.14f) else brand.accent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = benefit.label.ifBlank { benefit.method },
+                                        color = if (isDisc) brand.positiveGreen else brand.accent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

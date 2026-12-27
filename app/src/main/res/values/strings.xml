@@ -1121,4 +1121,27 @@
     <string name="variants_exchange_diff_pay">Diferencia a pagar: %1$s</string>
     <string name="variants_exchange_diff_favor">Saldo a favor: %1$s</string>
     <string name="variants_exchange_confirm">Confirmar cambio</string>
+
+    <!-- Medios de pago, descuentos/recargos y alias en comprobante -->
+    <string name="payment_methods_settings_title">Medios de pago</string>
+    <string name="payment_methods_settings_subtitle">Descuentos, recargos y alias en comprobantes.</string>
+    <string name="payment_methods_readonly_notice">Solo dueño y administradores pueden cambiar estos ajustes.</string>
+    <string name="payment_methods_enabled_label">Activo</string>
+    <string name="payment_methods_percent_label">Porcentaje (%)</string>
+    <string name="payment_methods_min_purchase_label">Compra mínima (opc.)</string>
+    <string name="payment_methods_custom_label">Etiqueta visible (máx. 40)</string>
+    <string name="payment_methods_custom_name_label">Nombre del medio</string>
+    <string name="payment_methods_stackable_label">Acumular con promos y códigos</string>
+    <string name="payment_methods_commission_toggle">Incluir el ajuste en la comisión</string>
+    <string name="payment_methods_commission_hint">Por defecto la comisión se calcula antes del descuento o recargo por medio de pago.</string>
+    <string name="payment_methods_receipt_alias_title">Datos para transferir en comprobante</string>
+    <string name="payment_methods_add_other">Agregar otro medio</string>
+    <string name="payment_methods_save_button">Guardar medios de pago</string>
+    <string name="payment_methods_saved_feedback">Medios de pago actualizados.</string>
+    <string name="closing_payment_discounts_label">Descuentos por medio de pago</string>
+    <string name="closing_payment_surcharges_label">Recargos por medio de pago</string>
+    <string name="receipt_bank_info_header">Datos para transferir</string>
+    <string name="gift_card_trash_origin_guard">No podés eliminar definitivamente esta venta mientras el vale %1$s tenga saldo o canjes registrados.</string>
+    <string name="gift_card_trash_origin_warning">Atención: esta venta emitió el vale %1$s. No se podrá eliminar definitivamente mientras tenga saldo o canjes.</string>
+    <string name="store_card_payment_benefits_title">Medios aceptados y beneficios</string>
 </resources>

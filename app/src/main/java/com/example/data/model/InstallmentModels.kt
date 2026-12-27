@@ -11,7 +11,7 @@ const val MIN_INSTALLMENT_COUNT = 2
 const val MAX_INSTALLMENT_COUNT = 24
 const val RULES_MIN_INSTALLMENT_COUNT = 1
 const val DEFAULT_INSTALLMENT_REMINDER_TEMPLATE =
-    "¡Hola {cliente}! 😊 Te recordamos tu cuota {cuota} de {total} en *{tienda}* (vence el {fecha}) por *{monto}*. ¡Avisanos cuando la abones!"
+    "¡Hola {cliente}! 😊 Te recordamos tu cuota {cuota} de {total} en *{tienda}* (vence el {fecha}) por *{monto}*. {alias}¡Avisanos cuando la abones!"
 
 enum class InstallmentFrequency(val label: String) {
     WEEKLY("Semanal"),
@@ -356,11 +356,13 @@ fun buildInstallmentReminderWhatsappText(
     dueAtMs: Long,
     amount: Double,
     storeName: String,
-    template: String = DEFAULT_INSTALLMENT_REMINDER_TEMPLATE
+    template: String = DEFAULT_INSTALLMENT_REMINDER_TEMPLATE,
+    bankAlias: String = ""
 ): String {
     val cleanStore = storeName.trim().ifBlank { "Kazita" }
     val firstName = extractAttendantFirstName(clientName, fallback = "ahí")
     val base = template.trim().ifBlank { DEFAULT_INSTALLMENT_REMINDER_TEMPLATE }
+    val aliasSnippet = if (bankAlias.trim().isNotBlank()) "Alias para transferir: *${bankAlias.trim()}*. " else ""
     return base
         .replace("{cliente}", firstName)
         .replace("{cuota}", installmentNumber.toString())
@@ -368,6 +370,9 @@ fun buildInstallmentReminderWhatsappText(
         .replace("{fecha}", formatShortDate(dueAtMs))
         .replace("{monto}", formatCurrency(amount))
         .replace("{tienda}", cleanStore)
+        .replace("{alias}", aliasSnippet)
+        .replace("  ", " ")
+        .trim()
 }
 
 fun buildInstallmentReminderWhatsappUrl(
@@ -378,7 +383,8 @@ fun buildInstallmentReminderWhatsappUrl(
     dueAtMs: Long,
     amount: Double,
     storeName: String,
-    template: String = DEFAULT_INSTALLMENT_REMINDER_TEMPLATE
+    template: String = DEFAULT_INSTALLMENT_REMINDER_TEMPLATE,
+    bankAlias: String = ""
 ): String {
     val text = buildInstallmentReminderWhatsappText(
         clientName = clientName,
@@ -387,7 +393,8 @@ fun buildInstallmentReminderWhatsappUrl(
         dueAtMs = dueAtMs,
         amount = amount,
         storeName = storeName,
-        template = template
+        template = template,
+        bankAlias = bankAlias
     )
     val encoded = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
     val digits = sanitizeWhatsappNumber(rawPhone)

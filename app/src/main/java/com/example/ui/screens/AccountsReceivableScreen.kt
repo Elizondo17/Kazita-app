@@ -209,6 +209,7 @@ fun AccountsReceivableScreen(
                     sales = sales,
                     allPayments = salePayments,
                     storeName = store?.name.orEmpty(),
+                    bankAlias = paymentInfo.alias,
                     filter = installmentFilter,
                     onFilterChange = { installmentFilterName = it.name },
                     onCollectSale = { collectionTargetSale = it },
@@ -502,7 +503,9 @@ fun AccountsReceivableScreen(
                                         storeName = store?.name.orEmpty(),
                                         clientName = cli.name,
                                         rawPhone = cli.contact,
-                                        pendingBalance = row.totalPendingBalance
+                                        pendingBalance = row.totalPendingBalance,
+                                        bankAlias = paymentInfo.alias,
+                                        holderName = paymentInfo.holderName
                                     )
                                     if (!url.isNullOrBlank()) {
                                         openSafeExternalUrl(context, url)
